@@ -181,6 +181,10 @@ class MobileIntegrationController extends Controller
             return response()->json(['message' => 'That stay cannot be reviewed by this client.'], 422);
         }
 
+        if (!in_array($booking->status, [Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED], true)) {
+            return response()->json(['message' => 'You can only write a review after your booking is completed (checked out).'], 422);
+        }
+
         if (Review::where('booking_id', $booking->id)->exists()) {
             return response()->json(['message' => 'This stay already has a review.'], 422);
         }

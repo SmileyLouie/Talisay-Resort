@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full bg-slate-50">
+<html lang="en-US" class="h-full bg-slate-50">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -12,11 +12,21 @@
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="{{ asset('css/app.css') }}">
     <link rel="stylesheet" href="{{ asset('css/client-resort.css') }}?v=40">
+    <script>
+        document.addEventListener('dragstart', function (event) {
+            var t = event.target;
+            if (!(t instanceof Element)) return;
+            if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
+            event.preventDefault();
+        }, true);
+    </script>
     <link rel="stylesheet" href="{{ asset('vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
     <link href="{{ asset('vendor/bootstrap/bootstrap.min.css') }}" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600&family=Playfair+Display:wght@400;600&family=Julius+Sans+One&display=swap" rel="stylesheet">
 
     {{-- Alpine.js --}}
+    @include('partials.notif-bell-live')
+    @include('partials.mdy-date-inputs')
     <script defer src="{{ asset('vendor/alpine/alpine.min.js') }}"></script>
 
     <style>
@@ -40,7 +50,11 @@
         .chat-msg.user { background: #0284c7; color: #ffffff; border-bottom-right-radius: 4px; align-self: flex-end; margin-left: auto; }
     </style>
 </head>
-<body class="h-full flex flex-col text-slate-800 antialiased client-resort" x-data="{ chatOpen: false, mobileMenuOpen: false }">
+<body class="h-full flex flex-col text-slate-800 antialiased client-resort"
+      data-live-interval="5000"
+      data-live-pulse="{{ auth()->check() ? route('notifications.pulse') : '' }}"
+      data-live-tick="{{ \App\Support\Realtime::stamps()['tick'] }}"
+      x-data="{ chatOpen: false, mobileMenuOpen: false }">
 
     {{-- â”€â”€ Top Navigation Bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ --}}
     <nav class="resort-top sticky top-0 z-40">
@@ -69,40 +83,16 @@
                 <div class="flex items-center gap-2.5">
                     @auth
                     {{-- Notification Bell --}}
-                    <div class="relative" x-data="{
-                        notifOpen: false,
+                    @php
+                        $bellNotifs = auth()->user()->customNotifications()->latest()->take(10)->get()->map(fn ($n) => $n->toBellItem(auth()->user()))->values();
+                    @endphp
+                    <div class="relative" x-data="notifBell({
                         unread: {{ auth()->user()->unreadNotificationCount() }},
-                        async markAllRead() {
-                            try {
-                                await fetch('{{ route('notifications.read-all') }}', {
-                                    method: 'POST',
-                                    headers: {
-                                        'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
-                                        'Accept': 'application/json'
-                                    }
-                                });
-                                this.unread = 0;
-                                document.querySelectorAll('.tourist-notif-unread').forEach(el => {
-                                    el.classList.remove('bg-sky-50/70', 'tourist-notif-unread');
-                                    el.classList.add('bg-white');
-                                });
-                            } catch (e) {}
-                        },
-                        async markSingleRead(id, el) {
-                            try {
-                                await fetch(`/notifications/${id}/read`, {
-                                    method: 'POST',
-                                    headers: {
-                                        'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
-                                        'Accept': 'application/json'
-                                    }
-                                });
-                                if (this.unread > 0) this.unread--;
-                                el.classList.remove('bg-sky-50/70', 'tourist-notif-unread');
-                                el.classList.add('bg-white');
-                            } catch (e) {}
-                        }
-                    }">
+                        latestId: {{ (int) ($bellNotifs->first()['id'] ?? 0) }},
+                        items: {{ Js::from($bellNotifs) }},
+                        unreadClass: 'tourist-notif-unread',
+                        pulseUrl: {{ Js::from(route('notifications.pulse')) }},
+                    })">
                         <button type="button" @click="notifOpen = !notifOpen" :aria-expanded="notifOpen.toString()" aria-controls="touristNotifPanel" aria-label="Notifications" class="resort-icon relative p-2 rounded-full transition">
                             <i class="bi bi-bell-fill text-base" aria-hidden="true"></i>
                             <span x-show="unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-extrabold rounded-full w-5 h-5 flex items-center justify-center shadow" x-text="unread"></span>
@@ -121,39 +111,26 @@
                             </div>
 
                             <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
-                                @php $notifs = auth()->user()->customNotifications()->latest()->take(10)->get(); @endphp
-                                @forelse($notifs as $notif)
-                                @php
-                                    $typeIcons = [
-                                        'booking'   => ['icon' => 'bi-calendar-check', 'bg' => 'bg-sky-50 text-sky-600 border-sky-200'],
-                                        'payment'   => ['icon' => 'bi-credit-card-2-front', 'bg' => 'bg-emerald-50 text-emerald-600 border-emerald-200'],
-                                        'review'    => ['icon' => 'bi-star-fill', 'bg' => 'bg-amber-50 text-amber-600 border-amber-200'],
-                                        'system'    => ['icon' => 'bi-info-circle-fill', 'bg' => 'bg-purple-50 text-purple-600 border-purple-200'],
-                                    ];
-                                    $meta = $typeIcons[$notif->type] ?? ['icon' => 'bi-bell-fill', 'bg' => 'bg-slate-50 text-slate-600 border-slate-200'];
-                                @endphp
-                                <div @click="markSingleRead({{ $notif->id }}, $el)" class="p-3.5 flex gap-3 hover:bg-slate-50 transition cursor-pointer {{ $notif->read_at ? 'bg-white' : 'bg-sky-50/70 tourist-notif-unread' }}">
-                                    <div class="w-8 h-8 rounded-xl border flex items-center justify-center flex-shrink-0 text-sm {{ $meta['bg'] }}">
-                                        <i class="bi {{ $meta['icon'] }}"></i>
-                                    </div>
-                                    <div class="flex-1 min-w-0">
-                                        <div class="flex items-center justify-between gap-1 mb-0.5">
-                                            <p class="text-xs font-bold text-slate-900 truncate mb-0">{{ $notif->title }}</p>
-                                            @if(!$notif->read_at)
-                                            <span class="w-2 h-2 rounded-full bg-sky-500 flex-shrink-0"></span>
-                                            @endif
+                                <template x-for="item in items" :key="item.id">
+                                    <div @click="markSingleRead(item)" class="p-3.5 flex gap-3 hover:bg-slate-50 transition cursor-pointer" :class="item.read ? 'bg-white' : ('bg-sky-50/70 ' + unreadClass)">
+                                        <div class="w-8 h-8 rounded-xl border flex items-center justify-center flex-shrink-0 text-sm" :class="toneFor(item.type)">
+                                            <i class="bi" :class="iconFor(item.type)"></i>
                                         </div>
-                                        <p class="text-xs text-slate-600 mb-1 leading-snug">{{ $notif->message }}</p>
-                                        <span class="text-[10px] text-slate-400 font-medium">{{ $notif->created_at->diffForHumans() }}</span>
+                                        <div class="flex-1 min-w-0">
+                                            <div class="flex items-center justify-between gap-1 mb-0.5">
+                                                <p class="text-xs font-bold text-slate-900 truncate mb-0" x-text="item.title"></p>
+                                                <span x-show="!item.read" class="w-2 h-2 rounded-full bg-sky-500 flex-shrink-0"></span>
+                                            </div>
+                                            <p class="text-xs text-slate-600 mb-1 leading-snug" x-text="item.message"></p>
+                                            <span class="text-[10px] text-slate-400 font-medium" x-text="item.time"></span>
+                                        </div>
                                     </div>
-                                </div>
-                                @empty
-                                <div class="p-8 text-center text-slate-400">
+                                </template>
+                                <div x-show="items.length === 0" class="p-8 text-center text-slate-400">
                                     <i class="bi bi-bell-slash text-3xl block mb-2 text-slate-300" aria-hidden="true"></i>
                                     <p class="text-xs font-semibold mb-1">No notifications yet</p>
                                     <p class="text-[11px] text-slate-400 mb-0">Booking updates and payment confirmations will appear here.</p>
                                 </div>
-                                @endforelse
                             </div>
                         </div>
                     </div>
@@ -287,7 +264,7 @@
     </style>
     <div class="fixed bottom-6 right-6 z-50" x-data="touristChatbot()" @keydown.escape.window="open = false">
         {{-- Chat Trigger Floating Button --}}
-        <button type="button" @click="open = !open" :aria-expanded="open.toString()" aria-controls="touristChatWindow" aria-label="Open Talisay AI Assistant" style="background: linear-gradient(135deg, #0c4a6e 0%, #075985 60%, #0284c7 100%); box-shadow: 0 10px 28px rgba(12, 74, 110, 0.45);" class="w-14 h-14 text-white rounded-full flex items-center justify-center text-2xl transition transform hover:scale-108 border-2 border-white/40">
+        <button type="button" @click="open = !open" :aria-expanded="open.toString()" aria-controls="touristChatWindow" aria-label="Open Bobords" style="background: linear-gradient(135deg, #0c4a6e 0%, #075985 60%, #0284c7 100%); box-shadow: 0 10px 28px rgba(12, 74, 110, 0.45);" class="w-14 h-14 text-white rounded-full flex items-center justify-center text-2xl transition transform hover:scale-108 border-2 border-white/40">
             <i class="bi" :class="open ? 'bi-x-lg' : 'bi-chat-dots-fill'" aria-hidden="true"></i>
         </button>
 
@@ -299,32 +276,55 @@
                     <i class="bi bi-robot text-lg text-sky-200" aria-hidden="true"></i>
                 </div>
                 <div class="flex-1">
-                    <h4 id="touristChatTitle" class="text-sm font-extrabold mb-0">Talisay AI Assistant</h4>
+                    <h4 id="touristChatTitle" class="text-sm font-extrabold mb-0">Bobords</h4>
                     <p class="text-xs text-sky-300 mb-0">Online â€¢ Real-time Resort Info</p>
                 </div>
-                <button type="button" @click="open = false" class="text-white/60 hover:text-white text-lg" aria-label="Close chat">
-                    <i class="bi bi-x-lg" aria-hidden="true"></i>
-                </button>
+                <div class="flex items-center gap-2">
+                    <button type="button" @click="historyOpen = !historyOpen; if (historyOpen) loadHistory()" class="text-white/70 hover:text-white text-lg" aria-label="Chat history" title="History">
+                        <i class="bi bi-clock-history" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" @click="newChat()" class="text-white/70 hover:text-white text-lg" aria-label="New chat" title="New chat">
+                        <i class="bi bi-plus-lg" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" @click="open = false" class="text-white/60 hover:text-white text-lg" aria-label="Close chat">
+                        <i class="bi bi-x-lg" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div x-show="historyOpen" x-cloak class="bg-slate-50 border-b border-slate-200 max-h-36 overflow-y-auto px-3 py-2 text-xs">
+                <template x-if="!historyList.length">
+                    <p class="text-slate-400 mb-0 py-2">No saved chats yet.</p>
+                </template>
+                <template x-for="item in historyList" :key="item.id">
+                    <button type="button" class="w-full text-left py-1.5 px-2 rounded hover:bg-white flex justify-between gap-2" @click="openHistory(item.id)">
+                        <span class="font-semibold text-slate-700 truncate" x-text="item.title"></span>
+                        <span class="text-slate-400 flex-shrink-0" x-text="item.message_count + ' msgs'"></span>
+                    </button>
+                </template>
             </div>
 
             {{-- Messages Area --}}
             <div class="flex-1 p-4 overflow-y-auto flex flex-col gap-2 bg-slate-50" style="max-height:380px;" x-ref="messagesBox" aria-live="polite">
-                <div class="chat-msg-bot">
-                    Hello {{ first_name(auth()->user()->name) }}! Welcome back to Talisay Beach Resort.
-                    How can I help you today? You can check your bookings, inquire about room rates, payment methods, or explore the 360Â° virtual tour!
-                </div>
-                <div class="flex flex-wrap gap-1 mt-1">
-                    <button type="button" @click="sendChip('My Bookings')" class="chat-chip">My Bookings</button>
-                    <button type="button" @click="sendChip('Room Rates')" class="chat-chip">Room Rates</button>
-                    <button type="button" @click="sendChip('GCash payment')" class="chat-chip">GCash Guide</button>
-                    <button type="button" @click="sendChip('virtual tour')" class="chat-chip">360Â° Tour</button>
-                    <button type="button" @click="sendChip('Check Availability')" class="chat-chip">Availability</button>
-                </div>
+                <template x-if="messages.length === 0">
+                    <div>
+                        <div class="chat-msg-bot">
+                            Hello {{ first_name(auth()->user()->name) }}! Welcome back to Talisay Beach Resort.
+                            How can I help you today? You can check your bookings, inquire about room rates, payment methods, or explore the 360° virtual tour!
+                        </div>
+                        <div class="flex flex-wrap gap-1 mt-1">
+                            <button type="button" @click="sendChip('My Bookings')" class="chat-chip">My Bookings</button>
+                            <button type="button" @click="sendChip('Room Rates')" class="chat-chip">Room Rates</button>
+                            <button type="button" @click="sendChip('GCash payment')" class="chat-chip">GCash Guide</button>
+                            <button type="button" @click="sendChip('virtual tour')" class="chat-chip">360° Tour</button>
+                            <button type="button" @click="sendChip('Check Availability')" class="chat-chip">Availability</button>
+                        </div>
+                    </div>
+                </template>
 
                 <template x-for="(msg, idx) in messages" :key="idx">
                     <div>
                         <div :class="msg.sender === 'user' ? 'chat-msg-user' : 'chat-msg-bot'" x-html="formatText(msg.text)"></div>
-                        {{-- Quick chips after bot message --}}
                         <template x-if="msg.sender === 'bot' && msg.chips && msg.chips.length">
                             <div class="flex flex-wrap gap-1 mt-1 ml-1">
                                 <template x-for="chip in msg.chips" :key="chip">
@@ -347,7 +347,7 @@
             <form @submit.prevent="sendMessage()" class="p-3 bg-white border-t border-slate-100 flex gap-2">
                 <label for="touristChatInput" class="visually-hidden">Type your message</label>
                 <input type="text" id="touristChatInput" x-model="inputText"
-                    placeholder="Ask about rates, booking, directions..."
+                    placeholder="Type your message..."
                     class="flex-1 text-xs border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-ocean-500">
                 <button type="submit" class="bg-ocean-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-ocean-800 transition" aria-label="Send message">
                     <i class="bi bi-send-fill" aria-hidden="true"></i>
@@ -358,13 +358,68 @@
 
     <script>
         function touristChatbot() {
-            const sessionId = 'tbs_' + Math.random().toString(36).substr(2, 12) + '_' + Date.now();
+            const storageKey = 'talisay.touristChat.v1';
+            let store = {};
+            try { store = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; } catch (e) { store = {}; }
+            const sessionId = store.session_id || ('tbs_' + Math.random().toString(36).substr(2, 12) + '_' + Date.now());
+            try { localStorage.setItem(storageKey, JSON.stringify({ session_id: sessionId, conversation_id: store.conversation_id || null })); } catch (e) {}
             return {
                 open: false,
                 inputText: '',
                 messages: [],
                 typing: false,
                 sessionId: sessionId,
+                conversationId: store.conversation_id || null,
+                historyOpen: false,
+                historyList: [],
+
+                persist() {
+                    try {
+                        localStorage.setItem(storageKey, JSON.stringify({
+                            session_id: this.sessionId,
+                            conversation_id: this.conversationId
+                        }));
+                    } catch (e) {}
+                },
+
+                newChat() {
+                    this.conversationId = null;
+                    this.messages = [];
+                    this.historyOpen = false;
+                    this.persist();
+                },
+
+                async loadHistory() {
+                    try {
+                        const res = await fetch('/api/chatbot/conversations?session_id=' + encodeURIComponent(this.sessionId), {
+                            headers: { 'Accept': 'application/json' }
+                        });
+                        const json = await res.json();
+                        this.historyList = Array.isArray(json.data) ? json.data : [];
+                    } catch (e) {
+                        this.historyList = [];
+                    }
+                },
+
+                async openHistory(id) {
+                    try {
+                        const res = await fetch('/api/chatbot/conversations/' + id + '?session_id=' + encodeURIComponent(this.sessionId), {
+                            headers: { 'Accept': 'application/json' }
+                        });
+                        if (!res.ok) return;
+                        const json = await res.json();
+                        const data = json.data || {};
+                        this.conversationId = data.id;
+                        this.historyOpen = false;
+                        this.persist();
+                        this.messages = (data.messages || []).map(m => ({
+                            sender: m.sender === 'user' ? 'user' : 'bot',
+                            text: m.content,
+                            chips: []
+                        }));
+                        this.scrollToBottom();
+                    } catch (e) {}
+                },
 
                 formatText(text) {
                     if (!text) return '';
@@ -374,7 +429,7 @@
                         .replace(/>/g, "&gt;")
                         .replace(/"/g, "&quot;");
 
-                    escaped = escaped.replace(/^[â€¢\-\*]\s+(.*)$/gm, '<div class="flex items-start gap-1.5 my-0.5"><span class="text-sky-500 font-bold leading-tight">â€¢</span><span>$1</span></div>');
+                    escaped = escaped.replace(/^[•\-\*]\s+(.*)$/gm, '<div class="flex items-start gap-1.5 my-0.5"><span class="text-sky-500 font-bold leading-tight">•</span><span>$1</span></div>');
 
                     return escaped
                         .replace(/\*\*(.*?)\*\*/g, '<strong class="font-bold text-slate-900">$1</strong>')
@@ -402,6 +457,12 @@
 
                     try {
                         const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                        const payload = {
+                            message: text,
+                            session_id: this.sessionId,
+                            history: history
+                        };
+                        if (this.conversationId) payload.conversation_id = this.conversationId;
                         const res = await fetch('/api/chatbot/message', {
                             method: 'POST',
                             headers: {
@@ -409,16 +470,16 @@
                                 'Accept': 'application/json',
                                 'X-CSRF-TOKEN': csrfToken
                             },
-                            body: JSON.stringify({
-                                message: text,
-                                session_id: this.sessionId,
-                                history: history
-                            })
+                            body: JSON.stringify(payload)
                         });
 
                         const data = await res.json();
                         this.typing = false;
-                        const reply = data.reply || data.response || 'I am here to help! You can ask about room rates, how to book, directions, payment methods, or the 360Â° virtual tour.';
+                        if (data.conversation_id) {
+                            this.conversationId = data.conversation_id;
+                            this.persist();
+                        }
+                        const reply = data.reply || data.response || 'I am here to help! You can ask about room rates, how to book, directions, payment methods, or the 360° virtual tour.';
                         const chips = Array.isArray(data.chips) ? data.chips.map(c => String(c)) : [];
                         this.messages.push({ sender: 'bot', text: reply, chips: chips });
                     } catch (e) {
@@ -461,6 +522,8 @@
     {{-- Bootstrap JS Bundle --}}
     <script src="{{ asset('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
     @include('partials.required-stars')
+    @include('partials.auto-validate')
+    @include('partials.live-refresh')
     @stack('scripts')
 </body>
 </html>

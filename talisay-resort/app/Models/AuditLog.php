@@ -81,7 +81,7 @@ class AuditLog extends Model
     public function user()
     {
         // Each audit log entry belongs to the user who performed the action
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class)->withTrashed();
     }
 
     // ──────────────────────────────────────────────────────────

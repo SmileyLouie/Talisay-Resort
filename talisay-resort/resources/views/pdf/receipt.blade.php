@@ -22,16 +22,28 @@
     </style>
 </head>
 <body>
+    @php
+        $taxCfg = app(\App\Services\Tax\TaxConfigurationService::class)->current();
+        $snap = is_array($booking->price_breakdown ?? null) ? $booking->price_breakdown : [];
+        $taxSnap = is_array($snap['tax'] ?? null) ? $snap['tax'] : [];
+        $bizName = $taxSnap['business_name'] ?? ($taxCfg->business_name ?: 'Talisay Beach Resort');
+        $bizAddress = $taxSnap['business_address'] ?? ($taxCfg->business_address ?: 'Barangay Maslug, Baybay City, Leyte');
+        $tin = $taxSnap['tin'] ?? $taxCfg->tin;
+        $regLabel = $taxSnap['registration_label'] ?? $taxCfg->registrationLabel();
+        $taxRateLabel = rtrim(rtrim(number_format((float) ($booking->tax_rate_applied ?? 0), 2), '0'), '.');
+        $taxIncludedLabel = (($booking->tax_pricing_method ?? '') === 'inclusive') ? ' (included)' : '';
+    @endphp
     <div class="header">
-        <h1>TALISAY BEACH RESORT</h1>
-        <p>Barangay Maslug, Baybay City, Leyte</p>
+        <h1>{{ strtoupper($bizName) }}</h1>
+        <p>{{ $bizAddress }}</p>
+        <p>{{ $regLabel }}@if($tin) · TIN: {{ $tin }}@endif</p>
         <p>Email: {{ setting('contact_email') ?: setting('resort_email', 'info@talisayresort.com') }} | Phone: {{ setting('contact_phone') ?: setting('resort_phone', '+63 (053) 563-7000') }}</p>
     </div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;">
         <div>
-            <h2 style="margin:0;color:#0c4a6e;font-size:18px;">PAYMENT RECEIPT</h2>
-            <p style="margin:5px 0 0;color:#64748b;font-size:12px;">Reference: {{ $booking->reference_no }}</p>
+            <h2 style="margin:0;color:#0c4a6e;font-size:18px;">PAYMENT RECEIPT / BILLING STATEMENT</h2>
+            <p style="margin:5px 0 0;color:#64748b;font-size:12px;">Reference: {{ $booking->reference_no }} · Not an official BIR VAT invoice</p>
         </div>
         <div class="status-badge status-{{ $booking->status }}">{{ strtoupper($booking->status) }}</div>
     </div>
@@ -63,27 +75,60 @@
                 <td>{{ $booking->hours_count }} Hour(s)<br><small>{{ $booking->time_slot }}</small></td>
                 <td style="text-align:right;">PHP {{ number_format($booking->accommodationUnit?->hourlyRate() ?? $booking->total_amount, 2) }}/hour</td>
                 @else
-                <td>{{ $booking->nights_count ?? 1 }} Night(s)</td>
-                <td style="text-align:right;">PHP {{ number_format($booking->accommodationUnit->price_per_night ?? $booking->total_amount, 2) }}/night</td>
+                @php $rateWord = $booking->accommodationUnit?->ratePeriodWord() ?? 'night'; @endphp
+                <td>{{ $booking->nights_count ?? 1 }} {{ ucfirst($rateWord) }}(s)</td>
+                <td style="text-align:right;">PHP {{ number_format($booking->accommodationUnit->price_per_night ?? $booking->total_amount, 2) }}{{ $booking->accommodationUnit?->ratePeriodShort() ?? '/night' }}</td>
                 @endif
-                <td style="text-align:right;">PHP {{ number_format(max(0, (float) $booking->total_amount - $booking->activities->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity))), 2) }}</td>
+                @php
+                    $pdfActsTotal = (float) $booking->activities->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity));
+                    $pdfSubtotalBase = (float) ($booking->subtotal_amount ?? 0) > 0 ? (float) $booking->subtotal_amount : (float) $booking->total_amount;
+                    $pdfRoomAmount = max(0, $pdfSubtotalBase - $pdfActsTotal);
+                @endphp
+                <td style="text-align:right;">PHP {{ number_format($pdfRoomAmount, 2) }}</td>
             </tr>
             @foreach($booking->activities as $addon)
             <tr>
-                <td>{{ $addon->title }}<br><small style="color:#64748b;">Activity</small></td>
+                <td>{{ $addon->title }}<br><small style="color:#64748b;">{{ $booking->isSpecialResort() ? 'Activity · free with the exclusive booking' : 'Activity' }}</small></td>
                 <td>{{ $addon->quantity }}</td>
-                <td style="text-align:right;">PHP {{ number_format($addon->price, 2) }}</td>
-                <td style="text-align:right;">PHP {{ number_format($addon->lineTotal(), 2) }}</td>
+                <td style="text-align:right;">{{ (float) $addon->price > 0 ? 'PHP '.number_format($addon->price, 2) : 'Free' }}</td>
+                <td style="text-align:right;">{{ $addon->lineTotal() > 0 ? 'PHP '.number_format($addon->lineTotal(), 2) : 'Free' }}</td>
             </tr>
             @endforeach
         </tbody>
         <tfoot>
+            @if((float) ($booking->subtotal_amount ?? 0) > 0)
+            <tr>
+                <td colspan="3" style="text-align:right;">Subtotal:</td>
+                <td style="text-align:right;">PHP {{ number_format($booking->subtotal_amount, 2) }}</td>
+            </tr>
+            @endif
+            @if((float) ($booking->discount_amount ?? 0) > 0)
+            <tr>
+                <td colspan="3" style="text-align:right;">Discount:</td>
+                <td style="text-align:right;">-PHP {{ number_format($booking->discount_amount, 2) }}</td>
+            </tr>
+            @endif
+            @if((float) ($booking->tax_amount ?? 0) > 0)
+            <tr>
+                <td colspan="3" style="text-align:right;">VATable Sales:</td>
+                <td style="text-align:right;">PHP {{ number_format((float) $booking->taxable_amount, 2) }}</td>
+            </tr>
+            <tr>
+                <td colspan="3" style="text-align:right;">
+                    {{ $taxSnap['name'] ?? 'VAT' }} ({{ $taxRateLabel }}%){{ $taxIncludedLabel }}:
+                </td>
+                <td style="text-align:right;">PHP {{ number_format($booking->tax_amount, 2) }}</td>
+            </tr>
+            @endif
             <tr class="total-row">
                 <td colspan="3" style="text-align:right;">TOTAL:</td>
                 <td style="text-align:right;">PHP {{ number_format($booking->total_amount, 2) }}</td>
             </tr>
         </tfoot>
     </table>
+    @if(!empty($snap['tax_note']))
+        <p style="font-size:11px;color:#64748b;">{{ $snap['tax_note'] }}</p>
+    @endif
 
     @if($booking->special_requests)
     <div style="margin-top:20px;">

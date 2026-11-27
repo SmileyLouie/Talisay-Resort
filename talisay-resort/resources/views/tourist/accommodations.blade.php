@@ -318,7 +318,7 @@
 
             <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Special Requests (optional)</label>
-                <textarea name="special_requests" rows="2" class="w-full form-control rounded-xl text-sm" placeholder="e.g. Extra pillows, early arrival..."></textarea>
+                <textarea name="special_requests" rows="2" class="w-full form-control rounded-xl text-sm" placeholder="Special requests (optional)"></textarea>
             </div>
 
             <div @change="syncActivities($event)">

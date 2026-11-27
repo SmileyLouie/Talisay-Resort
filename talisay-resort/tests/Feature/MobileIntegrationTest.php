@@ -35,7 +35,7 @@ class MobileIntegrationTest extends TestCase
             'external_id' => $externalUser,
             'name' => 'Ana Cruz',
             'email' => 'ana@example.com',
-            'phone' => '09170000000',
+            'phone' => '09183456721',
         ])->assertOk();
 
         $unit = AccommodationUnit::create([
@@ -95,7 +95,7 @@ class MobileIntegrationTest extends TestCase
             'check_in' => now()->addDays(20)->toDateString(),
             'check_out' => now()->addDays(21)->toDateString(),
             'guests_count' => 2,
-            'payment_method' => 'cash',
+            'payment_method' => 'card',
         ])->assertCreated();
 
         $model = Booking::where('reference_no', $booking->json('reference_no'))->first();

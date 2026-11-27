@@ -234,7 +234,7 @@
 </style>
 
 {{-- Floating Chatbot FAB Button --}}
-<button type="button" class="guest-chatbot-fab" id="guestChatbotFab" onclick="toggleGuestChatbot()" title="Open Resort Assistant" aria-label="Open Resort Assistant" aria-expanded="false" aria-controls="guestChatbotCard">
+<button type="button" class="guest-chatbot-fab" id="guestChatbotFab" onclick="toggleGuestChatbot()" title="Open Bobords" aria-label="Open Bobords" aria-expanded="false" aria-controls="guestChatbotCard">
     <i class="bi bi-chat-dots-fill" id="guestChatbotIcon" aria-hidden="true"></i>
 </button>
 
@@ -246,13 +246,18 @@
                 <i class="bi bi-robot" aria-hidden="true"></i>
             </div>
             <div>
-                <div class="gcb-title" id="gcbTitle">Talisay Assistant</div>
-                <div class="gcb-subtitle">Resort Assistant</div>
+                <div class="gcb-title" id="gcbTitle">Bobords</div>
+                <div class="gcb-subtitle">AI Assistant</div>
             </div>
         </div>
-        <button type="button" class="gcb-close-btn" onclick="toggleGuestChatbot(false)" aria-label="Close Chatbot">
-            <i class="bi bi-x-lg" aria-hidden="true"></i>
-        </button>
+        <div style="display:flex;gap:4px;align-items:center;">
+            <button type="button" class="gcb-close-btn" onclick="gcbNewChat()" title="New chat" aria-label="New chat">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="gcb-close-btn" onclick="toggleGuestChatbot(false)" aria-label="Close Chatbot">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+        </div>
     </div>
 
     <div class="gcb-body" id="gcbMessages" aria-live="polite">
@@ -265,7 +270,7 @@
 
     <form class="gcb-footer" id="gcbForm" onsubmit="handleGuestChatSubmit(event)">
         <label for="gcbInput" class="visually-hidden">Type your message</label>
-        <input type="text" class="gcb-input" id="gcbInput" placeholder="Ask about rates, hours, 360° tour..." autocomplete="off">
+        <input type="text" class="gcb-input" id="gcbInput" placeholder="Type your message..." autocomplete="off">
         <button type="submit" class="gcb-send-btn" id="gcbSendBtn" aria-label="Send message">
             <i class="bi bi-send-fill" aria-hidden="true"></i>
         </button>
@@ -275,9 +280,30 @@
 <script>
 (function() {
     let gcbOpen = false;
-    const gcbSessionId = 'guest_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now();
+    const gcbStorageKey = 'talisay.guestChat.v1';
+    function gcbLoadStore() {
+        try { return JSON.parse(localStorage.getItem(gcbStorageKey) || '{}') || {}; } catch (e) { return {}; }
+    }
+    function gcbSaveStore(data) {
+        try { localStorage.setItem(gcbStorageKey, JSON.stringify(data)); } catch (e) {}
+    }
+    let gcbStore = gcbLoadStore();
+    let gcbSessionId = gcbStore.session_id || ('guest_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now());
+    let gcbConversationId = gcbStore.conversation_id || null;
+    gcbSaveStore({ session_id: gcbSessionId, conversation_id: gcbConversationId });
     const gcbDefaultChips = ["Room Rates", "Check Availability", "Operating Hours", "Directions", "360° Tour"];
     let gcbHistory = [];
+
+    window.gcbNewChat = function() {
+        gcbConversationId = null;
+        gcbHistory = [];
+        gcbSaveStore({ session_id: gcbSessionId, conversation_id: null });
+        const bodyEl = document.getElementById('gcbMessages');
+        if (bodyEl) {
+            bodyEl.innerHTML = `<div class="gcb-msg gcb-msg-bot" id="gcbInitialMsg">Hello! Welcome to Talisay Beach Resort. How can I assist you today? You can ask about room rates, amenities, check-in policies, or account registration.</div><div class="gcb-chips-wrap" id="gcbChipsContainer"></div>`;
+            renderGcbChips(gcbDefaultChips);
+        }
+    };
 
     function formatGcbText(text) {
         if (!text) return '';
@@ -315,7 +341,7 @@
         card.setAttribute('aria-hidden', gcbOpen ? 'false' : 'true');
         if (fab) {
             fab.setAttribute('aria-expanded', gcbOpen ? 'true' : 'false');
-            fab.setAttribute('aria-label', gcbOpen ? 'Close Resort Assistant' : 'Open Resort Assistant');
+            fab.setAttribute('aria-label', gcbOpen ? 'Close Bobords' : 'Open Bobords');
         }
 
         if (gcbOpen) {
@@ -420,12 +446,18 @@
                 body: JSON.stringify({
                     message: message,
                     session_id: gcbSessionId,
+                    conversation_id: gcbConversationId || undefined,
                     history: gcbHistory.slice(-6)
                 })
             });
 
             const data = await res.json();
             typingEl.remove();
+
+            if (data.conversation_id) {
+                gcbConversationId = data.conversation_id;
+                gcbSaveStore({ session_id: gcbSessionId, conversation_id: gcbConversationId });
+            }
 
             const reply = data.response || data.reply || "I'm sorry, I couldn't process that. Please try again or contact our front desk.";
             gcbHistory.push({ role: 'bot', text: reply });

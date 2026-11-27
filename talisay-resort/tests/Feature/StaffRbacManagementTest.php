@@ -132,20 +132,22 @@ class StaffRbacManagementTest extends TestCase
         $staff = $this->createStaff();
         $this->actingAs($admin);
 
-        // Roster tab
+        // Staff tab
         $resRoster = $this->get(route('tasks.staff', ['tab' => 'roster']));
         $resRoster->assertStatus(200);
         $resRoster->assertSee($staff->name);
+        $resRoster->assertSee('Edit access');
+        $resRoster->assertDontSee('Job &amp; Role Assignments', false);
 
-        // RBAC tab
+        // Old rbac links still open the staff list
         $resRbac = $this->get(route('tasks.staff', ['tab' => 'rbac']));
         $resRbac->assertStatus(200);
-        $resRbac->assertSee('Job &amp; Role Assignments', false);
+        $resRbac->assertSee($staff->name);
 
         // Activity tab
         $resAct = $this->get(route('tasks.staff', ['tab' => 'activity']));
         $resAct->assertStatus(200);
-        $resAct->assertSee('Staff Activity Log');
+        $resAct->assertSee('Activity');
     }
 
     public function test_non_admin_cannot_access_staff_management(): void
@@ -165,7 +167,7 @@ class StaffRbacManagementTest extends TestCase
         $response = $this->post(route('tasks.staff.store'), [
             'name'                  => 'New Front Desk Agent',
             'email'                 => 'agent@talisayresort.com',
-            'phone'                 => '09123456789',
+            'phone'                 => '09175820394',
             'staff_id'              => 'TBR-STF-010',
             'position'              => 'Front Desk Officer',
             'department'            => 'Front Office',
@@ -185,7 +187,7 @@ class StaffRbacManagementTest extends TestCase
             ],
         ]);
 
-        $response->assertRedirect(route('tasks.staff', ['tab' => 'rbac']));
+        $response->assertRedirect(route('tasks.staff', ['tab' => 'roster']));
         $response->assertSessionHas('success');
 
         $newUser = User::where('email', 'agent@talisayresort.com')->first();
@@ -208,7 +210,7 @@ class StaffRbacManagementTest extends TestCase
 
         $this->actingAs($admin);
 
-        $response = $this->from(route('tasks.staff', ['tab' => 'rbac']))->put(route('tasks.staff.permissions', $staff), [
+        $response = $this->from(route('tasks.staff', ['tab' => 'roster']))->put(route('tasks.staff.permissions', $staff), [
             'staff_id'       => 'TBR-STF-777',
             'position'       => 'Cashier Specialist',
             'department'     => 'Finance & Billing',
@@ -221,7 +223,7 @@ class StaffRbacManagementTest extends TestCase
             ],
         ]);
 
-        $response->assertRedirect(route('tasks.staff', ['tab' => 'rbac']));
+        $response->assertRedirect(route('tasks.staff', ['tab' => 'roster']));
         $response->assertSessionHas('success');
 
         $staff->refresh();
@@ -308,8 +310,52 @@ class StaffRbacManagementTest extends TestCase
         $response = $this->get(route('staff.dashboard'));
         $response->assertStatus(200);
         $response->assertSee('Welcome back, ' . $staff->name);
-        $response->assertSee('Booking Operations Overview');
+        $response->assertSee('Booking operations');
         // Should NOT see Payment verification widget
-        $response->assertDontSee('Payment Verification Queue');
+        $response->assertDontSee('Payment verification');
+    }
+
+    public function test_staff_can_open_activities_when_granted(): void
+    {
+        $staff = $this->createStaff();
+        StaffPermission::create([
+            'user_id' => $staff->id,
+            'module'  => 'activities',
+            'actions' => ['view', 'manage'],
+        ]);
+
+        $this->actingAs($staff);
+
+        $this->get(route('activities.manage'))->assertOk();
+
+        $dash = $this->get(route('staff.dashboard'));
+        $dash->assertOk();
+        $dash->assertSee('Activities');
+        $dash->assertDontSee('Booking operations');
+    }
+
+    public function test_front_desk_preset_modules_match_live_portal(): void
+    {
+        $preset = StaffPermission::PRESETS['front_desk']['modules'];
+
+        $this->assertArrayHasKey('bookings', $preset);
+        $this->assertArrayHasKey('accommodations', $preset);
+        $this->assertArrayHasKey('activities', $preset);
+        $this->assertArrayNotHasKey('payments', $preset);
+        $this->assertArrayNotHasKey('reports', $preset);
+        $this->assertArrayNotHasKey('chatbot', $preset);
+        $this->assertArrayNotHasKey('housekeeping', $preset);
+        $this->assertArrayNotHasKey('guests', $preset);
+        $this->assertTrue(StaffPermission::PRESETS['housekeeping']['allow_multiple'] ?? false);
+        $this->assertSame(['housekeeping'], array_keys(StaffPermission::PRESETS['housekeeping']['modules']));
+        $this->assertSame(['payments', 'reports'], array_keys(StaffPermission::PRESETS['cashier']['modules']));
+        $this->assertArrayHasKey('activities', StaffPermission::MODULES);
+        $this->assertArrayNotHasKey('finance', StaffPermission::MODULES);
+        $this->assertArrayNotHasKey('tour', StaffPermission::MODULES);
+        $this->assertArrayNotHasKey('reviews', StaffPermission::MODULES);
+        $this->assertArrayNotHasKey('chatbot', StaffPermission::MODULES);
+        $this->assertArrayHasKey('housekeeping', StaffPermission::MODULES);
+        $this->assertSame('Rooms & Cottages', StaffPermission::MODULES['accommodations']['name']);
+        $this->assertSame('Housekeeping', StaffPermission::MODULES['housekeeping']['name']);
     }
 }

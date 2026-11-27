@@ -32,8 +32,14 @@ class AutomationService
     /** @return array<string, int> */
     public function runFrequent(): array
     {
+        $expiration = app(ExpirationService::class)->processDue();
+
         return [
-            'released_unpaid' => $this->releaseUnpaidHolds(),
+            'xendit_checked' => $this->syncXenditPayments(),
+            'released_unpaid' => $expiration['bookings'],
+            'extensions_expired' => $expiration['extensions'],
+            'expiration_reminders' => $expiration['reminders'],
+            'holds_released' => $expiration['holds_released'],
             'no_shows' => $this->handleNoShows(),
             'checked_out' => $this->autoCheckOut(),
             'completed' => $this->autoComplete(),
@@ -56,6 +62,22 @@ class AutomationService
      * Run whatever is due, at most every 5 minutes / hour / day. Lets the
      * resort stay automatic even when no scheduler process is running.
      */
+    /**
+     * While a staff page is open and refreshing itself, check Xendit more often than
+     * the five-minute run, so a guest's online payment shows up within seconds.
+     */
+    public function syncPaymentsForLivePages(): void
+    {
+        if (! Cache::add('automation:live-payments', now()->toIso8601String(), 20)) {
+            return;
+        }
+        try {
+            $this->syncXenditPayments();
+        } catch (\Throwable $e) {
+            Log::warning('Live payment check failed: ' . $e->getMessage());
+        }
+    }
+
     public function runIfDue(): void
     {
         foreach (['frequent' => 300, 'hourly' => 3600, 'daily' => 86400] as $group => $seconds) {
@@ -72,41 +94,40 @@ class AutomationService
     }
 
     /**
-     * Online bookings that still have no receipt after the hold time are
-     * cancelled so the room goes back on sale. Cash-on-arrival and card
-     * bookings are left alone because they are settled at the desk.
+     * Online bookings / extension holds that still need payment after the
+     * configured deadline are expired so rooms go back on sale. Cash-on-arrival
+     * stays open; payment gateways are re-checked first.
      */
     public function releaseUnpaidHolds(): int
     {
-        $minutes = BookingRules::holdMinutes();
-        if ($minutes === 0) {
+        return (int) app(ExpirationService::class)->expireDueBookings();
+    }
+
+    /**
+     * Asks Xendit about online payments still marked pending, in case its
+     * callback could not reach this site (for example, a changed tunnel address).
+     */
+    public function syncXenditPayments(): int
+    {
+        $xendit = app(XenditService::class);
+        if (! $xendit->configured()) {
             return 0;
         }
 
-        $candidates = Booking::with('payment')
-            ->where('status', Booking::STATUS_PENDING)
-            ->where('booking_type', 'regular')
-            ->where('booking_source', '!=', 'manual')
-            ->where('created_at', '<', now()->subMinutes($minutes))
-            ->whereHas('payment', fn ($q) => $q->where('status', 'pending')->where('is_cash_on_arrival', false)->whereNull('proof_path'))
-            ->get();
+        $payments = \App\Models\Payment::query()
+            ->where('status', 'pending')
+            ->where(fn ($query) => $query->where('metadata', 'like', '%"session_id"%')->orWhere('metadata', 'like', '%"payment_request_id"%'))
+            ->where('created_at', '>=', now()->subDays(3))
+            ->latest('id')->limit(25)->get();
 
-        $released = 0;
-        foreach ($candidates as $booking) {
-            if (! PaymentMethod::needsProof($booking->payment->gateway) || $this->hasReference($booking)) {
-                continue;
-            }
-            if ($this->safely(fn () => $this->bookings->cancel($booking, "Released automatically: no payment receipt within {$minutes} minutes.", 'booking_expired_unpaid'))) {
-                $released++;
-                $this->tellGuest($booking, 'Reservation Released', "We did not receive a payment receipt for {$booking->reference_no} within {$minutes} minutes, so the room was released. You are welcome to book again.");
+        $confirmed = 0;
+        foreach ($payments as $payment) {
+            if ($xendit->syncQuietly($payment)->status === 'success') {
+                $confirmed++;
             }
         }
 
-        if ($released > 0) {
-            NotificationModel::notifyAdminsAndStaff('booking', 'Unpaid Reservations Released', "{$released} unpaid online reservation(s) were released automatically after the {$minutes}-minute hold.");
-        }
-
-        return $released;
+        return $confirmed;
     }
 
     /**
@@ -128,9 +149,20 @@ class AutomationService
             ->whereDate('check_in_date', '<=', today())
             ->get();
 
+        $xendit = app(XenditService::class);
         foreach ($bookings as $booking) {
-            if (now()->lt($booking->arrivalAt()->addMinutes($grace))) {
+            $arrival = $booking->arrivalAt();
+            if ($booking->created_at && $booking->created_at->gt($arrival) && $booking->created_at->lt($booking->departureAt())) {
+                $arrival = $booking->created_at->copy();
+            }
+            $deadline = $arrival->addMinutes($grace);
+            if (now()->lt($deadline)) {
                 continue;
+            }
+
+            if ($booking->payment && $booking->payment->status === 'pending' && $xendit->isXenditPayment($booking->payment)) {
+                $xendit->syncQuietly($booking->payment);
+                $booking->refresh();
             }
 
             $moneySent = $booking->status === Booking::STATUS_PAID
@@ -139,7 +171,7 @@ class AutomationService
             if (! $moneySent) {
                 if ($this->safely(fn () => $this->bookings->cancel($booking, "No-show: the guest did not arrive within {$grace} minutes of check-in time.", 'booking_no_show'))) {
                     $cancelled++;
-                    $this->tellGuest($booking, 'Reservation Marked as No-Show', "You did not arrive for {$booking->reference_no} by " . $booking->arrivalAt()->addMinutes($grace)->format('g:i A') . ', so the reservation was cancelled. Contact the resort if this is a mistake.');
+                    $this->tellGuest($booking, 'Reservation Marked as No-Show', "You did not arrive for {$booking->reference_no} by " . $deadline->format('g:i A') . ', so the reservation was cancelled. Contact the resort if this is a mistake.');
                 }
                 continue;
             }

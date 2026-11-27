@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}">
+<html lang="{{ app()->getLocale() === 'en' ? 'en-US' : str_replace('_', '-', app()->getLocale()) }}" dir="{{ app()->getLocale() === 'ar' ? 'rtl' : 'ltr' }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -11,16 +11,20 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ asset('vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
-    <link rel="stylesheet" href="{{ asset('css/client-resort.css') }}?v=8">
+    <link rel="stylesheet" href="{{ asset('css/client-resort.css') }}?v=40">
 
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        html { height: 100%; }
-        body { min-height: 100%; font-family: 'Inter', sans-serif; }
+        html { height: 100%; overscroll-behavior: none; }
+        body { min-height: 100%; font-family: 'Inter', sans-serif; overscroll-behavior: none; }
     </style>
+    @include('partials.mdy-date-inputs')
     @stack('styles')
 </head>
-<body class="resort-page @yield('body_class')" @if(auth()->check() && method_exists(auth()->user(), 'isTourist') && auth()->user()->isTourist()) data-signed-in="1" @endif>
+<body class="resort-page @yield('body_class')"
+      data-live-interval="5000"
+      @auth data-live-pulse="{{ route('notifications.pulse') }}" data-live-tick="{{ \App\Support\Realtime::stamps()['tick'] }}" @endauth
+      @if(auth()->check() && method_exists(auth()->user(), 'isTourist') && auth()->user()->isTourist()) data-signed-in="1" @endif>
 
 @include('partials.public-nav')
 
@@ -32,6 +36,21 @@
 
 <script>
 (function () {
+    // Stop accidental drag of images / media across the guest site.
+    const lockDrag = (root) => {
+        (root || document).querySelectorAll('img, svg, picture, video, a').forEach((el) => {
+            el.setAttribute('draggable', 'false');
+        });
+    };
+    lockDrag(document);
+    document.addEventListener('dragstart', (event) => {
+        const t = event.target;
+        if (!(t instanceof Element)) return;
+        if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
+        event.preventDefault();
+    }, true);
+    document.addEventListener('DOMContentLoaded', () => lockDrag(document));
+
     // Navigation: solid after scrolling, mobile menu.
     const nav = document.getElementById('lpNav');
     const links = document.getElementById('lpLinks');
@@ -130,7 +149,84 @@
 })();
 
 </script>
+<script>
+(function () {
+    // A button that still needs input looks blurred; pressing it says what is missing instead of moving on.
+    let needTimer = null;
+    window.lpNeed = function (message) {
+        let toast = document.getElementById('lpNeedToast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'lpNeedToast';
+            toast.className = 'lp-need-toast';
+            toast.setAttribute('role', 'alert');
+            toast.innerHTML = '<i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i><span></span>';
+            document.body.appendChild(toast);
+        }
+        toast.querySelector('span').textContent = message;
+        toast.classList.remove('is-on');
+        void toast.offsetWidth;
+        toast.classList.add('is-on');
+        clearTimeout(needTimer);
+        needTimer = setTimeout(() => toast.classList.remove('is-on'), 4000);
+    };
+    window.lpLock = function (button, locked, message, onLocked) {
+        if (!button) return;
+        button.disabled = false;
+        button.classList.remove('is-locked');
+        button.classList.toggle('lp-needs-input', !!locked);
+        button.setAttribute('aria-disabled', locked ? 'true' : 'false');
+        button.dataset.need = locked ? (message || '') : '';
+        button.lpOnLocked = locked ? (onLocked || null) : null;
+    };
+    document.addEventListener('click', (event) => {
+        const button = event.target.closest('.lp-needs-input[aria-disabled="true"]');
+        if (!button) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        lpNeed(button.dataset.need || 'Please fill in the required details first.');
+        button.classList.remove('is-shake');
+        void button.offsetWidth;
+        button.classList.add('is-shake');
+        if (typeof button.lpOnLocked === 'function') button.lpOnLocked();
+    }, true);
+})();
+</script>
 @include('partials.required-stars')
+@include('partials.auto-validate')
+@auth
+@if(config('broadcasting.default') === 'pusher' && method_exists(auth()->user(), 'isTourist') && auth()->user()->isTourist())
+<script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
+<script>
+(function () {
+    try {
+        var pusher = new Pusher(@json(config('broadcasting.connections.pusher.key')), {
+            cluster: @json(config('broadcasting.connections.pusher.options.cluster')),
+            wsHost: @json(config('broadcasting.connections.pusher.options.host')),
+            wsPort: {{ (int) config('broadcasting.connections.pusher.options.port') }},
+            wssPort: {{ (int) config('broadcasting.connections.pusher.options.port') }},
+            forceTLS: {{ config('broadcasting.connections.pusher.options.scheme') === 'https' ? 'true' : 'false' }},
+            disableStats: true,
+            enabledTransports: ['ws', 'wss'],
+            authEndpoint: '/broadcasting/auth',
+            auth: {
+                headers: {
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    'Accept': 'application/json'
+                }
+            }
+        });
+        var ch = pusher.subscribe('private-guest-booking-{{ auth()->id() }}');
+        ch.bind('booking.updated', function () {
+            document.dispatchEvent(new CustomEvent('live-refresh-now'));
+            window.dispatchEvent(new CustomEvent('booking-updated'));
+        });
+    } catch (e) {}
+})();
+</script>
+@endif
+@endauth
+@include('partials.live-refresh')
 @stack('scripts')
 
 </body>

@@ -2,9 +2,16 @@
 @extends('layouts.guest')
 
 @php
-    $currentPortal = old('portal', request('portal', 'client'));
+    $sitePortal = \App\Support\PortalSites::current();
+    $defaultPortal = $sitePortal === 'staff' ? 'admin' : ($sitePortal === 'client' ? 'client' : 'client');
+    $currentPortal = old('portal', request('portal', $defaultPortal));
     if (!in_array($currentPortal, ['admin', 'client'], true)) {
-        $currentPortal = 'client';
+        $currentPortal = $defaultPortal;
+    }
+    // Port 8001 (and staff tunnels) always show the staff login, even if the
+    // query string is missing — otherwise the form posts as a guest portal.
+    if ($sitePortal === 'staff') {
+        $currentPortal = 'admin';
     }
     $isStaffPortal = $currentPortal === 'admin';
 @endphp
@@ -371,7 +378,7 @@
 .auth-field-input {
     width: 100%;
     height: 44px;
-    padding: 0 14px 0 38px;
+    padding: 0 14px;
     border: 1.5px solid #e2e8f0;
     border-radius: 10px;
     font-size: 13.5px;
@@ -427,10 +434,13 @@
 .auth-row-between {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: 12px;
     margin-bottom: 16px;
     font-size: 12.5px;
 }
+
+.auth-row-forgot { justify-content: flex-end; }
 
 .auth-forgot {
     color: var(--auth-primary);
@@ -597,7 +607,8 @@
             @endif
 
             {{-- Login Form --}}
-            <form id="loginForm" action="{{ route('login.post') }}" method="POST" @if($isStaffPortal) data-no-required-stars @endif>
+            {{-- Relative action keeps login on this host/port. Absolute route() was posting to APP_URL (Cloudflare), which treated the request as the guest portal and blocked staff. --}}
+            <form id="loginForm" data-auto-validate="off" action="/login" method="POST" @if($isStaffPortal) data-no-required-stars @endif>
                 @csrf
                 <input type="hidden" name="portal" value="{{ $currentPortal }}">
                 <input type="hidden" name="redirect" value="{{ old('redirect', request('redirect')) }}">
@@ -605,16 +616,15 @@
                 {{-- Email / Username Field --}}
                 <div class="auth-field-group">
                     <label class="auth-field-label" for="emailInput">
-                        {{ $isStaffPortal ? __('Email') : __('Email Address') }}
+                        {{ __('Email') }}@unless($isStaffPortal) <span class="req-star" aria-hidden="true">*</span>@endunless
                     </label>
                     <div class="auth-input-wrap">
-                        <i class="bi bi-envelope auth-input-icon" aria-hidden="true"></i>
                         <input
                             type="text"
                             name="email"
                             id="emailInput"
                             class="auth-field-input"
-                            placeholder="{{ $isStaffPortal ? 'Email' : 'Email address' }}"
+                            placeholder="{{ __('Email') }}"
                             value="{{ old('email') }}"
                             autocomplete="username"
                             @if($errors->has('email')) aria-invalid="true" aria-describedby="loginErrorAlert" @endif
@@ -627,10 +637,9 @@
                 {{-- Password Field --}}
                 <div class="auth-field-group">
                     <label class="auth-field-label" for="passwordField">
-                        {{ __('Password') }}
+                        {{ __('Password') }}@unless($isStaffPortal) <span class="req-star" aria-hidden="true">*</span>@endunless
                     </label>
                     <div class="auth-input-wrap password-wrap">
-                        <i class="bi bi-lock auth-input-icon" aria-hidden="true"></i>
                         <input
                             type="password"
                             name="password"
@@ -646,7 +655,7 @@
                     </div>
                 </div>
 
-                <div class="auth-row-between">
+                <div class="auth-row-between auth-row-forgot">
                     <a href="{{ route('password.request') }}" class="auth-forgot">{{ __('Forgot password?') }}</a>
                 </div>
 
@@ -693,8 +702,50 @@ function togglePassword() {
 document.addEventListener('DOMContentLoaded', function () {
     const form      = document.getElementById('loginForm');
     const submitBtn = document.getElementById('loginSubmitBtn');
+    const email     = document.getElementById('emailInput');
+    const password  = document.getElementById('passwordField');
+    try {
+        Object.keys(localStorage).filter((key) => key.startsWith('talisay.rememberedEmail.')).forEach((key) => localStorage.removeItem(key));
+    } catch (e) {}
+
+    function clearLoginFieldError(field) {
+        if (!field) return;
+        field.setCustomValidity('');
+        field.removeAttribute('aria-invalid');
+    }
+
+    function validateLoginFields() {
+        let ok = true;
+        if (email) {
+            clearLoginFieldError(email);
+            const value = email.value.trim();
+            if (!value) {
+                email.setCustomValidity('Enter your email address.');
+                ok = false;
+            }
+        }
+        if (password) {
+            clearLoginFieldError(password);
+            if (!password.value) {
+                password.setCustomValidity('Enter your password.');
+                ok = false;
+            }
+        }
+        if (!ok) {
+            (email?.validationMessage ? email : password)?.reportValidity();
+        }
+        return ok;
+    }
+
+    email?.addEventListener('input', () => clearLoginFieldError(email));
+    password?.addEventListener('input', () => clearLoginFieldError(password));
+
     if (form && submitBtn) {
-        form.addEventListener('submit', function () {
+        form.addEventListener('submit', function (event) {
+            if (!validateLoginFields()) {
+                event.preventDefault();
+                return;
+            }
             submitBtn.disabled = true;
             submitBtn.setAttribute('aria-busy', 'true');
             submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Logging in...';

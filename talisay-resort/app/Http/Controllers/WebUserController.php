@@ -15,5 +15,6 @@ class WebUserController extends WebControllers
     public function update(Request $request, User $user) { return $this->userUpdate($request, $user); }
     public function destroy(User $user) { return $this->userDestroy($user); }
     public function toggleStatus(User $user) { return $this->userToggleStatus($user); }
+    public function restore(int $id) { return $this->userRestore($id); }
     public function adminResetPassword(Request $request, User $user) { return $this->userResetPassword($request, $user); }
 }

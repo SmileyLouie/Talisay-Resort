@@ -37,44 +37,65 @@
     </div>
 </div>
 
+@if($kind === 'cottage')
 <div class="manual-row">
-    <label for="{{ $p }}Occupancy">{{ __('Guests') }}</label>
+    <label for="{{ $p }}Guests">{{ __('Guests') }} <span class="req-star">*</span></label>
     <div class="unit-inline">
-        <div class="unit-affix unit-narrow">
-            <input type="number" name="max_occupancy" id="{{ $p }}Occupancy" class="form-control-clean" min="1" value="{{ $val('max_occupancy', 2) }}" required>
-            <em>pax</em>
+        <div class="unit-affix unit-narrow unit-guests-field">
+            <input type="number" name="max_guests" id="{{ $p }}Guests" class="form-control-clean" min="1" max="50" step="1" value="{{ $val('max_guests', 6) }}" aria-label="Guests" required>
+            <em>guests</em>
         </div>
-        <span class="manual-hint m-0">Most guests allowed per {{ strtolower($Noun) }}.</span>
+        <span class="manual-hint m-0">Most guests allowed in this cottage.</span>
     </div>
 </div>
+@else
+<div class="manual-row">
+    <label for="{{ $p }}Adults">{{ __('Guests') }}</label>
+    <div class="unit-inline">
+        <div class="unit-affix unit-narrow">
+            <input type="number" name="max_adults" id="{{ $p }}Adults" class="form-control-clean" min="1" max="50" step="1" value="{{ $val('max_adults', 2) }}" aria-label="Adults" required>
+            <em>adults</em>
+        </div>
+        <div class="unit-affix unit-narrow">
+            <input type="number" name="max_children" id="{{ $p }}Children" class="form-control-clean" min="0" max="50" step="1" value="{{ $val('max_children', 0) }}" aria-label="Children">
+            <em>children</em>
+        </div>
+        <span class="manual-hint m-0">Most adults and children allowed per {{ strtolower($Noun) }}.</span>
+    </div>
+</div>
+@endif
 
 <div class="manual-row">
-    <label for="{{ $p }}Price">{{ __('Rates') }}</label>
-    <div class="manual-split">
+    <label for="{{ $p }}Price">{{ __($kind === 'cottage' ? 'Rate' : 'Rates') }}</label>
+    <div class="{{ $kind === 'cottage' ? 'unit-inline' : 'manual-split' }}">
         <div class="unit-affix">
             <span>₱</span>
-            <input type="number" step="0.01" min="0" name="price_per_night" id="{{ $p }}Price" class="form-control-clean" value="{{ $val('price_per_night', '1500.00') }}" aria-label="Rate per night" required>
-            <em>per night</em>
+            <input type="number" step="0.01" min="0" name="price_per_night" id="{{ $p }}Price" class="form-control-clean" value="{{ $val('price_per_night', '1500.00') }}" aria-label="{{ $kind === 'cottage' ? 'Rate per day' : 'Rate per night' }}" required>
+            <em>{{ $kind === 'cottage' ? 'per day' : 'per night' }}</em>
         </div>
+        @if($kind === 'cottage')
+        <span class="manual-hint m-0">Cottages are booked by the day only.</span>
+        @else
         <div class="unit-affix">
             <span>₱</span>
             <input type="number" step="0.01" min="0" name="price_per_hour" id="{{ $p }}Hourly" class="form-control-clean" value="{{ $val('price_per_hour', '125.00') }}" aria-label="Rate per hour" required>
             <em>per hour</em>
         </div>
+        @endif
     </div>
 </div>
 
 <div class="manual-row">
     <label for="{{ $p }}FloorArea">{{ __('Floor area') }}</label>
     <div class="unit-affix unit-narrow">
-        <input type="number" step="0.1" min="1" name="floor_area_sqm" id="{{ $p }}FloorArea" class="form-control-clean" value="{{ $val('floor_area_sqm') }}" placeholder="{{ __('Optional') }}">
+        <input type="number" step="0.1" min="1" name="floor_area_sqm" id="{{ $p }}FloorArea" class="form-control-clean" value="{{ $val('floor_area_sqm') }}" placeholder="Area">
         <em>sqm</em>
     </div>
 </div>
 
 <div class="manual-row manual-row-top">
     <label for="{{ $p }}Description">{{ __('Description') }}</label>
-    <textarea name="description" id="{{ $p }}Description" rows="2" class="form-control-clean" placeholder="A short description guests will see">{{ $val('description') }}</textarea>
+    <textarea name="description" id="{{ $p }}Description" rows="2" class="form-control-clean" placeholder="Unit description">{{ $val('description') }}</textarea>
 </div>
 
 <div class="manual-row manual-row-top">
@@ -87,7 +108,7 @@
             @endforeach
         </div>
         @endif
-        <textarea name="amenities" id="{{ $p }}Amenities" rows="3" class="form-control-clean js-amenities" placeholder="One per line, e.g.&#10;Air-conditioning&#10;Free Wi-Fi">{{ $val('amenities') }}</textarea>
+        <textarea name="amenities" id="{{ $p }}Amenities" rows="3" class="form-control-clean js-amenities" placeholder="One amenity per line">{{ $val('amenities') }}</textarea>
         <span class="manual-hint">{{ $amenityItems->isNotEmpty() ? 'Tap a tag to add or remove it, or type your own. One per line.' : 'One per line.' }}</span>
     </div>
 </div>

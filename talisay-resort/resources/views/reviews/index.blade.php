@@ -177,14 +177,14 @@
                         @if($review->is_comment_blocked)
                             <span class="res-status res-status-cancelled">Blocked</span>
                             @if($review->comment_blocked_at)
-                            <div class="res-note">Since {{ $review->comment_blocked_at->format('M j, Y') }}</div>
+                            <div class="res-note">Since {{ $review->comment_blocked_at->format('M/j/y') }}</div>
                             @endif
                         @else
                             <span class="res-status res-status-paid">Visible</span>
                         @endif
                     </td>
                     <td>
-                        {{ $review->created_at->format('M j, Y') }}
+                        {{ $review->created_at->format('M/j/y') }}
                         <div class="res-note">{{ $review->created_at->diffForHumans() }}</div>
                     </td>
                     <td class="text-end">

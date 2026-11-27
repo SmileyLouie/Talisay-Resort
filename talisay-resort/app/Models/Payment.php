@@ -149,10 +149,138 @@ class Payment extends Model
         return $query->where('status', 'refunded');
     }
 
-    /** What the guest originally paid, before any cancellation or refund changed `amount`. */
+    /**
+     * Payments for the other rooms and cottages booked in the same checkout.
+     * The first booking's payment collects the money for all of them.
+     *
+     * @return \Illuminate\Support\Collection<int, self>
+     */
+    public function groupPayments()
+    {
+        $ids = array_map('intval', (array) ($this->metadata['group_payment_ids'] ?? []));
+
+        return $ids === [] ? collect() : static::with('booking')->whereIn('id', $ids)->orderBy('id')->get();
+    }
+
+    /** The payment that collects the money for this one, when it was booked together with others. */
+    public function leadPayment(): ?self
+    {
+        $leadId = (int) ($this->metadata['paid_with'] ?? 0);
+
+        return $leadId > 0 ? static::with('booking')->find($leadId) : null;
+    }
+
+    /** Where the guest should pay: the lead payment while it is still waiting, otherwise this one. */
+    public function payer(): self
+    {
+        $lead = $this->leadPayment();
+        if ($lead && $this->status === 'pending' && $lead->status === 'pending' && $lead->booking?->status === Booking::STATUS_PENDING) {
+            return $lead;
+        }
+
+        return $this;
+    }
+
+    /** The amount the guest is charged now: this payment plus the open payments booked with it. */
+    public function chargeAmount(): float
+    {
+        $total = (float) $this->amount;
+        foreach ($this->groupPayments() as $other) {
+            if ($other->status !== 'failed' && $other->booking && $other->booking->status !== Booking::STATUS_CANCELLED) {
+                $total += (float) $other->amount;
+            }
+        }
+
+        return round($total, 2);
+    }
+
+    /** Cash / cash-on-arrival — the invoice amount is never treated as collected by itself. */
+    public function isCashStyle(): bool
+    {
+        return (bool) $this->is_cash_on_arrival || PaymentMethod::isCash($this->gateway);
+    }
+
+    /**
+     * Money the resort has actually verified as collected (never the unpaid booking total).
+     */
+    public function amountCollected(): float
+    {
+        $meta = is_array($this->metadata) ? $this->metadata : [];
+        $cashSum = round(collect($meta['cash_collections'] ?? [])->sum(fn ($row) => (float) ($row['amount'] ?? 0)), 2);
+        $balanceSum = round(collect($meta['balance_payments'] ?? [])->sum(fn ($row) => (float) ($row['amount'] ?? 0)), 2);
+
+        // Explicit ledger wins when present (set by cash collection / settlement).
+        if (array_key_exists('amount_collected', $meta) && is_numeric($meta['amount_collected'])) {
+            $explicit = round(max(0, (float) $meta['amount_collected']), 2);
+            // Declined online payments may be settled as "unpaid" while still holding a guest
+            // receipt — keep the evidence path available for a discretionary refund.
+            if ($explicit > 0 || ! ($this->status === 'failed' && ($this->proof_path || $this->guestReference()))) {
+                return $explicit;
+            }
+        }
+
+        if ($this->isCashStyle()) {
+            // Cash: only recorded collections count — never the invoice `amount` alone.
+            if ($cashSum + $balanceSum > 0) {
+                return round($cashSum + $balanceSum, 2);
+            }
+            // Legacy cash that was collected at booking creation without a cash_collections row:
+            // only accept paid_amount when cash_collected_at marks a real desk collection.
+            if (! empty($meta['cash_collected_at']) && isset($meta['paid_amount']) && is_numeric($meta['paid_amount'])) {
+                return round(max(0, (float) $meta['paid_amount']), 2);
+            }
+
+            return 0.0;
+        }
+
+        if (array_key_exists('paid_amount', $meta) && is_numeric($meta['paid_amount'])) {
+            return round(max(0, (float) $meta['paid_amount']), 2);
+        }
+
+        if (in_array($this->status, ['success', 'refunded'], true)) {
+            $refundedMeta = round((float) ($meta['refund_amount'] ?? 0), 2);
+            // After a recorded refund, `amount` is the kept portion; restore original collected.
+            if ($this->refundSent() || ($this->status === 'refunded' && $refundedMeta > 0)) {
+                return round(max(0, (float) $this->amount + $refundedMeta), 2);
+            }
+
+            return round(max(0, (float) $this->amount), 2);
+        }
+
+        // Declined online payment that still has a guest receipt — money may have arrived.
+        if ($this->status === 'failed' && ($this->proof_path || $this->guestReference())) {
+            return round(max(0, (float) $this->amount), 2);
+        }
+
+        return round(max(0, $cashSum + $balanceSum), 2);
+    }
+
+    /** What the guest originally paid / what was collected (alias used across the app). */
     public function paidAmount(): float
     {
-        return round((float) ($this->metadata['paid_amount'] ?? $this->amount), 2);
+        return $this->amountCollected();
+    }
+
+    /** Money already returned to the guest (completed refund only). */
+    public function amountRefunded(): float
+    {
+        $sent = $this->refundSent();
+        if ($sent) {
+            return round(max(0, (float) ($sent['amount'] ?? 0)), 2);
+        }
+
+        if ($this->status === 'refunded' && empty($this->metadata['refund_sent'])) {
+            // Settled as fully refundable but not yet marked sent — nothing returned yet.
+            return 0.0;
+        }
+
+        return 0.0;
+    }
+
+    /** Remaining amount that can still be refunded: collected − already refunded. */
+    public function refundableBalance(): float
+    {
+        return max(0.0, round($this->amountCollected() - $this->amountRefunded(), 2));
     }
 
     /** @return array{amount: float, reference: ?string, note: ?string, by: ?string, by_id: ?int, at: string}|null */
@@ -167,12 +295,17 @@ class Payment extends Model
      *  - 'due'       the booking was cancelled and the policy owes the guest money,
      *  - 'available' the guest may have paid (declined with a receipt, or a cancelled stay
      *                the policy keeps), so staff can still return money if they choose,
-     *  - null        nothing to refund.
+     *  - null        nothing to refund (including unpaid cash on arrival).
      */
     public function refundState(): ?string
     {
         if ($this->refundSent()) {
             return 'sent';
+        }
+
+        // Never offer a refund when nothing was collected.
+        if ($this->amountCollected() <= 0) {
+            return null;
         }
 
         if ($this->status === 'failed') {
@@ -181,7 +314,12 @@ class Payment extends Model
 
         $cancelled = $this->booking && $this->booking->status === Booking::STATUS_CANCELLED;
         if ($cancelled && in_array($this->status, ['success', 'refunded'], true)) {
-            return (float) ($this->metadata['refund_amount'] ?? 0) > 0 ? 'due' : 'available';
+            $policyDue = round((float) ($this->metadata['refund_amount'] ?? 0), 2);
+            if (($this->metadata['refund_rule'] ?? null) === 'unpaid') {
+                return null;
+            }
+
+            return $policyDue > 0 ? 'due' : 'available';
         }
 
         return null;
@@ -190,10 +328,19 @@ class Payment extends Model
     public function suggestedRefund(): float
     {
         return match ($this->refundState()) {
-            'due' => round((float) ($this->metadata['refund_amount'] ?? 0), 2),
-            'available' => $this->status === 'failed' ? $this->paidAmount() : 0.0,
+            'due' => min(
+                round((float) ($this->metadata['refund_amount'] ?? 0), 2),
+                $this->refundableBalance()
+            ),
+            'available' => $this->status === 'failed' ? $this->refundableBalance() : 0.0,
             default => 0.0,
         };
+    }
+
+    /** @return array<int, array{amount: float, reference: ?string, remarks: ?string, by: ?string, by_id: ?int, at: string}> */
+    public function cashCollections(): array
+    {
+        return $this->metadata['cash_collections'] ?? [];
     }
 
     /** @return array<int, array{amount: float, method: ?string, reference: ?string, by: ?string, at: string}> */

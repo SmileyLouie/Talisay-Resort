@@ -21,7 +21,7 @@ class GeminiAIService
     public function __construct()
     {
         $this->apiKey = config('services.gemini.key', '');
-        $this->model  = config('services.gemini.model', 'gemini-3.6-flash');
+        $this->model  = config('services.gemini.model', 'gemini-flash-lite-latest');
     }
 
     /**

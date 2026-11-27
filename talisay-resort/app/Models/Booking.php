@@ -33,6 +33,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'hours_count',                      // Length of an hourly stay
     'hour_start',                       // Start time of an hourly stay, HH:MM
     'time_slot',                        // Optional time slot string (e.g., '08:00 AM - 05:00 PM')
+    'effective_check_in_time',          // Approved early check-in HH:MM (nullable)
+    'effective_check_out_time',         // Approved late check-out HH:MM (nullable)
     'guests_count',                     // Number of guests included in this booking
     'status',                           // Current status: pending|paid|checked_in|checked_out|cancelled|completed
     'admin_approval_status',            // 'not_required', 'pending', 'approved', 'rejected'
@@ -42,7 +44,18 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'modification_notes',               // Notes regarding booking modification
     'cancelled_at',                     // Timestamp when this booking was cancelled (null if not cancelled)
     'cancellation_reason',              // Reason given for cancellation (required when cancelling)
+    'hold_expires_at',                  // When a pending unpaid hold should expire
+    'expiration_reminded_at',
+    'expiration_final_reminded_at',
     'total_amount',                     // Total price in PHP
+    'subtotal_amount',
+    'discount_amount',
+    'taxable_amount',
+    'tax_amount',
+    'tax_registration_type',
+    'tax_pricing_method',
+    'tax_rate_applied',
+    'price_breakdown',
     'external_id',                      // UUID shared with the Supabase client booking
 ])]
 
@@ -56,6 +69,7 @@ class Booking extends Model
     public const STATUS_CHECKED_OUT = 'checked_out';
     public const STATUS_CANCELLED   = 'cancelled';
     public const STATUS_COMPLETED   = 'completed';
+    public const STATUS_EXPIRED     = 'expired';
 
     public const STATUSES = [
         self::STATUS_PENDING,
@@ -64,6 +78,7 @@ class Booking extends Model
         self::STATUS_CHECKED_OUT,
         self::STATUS_CANCELLED,
         self::STATUS_COMPLETED,
+        self::STATUS_EXPIRED,
     ];
 
     /** Statuses that occupy inventory and block other reservations. */
@@ -74,12 +89,13 @@ class Booking extends Model
      * but only after the availability check is repeated.
      */
     public const TRANSITIONS = [
-        self::STATUS_PENDING     => [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CANCELLED],
+        self::STATUS_PENDING     => [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CANCELLED, self::STATUS_EXPIRED],
         self::STATUS_PAID        => [self::STATUS_CHECKED_IN, self::STATUS_COMPLETED, self::STATUS_CANCELLED],
         self::STATUS_CHECKED_IN  => [self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED, self::STATUS_CANCELLED],
         self::STATUS_CHECKED_OUT => [self::STATUS_COMPLETED],
         self::STATUS_COMPLETED   => [],
         self::STATUS_CANCELLED   => [self::STATUS_PENDING, self::STATUS_PAID],
+        self::STATUS_EXPIRED     => [],
     ];
 
     public const DEFAULT_TIME_SLOT = '2:00 PM Check-in · 12:00 PM Check-out';
@@ -97,7 +113,7 @@ class Booking extends Model
 
     public const DEFAULT_EXCLUSIVE_DESCRIPTION = 'This booking takes the whole resort for your group. Every room and cottage is held for your nights, so other guests cannot reserve them on the same dates. It is for a private occasion such as a wedding, birthday, reunion, or company gathering. Management reviews the request before the dates are locked in.';
 
-    public const DEFAULT_EXCLUSIVE_INFORMATION = 'A private overnight stay for one group. The nightly rate covers every room and cottage. Management confirms the request before the dates are locked in.';
+    public const DEFAULT_EXCLUSIVE_INFORMATION = 'A private overnight stay for one group. The nightly rate covers every room and cottage, and every activity is included for free. Management confirms the request before the dates are locked in.';
 
     public static function exclusiveText(string $key, string $default): string
     {
@@ -133,6 +149,68 @@ class Booking extends Model
         return $this->hasMany(BookingActivity::class);
     }
 
+    public function priceBreakdownLines()
+    {
+        return $this->hasMany(BookingPriceBreakdown::class)->orderBy('sort_order');
+    }
+
+    public function extensions()
+    {
+        return $this->hasMany(BookingExtension::class);
+    }
+
+    public function scheduleRequests()
+    {
+        return $this->hasMany(BookingScheduleRequest::class);
+    }
+
+    public function housekeepingRequests()
+    {
+        return $this->hasMany(HousekeepingRequest::class);
+    }
+
+    public function holds()
+    {
+        return $this->hasMany(ReservationHold::class);
+    }
+
+    public function openScheduleRequest(string $type): ?BookingScheduleRequest
+    {
+        return $this->scheduleRequests()
+            ->open()
+            ->where('request_type', $type)
+            ->latest('id')
+            ->first();
+    }
+
+    public function effectiveCheckInClock(): string
+    {
+        $value = is_string($this->effective_check_in_time) ? trim($this->effective_check_in_time) : '';
+
+        return preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $value)
+            ? $value
+            : \App\Support\BookingRules::checkInTime();
+    }
+
+    public function effectiveCheckOutClock(): string
+    {
+        $value = is_string($this->effective_check_out_time) ? trim($this->effective_check_out_time) : '';
+
+        return preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $value)
+            ? $value
+            : \App\Support\BookingRules::checkOutTime();
+    }
+
+    public function allocations()
+    {
+        return $this->hasMany(BookingAllocation::class);
+    }
+
+    public function openExtension(): ?BookingExtension
+    {
+        return $this->extensions()->open()->latest('id')->first();
+    }
+
     public function canTransitionTo(string $status): bool
     {
         return in_array($status, self::TRANSITIONS[$this->status] ?? [], true);
@@ -160,7 +238,7 @@ class Booking extends Model
      */
     public function listStage(): string
     {
-        if ($this->status === self::STATUS_CANCELLED) {
+        if ($this->status === self::STATUS_CANCELLED || $this->status === self::STATUS_EXPIRED) {
             return 'cancelled';
         }
 
@@ -218,7 +296,7 @@ class Booking extends Model
     {
         $payment = $this->payment;
 
-        return $payment && $payment->status === 'success' ? round((float) $payment->amount, 2) : 0.0;
+        return $payment ? $payment->amountCollected() : 0.0;
     }
 
     /** What the guest still owes on a confirmed booking (down-payment balance, or cash due at arrival). */
@@ -312,24 +390,24 @@ class Booking extends Model
         return [$this->checkInDate()->copy()->startOfDay(), $this->checkOutDate()->copy()->startOfDay()];
     }
 
-    /** When the guest is expected: the hourly start, or the check-in date at the resort's check-in time. */
+    /** When the guest is expected: the hourly start, or the check-in date at the (possibly early) check-in time. */
     public function arrivalAt(): Carbon
     {
         if ($this->isHourly() && $this->hour_start) {
             return $this->stayWindow()[0];
         }
 
-        return Carbon::parse($this->checkInDate()->format('Y-m-d') . ' ' . \App\Support\BookingRules::checkInTime());
+        return Carbon::parse($this->checkInDate()->format('Y-m-d') . ' ' . $this->effectiveCheckInClock());
     }
 
-    /** When the stay ends: the hourly end, or the check-out date at the resort's check-out time. */
+    /** When the stay ends: the hourly end, or the check-out date at the (possibly late) check-out time. */
     public function departureAt(): Carbon
     {
         if ($this->isHourly() && $this->hour_start) {
             return $this->stayWindow()[1];
         }
 
-        return Carbon::parse($this->checkOutDate()->format('Y-m-d') . ' ' . \App\Support\BookingRules::checkOutTime());
+        return Carbon::parse($this->checkOutDate()->format('Y-m-d') . ' ' . $this->effectiveCheckOutClock());
     }
 
     /** Effective check-in date (falls back to legacy booking_date). */
@@ -392,7 +470,16 @@ class Booking extends Model
             'check_out_date' => 'date',
             'cancelled_at'   => 'datetime',
             'modified_at'    => 'datetime',
+            'hold_expires_at' => 'datetime',
+            'expiration_reminded_at' => 'datetime',
+            'expiration_final_reminded_at' => 'datetime',
             'total_amount'   => 'decimal:2',
+            'subtotal_amount' => 'decimal:2',
+            'discount_amount' => 'decimal:2',
+            'taxable_amount' => 'decimal:2',
+            'tax_amount' => 'decimal:2',
+            'tax_rate_applied' => 'decimal:2',
+            'price_breakdown' => 'array',
             'nights_count'   => 'integer',
             'hours_count'    => 'integer',
         ];
@@ -431,7 +518,30 @@ class Booking extends Model
      */
     public function user()
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class)->withTrashed();
+    }
+
+    /**
+     * When each guest agreed to the Terms & Conditions, read from the booking's audit entry.
+     *
+     * @param  iterable<int>  $ids
+     * @return array<int, \Carbon\Carbon>
+     */
+    public static function termsAcceptedAt(iterable $ids): array
+    {
+        $ids = collect($ids)->filter()->values();
+        if ($ids->isEmpty()) {
+            return [];
+        }
+
+        return AuditLog::query()
+            ->where('model_type', self::class)
+            ->whereIn('model_id', $ids)
+            ->whereIn('action', ['booking_created_by_tourist', 'special_resort_booking_requested'])
+            ->where('new_values', 'like', '%terms_accepted_at%')
+            ->get(['model_id', 'new_values'])
+            ->mapWithKeys(fn (AuditLog $log) => [(int) $log->model_id => \Carbon\Carbon::parse($log->new_values['terms_accepted_at'])])
+            ->all();
     }
 
     /**
@@ -563,8 +673,8 @@ class Booking extends Model
             ->where(function ($q) use ($cin, $cout) {
                 $q->where(function ($inner) use ($cin, $cout) {
                     $inner->whereNotNull('check_in_date')
-                          ->whereDate('check_in_date', '<', $cout)
-                          ->whereDate('check_out_date', '>', $cin);
+                          ->whereDate('check_in_date', '<=', $cout)
+                          ->whereDate('check_out_date', '>=', $cin);
                 })->orWhere(function ($inner) use ($cin, $cout) {
                     $inner->whereNull('check_in_date')
                           ->whereDate('booking_date', '<', $cout)
@@ -583,11 +693,35 @@ class Booking extends Model
             $requestedStart = \Carbon\Carbon::parse($cin)->startOfDay();
             $requestedEnd = \Carbon\Carbon::parse($cout)->startOfDay();
         }
+        $checkOutAt = fn (string $day) => \Carbon\Carbon::parse($day . ' ' . \App\Support\BookingRules::checkOutTime());
 
-        return $query->with('user', 'accommodationUnit')->get()->first(function (self $existing) use ($requestedStart, $requestedEnd) {
+        // Overnight stays hold the whole day from check-in until check-out time on the last morning.
+        // Two overnight stays may still share a changeover day.
+        // When a booking has active allocations (e.g. extension transfer), occupancy follows those
+        // segments instead of the full check-in→check-out span on the primary unit.
+        return $query->with([
+            'user',
+            'accommodationUnit',
+            'allocations' => fn ($q) => $q->where('status', 'active'),
+        ])->get()->first(function (self $existing) use ($unitId, $cin, $requestedStart, $requestedEnd, $hourStart, $cout, $checkOutAt) {
+            $allocs = $existing->allocations;
+            if ($allocs && $allocs->isNotEmpty() && ! $existing->isSpecialResort()) {
+                return $allocs->contains(function ($allocation) use ($unitId, $cin, $cout) {
+                    return (int) $allocation->accommodation_unit_id === (int) $unitId
+                        && $allocation->start_date->format('Y-m-d') < $cout
+                        && $allocation->end_date->format('Y-m-d') > $cin;
+                });
+            }
+
             [$start, $end] = $existing->stayWindow();
+            $askedEnd = $requestedEnd;
+            if ($hourStart && ! $existing->isHourly()) {
+                $end = $checkOutAt($existing->checkOutDate()->format('Y-m-d'));
+            } elseif (! $hourStart && $existing->isHourly()) {
+                $askedEnd = $checkOutAt($cout);
+            }
 
-            return $start->lt($requestedEnd) && $end->gt($requestedStart);
+            return $start->lt($askedEnd) && $end->gt($requestedStart);
         });
     }
 
@@ -628,6 +762,35 @@ class Booking extends Model
     }
 
     /**
+     * Nights an exclusive full-resort booking cannot use, matching hasSpecialResortConflict().
+     *
+     * @return array<int, array{check_in: string, check_out: string}>
+     */
+    public static function exclusiveBlockedRanges(): array
+    {
+        $today = now()->format('Y-m-d');
+
+        return self::whereIn('status', self::ACTIVE_STATUSES)
+            ->where(function ($q) use ($today) {
+                $q->where(fn ($inner) => $inner->whereNotNull('check_in_date')->whereDate('check_out_date', '>', $today))
+                  ->orWhere(fn ($inner) => $inner->whereNull('check_in_date')->whereDate('booking_date', '>=', $today));
+            })
+            ->get(['check_in_date', 'check_out_date', 'booking_date'])
+            ->map(function ($b) {
+                if ($b->check_in_date) {
+                    return ['check_in' => $b->check_in_date->format('Y-m-d'), 'check_out' => $b->check_out_date->format('Y-m-d')];
+                }
+                $day = \Carbon\Carbon::parse($b->booking_date);
+
+                return ['check_in' => $day->format('Y-m-d'), 'check_out' => $day->copy()->addDay()->format('Y-m-d')];
+            })
+            ->filter(fn ($range) => $range['check_out'] > $range['check_in'])
+            ->unique(fn ($range) => $range['check_in'].'|'.$range['check_out'])
+            ->values()
+            ->all();
+    }
+
+    /**
      * Get all booked date ranges for a unit to assist in client-side calendar disabling.
      *
      * @param int|string $unitId
@@ -635,7 +798,7 @@ class Booking extends Model
      */
     public static function getBookedDateRangesForUnit($unitId): array
     {
-        return self::whereIn('status', self::ACTIVE_STATUSES)
+        $booked = self::whereIn('status', self::ACTIVE_STATUSES)
             ->where(function ($q) use ($unitId) {
                 $q->where('accommodation_unit_id', $unitId)
                   ->orWhere('booking_type', 'special_resort');
@@ -650,13 +813,53 @@ class Booking extends Model
                 $start = $b->check_in_date ? $b->check_in_date->format('Y-m-d') : $b->booking_date->format('Y-m-d');
                 $end = $b->check_out_date ? $b->check_out_date->format('Y-m-d') : \Carbon\Carbon::parse($start)->addDay()->format('Y-m-d');
                 return [
-                    'check_in'  => $start,
-                    'check_out' => $end,
-                    'ref'       => $b->reference_no,
-                    'type'      => $b->booking_type,
+                    'check_in'    => $start,
+                    'check_out'   => $end,
+                    'ref'         => $b->reference_no,
+                    'type'        => $b->booking_type,
+                    'hourly'      => $b->isHourly(),
+                    'hour_start'  => $b->hour_start,
+                    'hours_count' => $b->hours_count,
+                    'status'      => 'booked',
                 ];
-            })
+            });
+
+        $extensionHolds = BookingExtension::query()
+            ->whereIn('status', BookingExtension::HOLD_STATUSES)
+            ->where('requested_unit_id', $unitId)
+            ->whereDate('extension_end', '>=', now()->format('Y-m-d'))
+            ->with('booking:id,reference_no')
+            ->orderBy('extension_start')
+            ->get()
+            ->map(fn (BookingExtension $ext) => [
+                'check_in'  => $ext->extension_start->format('Y-m-d'),
+                'check_out' => $ext->extension_end->format('Y-m-d'),
+                'ref'       => $ext->booking?->reference_no,
+                'type'      => 'extension_hold',
+                'hourly'    => false,
+                'status'    => 'extension_hold',
+            ]);
+
+        return $booked->concat($extensionHolds)->values()->toArray();
+    }
+
+    /**
+     * Upcoming nights taken by an exclusive full-resort booking. No room, cottage,
+     * or hourly stay can be booked on these days.
+     *
+     * @return array<int, array{check_in: string, check_out: string}>
+     */
+    public static function fullResortRanges(): array
+    {
+        return self::whereIn('status', self::ACTIVE_STATUSES)
+            ->where('booking_type', 'special_resort')
+            ->whereNotNull('check_in_date')
+            ->whereDate('check_out_date', '>=', now()->format('Y-m-d'))
+            ->orderBy('check_in_date')
+            ->get(['check_in_date', 'check_out_date'])
+            ->map(fn ($b) => ['check_in' => $b->check_in_date->format('Y-m-d'), 'check_out' => $b->check_out_date->format('Y-m-d')])
+            ->unique(fn ($range) => $range['check_in'].'|'.$range['check_out'])
             ->values()
-            ->toArray();
+            ->all();
     }
 }

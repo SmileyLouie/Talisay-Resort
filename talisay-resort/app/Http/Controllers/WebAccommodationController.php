@@ -99,16 +99,19 @@ class WebAccommodationController extends WebControllers
             'variant'           => ['required', Rule::in($this->variantSlugs($request->input('unit_type')))],
             'floor_area_sqm'    => 'nullable|numeric|min:1',
             'bed_configuration' => 'nullable|string|max:100',
-            'max_occupancy'     => 'required|integer|min:1',
+            'max_adults'        => 'exclude_if:unit_type,cottage|required|integer|min:1|max:50',
+            'max_children'      => 'exclude_if:unit_type,cottage|nullable|integer|min:0|max:50',
+            'max_guests'        => 'exclude_unless:unit_type,cottage|required|integer|min:1|max:50',
             'amenities'         => 'nullable|string',
             'description'       => 'nullable|string',
             'price_per_night'   => 'required|numeric|min:0',
-            'price_per_hour'    => 'required|numeric|min:0',
+            'price_per_hour'    => 'exclude_if:unit_type,cottage|required|numeric|min:0',
             'tour_video'        => 'nullable|file|mimes:mp4,webm,ogv,mov,qt,m4v|max:204800',
             'images.*'          => 'nullable|image|max:5120',
             'sort_order'        => 'nullable|integer',
             'is_available'      => 'nullable|boolean',
         ], $this->unitValidationMessages());
+        $data = $this->cottageGuests($data);
 
         $data['unit_number'] = trim($data['unit_number']);
         if (ctype_digit($data['unit_number'])) {
@@ -144,13 +147,15 @@ class WebAccommodationController extends WebControllers
             'variant'           => $data['variant'],
             'floor_area_sqm'    => filled($data['floor_area_sqm'] ?? null) ? $data['floor_area_sqm'] : null,
             'bed_configuration' => $data['bed_configuration'] ?? null,
-            'max_occupancy'     => $data['max_occupancy'],
+            'max_adults'        => $data['max_adults'],
+            'max_children'      => (int) ($data['max_children'] ?? 0),
+            'max_occupancy'     => $data['max_adults'] + (int) ($data['max_children'] ?? 0),
             'amenities'         => $amenitiesArray,
             'description'       => $data['description'] ?? null,
             'images'            => $imagePaths,
             'tour_video_path'   => $tourVideoPath,
             'price_per_night'   => $data['price_per_night'],
-            'price_per_hour'    => $data['price_per_hour'],
+            'price_per_hour'    => $data['unit_type'] === 'cottage' ? null : $data['price_per_hour'],
             'is_available'      => $request->boolean('is_available', true),
             'sort_order'        => $data['sort_order'] ?? 0,
         ]);
@@ -171,16 +176,19 @@ class WebAccommodationController extends WebControllers
             'variant'           => ['required', Rule::in($this->variantSlugs($request->input('unit_type'), $accommodation->variant))],
             'floor_area_sqm'    => 'nullable|numeric|min:1',
             'bed_configuration' => 'nullable|string|max:100',
-            'max_occupancy'     => 'required|integer|min:1',
+            'max_adults'        => 'exclude_if:unit_type,cottage|required|integer|min:1|max:50',
+            'max_children'      => 'exclude_if:unit_type,cottage|nullable|integer|min:0|max:50',
+            'max_guests'        => 'exclude_unless:unit_type,cottage|required|integer|min:1|max:50',
             'amenities'         => 'nullable|string',
             'description'       => 'nullable|string',
             'price_per_night'   => 'required|numeric|min:0',
-            'price_per_hour'    => 'required|numeric|min:0',
+            'price_per_hour'    => 'exclude_if:unit_type,cottage|required|numeric|min:0',
             'tour_video'        => 'nullable|file|mimes:mp4,webm,ogv,mov,qt,m4v|max:204800',
             'images.*'          => 'nullable|image|max:5120',
             'sort_order'        => 'nullable|integer',
             'is_available'      => 'nullable|boolean',
         ], $this->unitValidationMessages());
+        $data = $this->cottageGuests($data);
 
         $data['unit_number'] = trim($data['unit_number']);
         if ($data['unit_number'] !== $accommodation->unit_number || $data['unit_type'] !== $accommodation->unit_type) {
@@ -214,13 +222,15 @@ class WebAccommodationController extends WebControllers
             'variant'           => $data['variant'],
             'floor_area_sqm'    => filled($data['floor_area_sqm'] ?? null) ? $data['floor_area_sqm'] : null,
             'bed_configuration' => $data['bed_configuration'] ?? null,
-            'max_occupancy'     => $data['max_occupancy'],
+            'max_adults'        => $data['max_adults'],
+            'max_children'      => (int) ($data['max_children'] ?? 0),
+            'max_occupancy'     => $data['max_adults'] + (int) ($data['max_children'] ?? 0),
             'amenities'         => $amenitiesArray,
             'description'       => $data['description'] ?? null,
             'images'            => $imagePaths,
             'tour_video_path'   => $tourVideoPath,
             'price_per_night'   => $data['price_per_night'],
-            'price_per_hour'    => $data['price_per_hour'],
+            'price_per_hour'    => $data['unit_type'] === 'cottage' ? null : $data['price_per_hour'],
             'is_available'      => $request->boolean('is_available', true),
             'sort_order'        => $data['sort_order'] ?? 0,
         ]);
@@ -415,6 +425,23 @@ class WebAccommodationController extends WebControllers
             'tour_video.uploaded' => "The tour video is larger than the server allows ({$limit}). Compress it to an MP4 under that size, then save again.",
             'tour_video.mimes' => 'The tour video must be an MP4, WebM, or MOV file.',
             'tour_video.max' => 'The tour video must be 200 MB or smaller.',
+            'max_adults.required' => 'Enter how many adults this unit fits.',
+            'max_adults.min' => 'A unit must fit at least 1 adult.',
+            'max_guests.required' => 'Enter how many guests this cottage fits.',
+            'max_guests.min' => 'A cottage must fit at least 1 guest.',
+            'price_per_hour.required' => 'Enter the hourly rate for this room.',
         ];
+    }
+
+    /** Cottages only ask for a guest total; any guest may be an adult or a child. */
+    private function cottageGuests(array $data): array
+    {
+        if (($data['unit_type'] ?? null) === 'cottage') {
+            $data['max_adults'] = (int) $data['max_guests'];
+            $data['max_children'] = 0;
+        }
+        unset($data['max_guests']);
+
+        return $data;
     }
 }

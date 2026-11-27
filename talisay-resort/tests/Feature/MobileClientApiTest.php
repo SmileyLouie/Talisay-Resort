@@ -26,7 +26,7 @@ class MobileClientApiTest extends TestCase
         $registered = $this->postJson('/api/mobile/register', [
             'name' => 'Ana Cruz',
             'email' => 'ana.mobile@example.com',
-            'phone' => '09170000000',
+            'phone' => '09174821937',
             'password' => 'password123',
             'password_confirmation' => 'password123',
         ]);

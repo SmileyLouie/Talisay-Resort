@@ -6,30 +6,34 @@
 <div class="act-grid">
     <div class="span-2">
         <label>Title</label>
-        <input type="text" name="title" value="{{ old('title', $activity->title ?? '') }}" class="form-control-clean" required placeholder="Island hopping">
+        <input type="text" name="title" value="{{ old('title', $activity->title ?? '') }}" class="form-control-clean" required placeholder="Activity title">
     </div>
     <div class="span-2">
         <label>What guests do<span class="hint">This is the description on the public Activities page.</span></label>
-        <textarea name="description" rows="3" class="form-control-clean" placeholder="A boat ride to nearby islands, with time to swim and take photos.">{{ old('description', $activity->description ?? '') }}</textarea>
+        <textarea name="description" rows="3" class="form-control-clean" placeholder="Description">{{ old('description', $activity->description ?? '') }}</textarea>
     </div>
     <div>
         <label>Schedule<span class="hint">When it runs.</span></label>
-        <input type="text" name="schedule" value="{{ old('schedule', $activity->schedule ?? '') }}" class="form-control-clean" placeholder="Daily, 8:00 AM – 4:00 PM">
+        <input type="text" name="schedule" value="{{ old('schedule', $activity->schedule ?? '') }}" class="form-control-clean" placeholder="Schedule">
     </div>
     <div>
         <label>How long<span class="hint">For example, 2 hours.</span></label>
-        <input type="text" name="duration" value="{{ old('duration', $activity->duration ?? '') }}" class="form-control-clean" placeholder="2 hours">
+        <input type="text" name="duration" value="{{ old('duration', $activity->duration ?? '') }}" class="form-control-clean" placeholder="Duration">
     </div>
     <div>
         <label>Price</label>
         <div class="act-price">
-            <input type="number" step="0.01" min="0" name="price" value="{{ old('price', $activity->price ?? '') }}" class="form-control-clean" placeholder="350">
+            <input type="number" step="0.01" min="0" name="price" value="{{ old('price', $activity->price ?? '') }}" class="form-control-clean" placeholder="Price">
             <span>PHP</span>
         </div>
     </div>
     <div>
-        <label>Group size<span class="hint">Leave blank if there is no limit.</span></label>
-        <input type="number" min="1" name="max_guests" value="{{ old('max_guests', $activity->max_guests ?? '') }}" class="form-control-clean" placeholder="8">
+        <label>People per booking<span class="hint">Most people one guest can sign up at once. Leave blank for no limit.</span></label>
+        <input type="number" min="1" max="500" name="max_guests" value="{{ old('max_guests', $activity->max_guests ?? '') }}" class="form-control-clean" placeholder="Max guests">
+    </div>
+    <div>
+        <label>People per day<span class="hint">Total spots each day for all guests. When they are taken, the activity shows as fully booked. Leave blank for no limit.</span></label>
+        <input type="number" min="1" max="5000" name="daily_limit" value="{{ old('daily_limit', $activity->daily_limit ?? '') }}" class="form-control-clean" placeholder="Daily limit">
     </div>
     <div>
         <label>Icon</label>

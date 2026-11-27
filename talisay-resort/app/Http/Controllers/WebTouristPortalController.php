@@ -11,15 +11,32 @@ use App\Models\NotificationModel;
 use App\Models\Payment;
 use App\Models\PaymentMethod;
 use App\Models\Review;
+use App\Models\BookingExtension;
+use App\Models\BookingScheduleRequest;
+use App\Services\BookingExtensionService;
+use App\Services\BookingScheduleRequestService;
 use App\Services\BookingService;
+use App\Services\HousekeepingService;
+use App\Services\PaymentProofService;
+use App\Services\XenditService;
+use App\Support\HousekeepingCatalog;
+use App\Support\PortalSites;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 
 class WebTouristPortalController extends WebControllers
 {
-    public function __construct(private BookingService $bookings) {}
+    private const TERMS_MESSAGE = ['agree_terms.accepted' => 'Please read and agree to the Terms & Conditions before booking.'];
+
+    public function __construct(
+        private BookingService $bookings,
+        private BookingExtensionService $extensions,
+        private BookingScheduleRequestService $scheduleRequests,
+        private HousekeepingService $housekeeping,
+    ) {}
 
     public function dashboard()
     {
@@ -31,7 +48,26 @@ class WebTouristPortalController extends WebControllers
     {
         $user = Auth::user();
 
-        $bookings = Booking::with(['accommodationUnit', 'payment', 'activities'])
+        $xendit = app(XenditService::class);
+        Payment::query()
+            ->where('status', 'pending')
+            ->where('metadata', 'like', '%"session_id"%')
+            ->whereHas('booking', fn ($q) => $q->where('user_id', $user->id))
+            ->latest('id')->limit(5)->get()
+            ->each(fn (Payment $payment) => $xendit->syncQuietly($payment));
+
+        $bookings = Booking::with([
+            'accommodationUnit',
+            'payment',
+            'review',
+            'activities',
+            'extensions.requestedUnit',
+            'extensions.payment',
+            'allocations.unit',
+            'scheduleRequests.payment',
+            'scheduleRequests.unit',
+            'housekeepingRequests',
+        ])
             ->where('user_id', $user->id)
             ->orderBy('created_at', 'desc')
             ->paginate(10);
@@ -42,44 +78,252 @@ class WebTouristPortalController extends WebControllers
             'bookings' => $bookings,
             'accommodationUnits' => $accommodationUnits,
             'resortInfo' => $this->clientResortInfo(),
+            'extensionService' => $this->extensions,
+            'scheduleService' => $this->scheduleRequests,
+            'housekeepingServices' => HousekeepingCatalog::SERVICES,
+            'housekeepingPriorities' => HousekeepingCatalog::PRIORITIES,
         ]);
+    }
+
+    public function storeHousekeepingRequest(Request $request, Booking $booking)
+    {
+        abort_unless((int) $booking->user_id === (int) Auth::id(), 403);
+
+        $data = $request->validate([
+            'service_type' => ['required', 'string'],
+            'priority' => ['nullable', 'in:low,normal,high,urgent'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'photos.*' => ['nullable', 'image', 'max:5120'],
+        ]);
+
+        try {
+            $this->housekeeping->createGuestRequest(
+                Auth::user(),
+                $booking,
+                $data,
+                $request->file('photos', [])
+            );
+        } catch (\InvalidArgumentException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', 'Housekeeping request sent. Resort staff will follow up soon.');
+    }
+
+    public function previewExtension(Request $request, Booking $booking)
+    {
+        Gate::authorize('extend', $booking);
+
+        $data = $request->validate([
+            'new_check_out' => 'required|date',
+            'requested_unit_id' => 'nullable|integer|exists:accommodation_units,id',
+        ]);
+
+        try {
+            $preview = $this->extensions->preview(
+                $booking,
+                $data['new_check_out'],
+                isset($data['requested_unit_id']) ? (int) $data['requested_unit_id'] : null
+            );
+        } catch (InvalidBookingTransitionException|BookingConflictException $e) {
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true] + $preview);
+    }
+
+    public function storeExtension(Request $request, Booking $booking)
+    {
+        Gate::authorize('extend', $booking);
+
+        $data = $request->validate([
+            'new_check_out' => 'required|date',
+            'requested_unit_id' => 'nullable|integer|exists:accommodation_units,id',
+            'payment_method' => PaymentMethod::methodRule(false),
+            'notes' => 'nullable|string|max:500',
+            'confirm_transfer' => 'nullable|boolean',
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
+
+        try {
+            $preview = $this->extensions->preview(
+                $booking,
+                $data['new_check_out'],
+                isset($data['requested_unit_id']) ? (int) $data['requested_unit_id'] : null
+            );
+            if ($preview['is_transfer'] && ! $request->boolean('confirm_transfer')) {
+                return back()->with('error', 'Please confirm the accommodation transfer before submitting.')->withInput();
+            }
+            $extension = $this->extensions->submit(
+                $booking,
+                $data['new_check_out'],
+                isset($data['requested_unit_id']) ? (int) $data['requested_unit_id'] : null,
+                $data['payment_method'] ?? null,
+                $data['notes'] ?? null,
+                $request->user()
+            );
+        } catch (InvalidBookingTransitionException|BookingConflictException $e) {
+            return back()->with('error', $e->getMessage())->withInput();
+        }
+
+        $payment = $extension->payment_id ? Payment::find($extension->payment_id) : null;
+        if ($payment) {
+            $this->attachProofToPayment($request, $payment);
+            $extension = $extension->fresh(['payment']);
+            $payment = $extension->payment;
+        }
+
+        $msg = "Extension request #{$extension->id} submitted for {$booking->reference_no}.";
+        if ($extension->status === BookingExtension::STATUS_AWAITING_PAYMENT && $payment && ! $payment->proof_path && ! $payment->guestReference()) {
+            $msg .= ' Complete the additional payment of ₱'.number_format((float) $extension->amount_due, 2).'.';
+        } elseif ($extension->status === BookingExtension::STATUS_CONFIRMED) {
+            $msg = "Your stay was extended. New check-out: {$extension->extension_end->format('M/j/y')}.";
+        } else {
+            $msg .= ' The resort will review your request.';
+        }
+
+        return $this->redirectAfterStayChange($msg, $payment && $extension->status === BookingExtension::STATUS_AWAITING_PAYMENT ? $payment : null);
+    }
+
+    public function cancelExtension(Request $request, BookingExtension $extension)
+    {
+        $extension->loadMissing('booking');
+        if ($extension->booking) {
+            Gate::authorize('extend', $extension->booking);
+        }
+
+        try {
+            $this->extensions->cancelByGuest($extension, $request->user());
+        } catch (InvalidBookingTransitionException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', 'Your extension request was cancelled. The original booking is unchanged.');
+    }
+
+    public function previewScheduleRequest(Request $request, Booking $booking)
+    {
+        Gate::authorize('adjustSchedule', $booking);
+
+        $data = $request->validate([
+            'request_type' => 'required|in:early_check_in,late_check_out',
+            'requested_time' => 'required|string|max:20',
+        ]);
+
+        try {
+            $preview = $this->scheduleRequests->preview($booking, $data['request_type'], $data['requested_time']);
+        } catch (InvalidBookingTransitionException|BookingConflictException $e) {
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true] + $preview);
+    }
+
+    public function storeScheduleRequest(Request $request, Booking $booking)
+    {
+        Gate::authorize('adjustSchedule', $booking);
+
+        $data = $request->validate([
+            'request_type' => 'required|in:early_check_in,late_check_out',
+            'requested_time' => 'required|string|max:20',
+            'payment_method' => PaymentMethod::methodRule(false),
+            'notes' => 'nullable|string|max:500',
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
+
+        try {
+            $schedule = $this->scheduleRequests->submit(
+                $booking,
+                $data['request_type'],
+                $data['requested_time'],
+                $data['payment_method'] ?? null,
+                $data['notes'] ?? null,
+                $request->user()
+            );
+        } catch (InvalidBookingTransitionException|BookingConflictException $e) {
+            return back()->with('error', $e->getMessage())->withInput();
+        }
+
+        $payment = $schedule->payment_id ? Payment::find($schedule->payment_id) : null;
+        if ($payment) {
+            $this->attachProofToPayment($request, $payment);
+            $schedule = $schedule->fresh(['payment']);
+            $payment = $schedule->payment;
+        }
+
+        $msg = "{$schedule->typeLabel()} request #{$schedule->id} submitted for {$booking->reference_no}.";
+        if ($schedule->status === BookingScheduleRequest::STATUS_AWAITING_PAYMENT && $payment && ! $payment->proof_path && ! $payment->guestReference()) {
+            $msg .= ' Complete the additional payment of ₱'.number_format((float) $schedule->amount_due, 2).'.';
+        } elseif ($schedule->status === BookingScheduleRequest::STATUS_CONFIRMED) {
+            $msg = "{$schedule->typeLabel()} confirmed for {$schedule->requested_at->format('g:i A')}.";
+        } else {
+            $msg .= ' The resort will review your request.';
+        }
+
+        return $this->redirectAfterStayChange($msg, $payment && $schedule->status === BookingScheduleRequest::STATUS_AWAITING_PAYMENT ? $payment : null);
+    }
+
+    public function cancelScheduleRequest(Request $request, BookingScheduleRequest $scheduleRequest)
+    {
+        $scheduleRequest->loadMissing('booking');
+        if ($scheduleRequest->booking) {
+            Gate::authorize('adjustSchedule', $scheduleRequest->booking);
+        }
+
+        try {
+            $this->scheduleRequests->cancelByGuest($scheduleRequest, $request->user());
+        } catch (InvalidBookingTransitionException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', 'Your schedule request was cancelled. The original booking times are unchanged.');
     }
 
     public function storeBooking(Request $request)
     {
+        $proofLater = $this->proofLater($request);
         $request->validate([
-            'accommodation_unit_id' => 'bail|required|integer|exists:accommodation_units,id',
+            'units'                 => 'nullable|array|min:1|max:10',
+            'units.*'               => 'bail|integer|distinct|exists:accommodation_units,id',
+            'accommodation_unit_id' => 'bail|required_without:units|nullable|integer|exists:accommodation_units,id',
             'booking_date'          => 'required|date|after_or_equal:today',
             'check_out_date'        => 'nullable|date|after:booking_date',
             'stay_type'             => 'nullable|in:night,hour',
             'hours_count'           => 'required_if:stay_type,hour|nullable|integer|min:1|max:12',
             'hour_start'            => ['required_if:stay_type,hour', 'nullable', 'regex:/^(?:[01]\d|2[0-3]):[0-5]\d$/'],
-            'guests_count'          => 'required|integer|min:1|max:50',
+            'guests_count'          => 'required|integer|min:1|max:500',
+            'adults'                => 'nullable|integer|min:1|max:500',
+            'children'              => 'nullable|integer|min:0|max:500',
             'special_requests'      => 'nullable|string|max:1000',
             'activity_ids'          => 'nullable|array|max:12',
             'activity_ids.*'        => 'bail|integer|exists:resort_activities,id',
+            'activity_people'       => 'nullable|array|max:12',
+            'activity_people.*'     => 'nullable|integer|min:1|max:500',
             'payment_method'        => PaymentMethod::methodRule(),
-        ] + PaymentMethod::extraRules($request->input('payment_method')), PaymentMethod::proofMessages());
+            'agree_terms'           => 'accepted',
+        ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE);
 
-        if ($message = PaymentMethod::proofError($request)) {
+        if ($message = PaymentMethod::proofError($request, ! $proofLater)) {
             return back()->with('error', $message)->withInput();
         }
 
-        $unit = AccommodationUnit::findOrFail($request->accommodation_unit_id);
+        $ids = array_map('intval', $request->input('units') ?: [$request->accommodation_unit_id]);
+        $found = AccommodationUnit::whereIn('id', $ids)->get()->keyBy('id');
+        $units = array_map(fn (int $id) => $found[$id], $ids);
         $user = Auth::user();
 
         try {
-            $booking = $this->bookings->createRegular([
-                'unit'             => $unit,
+            $group = $this->bookings->createGroup($units, [
                 'check_in'         => $request->booking_date,
                 'check_out'        => $request->check_out_date,
                 'stay_type'        => $request->input('stay_type', 'night'),
                 'hours_count'      => $request->input('hours_count'),
                 'hour_start'       => $request->input('hour_start'),
                 'guests_count'     => $request->guests_count,
+                'adults'           => $request->input('adults'),
+                'children'         => $request->input('children'),
                 'user_id'          => $user->id,
                 'special_requests' => $request->special_requests,
                 'activity_ids'     => $request->input('activity_ids', []),
+                'activity_people'  => $request->input('activity_people', []),
                 'payment_method'   => $request->payment_method,
                 'payment_plan'     => $request->input('payment_plan', 'full'),
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
@@ -90,15 +334,21 @@ class WebTouristPortalController extends WebControllers
             return back()->with('error', $e->getMessage())->withInput();
         }
 
+        $booking = $group[0];
+        $names = implode(', ', array_map(fn ($made) => $made->accommodationUnit->unit_number, $group));
+        $refs = implode(', ', array_map(fn ($made) => $made->reference_no, $group));
+
         $this->attachOnlineProof($request, $booking);
 
-        AuditLog::log('booking_created_by_tourist', $booking, null, $booking->toArray());
+        foreach ($group as $made) {
+            AuditLog::log('booking_created_by_tourist', $made, null, $made->toArray() + ['terms_accepted_at' => now()->toDateTimeString()]);
+        }
 
         NotificationModel::notifyUser(
             $user->id,
             'booking',
             'Reservation Submitted',
-            "Your reservation for {$unit->unit_number} ({$booking->reference_no}) has been received. Please complete payment to secure your stay.",
+            "Your reservation for {$names} ({$refs}) has been received. Please complete payment to secure your stay.",
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
         NotificationModel::notifyAdminsAndStaffIf(
@@ -106,32 +356,46 @@ class WebTouristPortalController extends WebControllers
             'booking',
             'New Reservation Received',
             $booking->isHourly()
-                ? "{$user->name} reserved {$unit->unit_number} on " . $booking->checkInDate()->format('M d, Y') . " {$booking->time_slot} (Ref: {$booking->reference_no})."
-                : "{$user->name} reserved {$unit->unit_number} from " . $booking->checkInDate()->format('M d') . ' to ' . $booking->checkOutDate()->format('M d, Y') . " (Ref: {$booking->reference_no}).",
+                ? "{$user->name} reserved {$names} on " . $booking->checkInDate()->format('M d, Y') . " {$booking->time_slot} (Ref: {$refs})."
+                : "{$user->name} reserved {$names} from " . $booking->checkInDate()->format('M d') . ' to ' . $booking->checkOutDate()->format('M d, Y') . " (Ref: {$refs}).",
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
         $booking->load('payment');
         $meta = $booking->payment->metadata ?? [];
-        $due = number_format((float) $booking->payment->amount, 2);
-        $balance = number_format((float) ($meta['balance'] ?? 0), 2);
+        $due = number_format($booking->payment->chargeAmount(), 2);
+        $balance = number_format(array_sum(array_map(fn ($one) => (float) ($one->payment->metadata['balance'] ?? 0), $group)), 2);
+        $made = count($group) > 1 ? 'Bookings ' . $refs : 'Booking ' . $booking->reference_no;
         $planNote = ($meta['payment_plan'] ?? 'full') === 'down'
             ? ' This is a ' . (int) ($meta['down_payment_percent'] ?? 50) . "% down payment of ₱{$due}. The remaining ₱{$balance} is due at the resort."
             : " The amount due now is ₱{$due}.";
         $hasProof = $request->hasFile('proof_image') || trim((string) $request->input('reference_number')) !== '';
         $msg = match (true) {
             PaymentMethod::needsProof($request->payment_method) => ($request->input('gcash_method') === 'qr'
-                ? "Booking {$booking->reference_no} created for {$unit->unit_number}. The payment QR is fixed at ₱{$due}."
+                ? "{$made} created for {$names}. The payment QR is fixed at ₱{$due}."
                 : ($hasProof
-                    ? "Booking {$booking->reference_no} created for {$unit->unit_number}. Your receipt was sent to the resort for approval."
-                    : "Booking {$booking->reference_no} created for {$unit->unit_number}. Please upload your receipt to confirm.")) . $planNote,
-            PaymentMethod::isCash($request->payment_method) => "Booking {$booking->reference_no} created for {$unit->unit_number}. Please pay on arrival and present your reference number at the front desk.",
-            PaymentMethod::isCard($request->payment_method) => "Booking {$booking->reference_no} created for {$unit->unit_number}. Card details were recorded for ₱{$due}." . $planNote,
-            default => "Booking {$booking->reference_no} created for {$unit->unit_number}. Please complete payment to confirm your reservation.",
+                    ? "{$made} created for {$names}. Your receipt was sent to the resort for approval."
+                    : "{$made} created for {$names}. Please upload your receipt to confirm.")) . $planNote,
+            PaymentMethod::isCash($request->payment_method) => "{$made} created for {$names}. Please pay on arrival and present your reference number at the front desk.",
+            PaymentMethod::isCard($request->payment_method) => "{$made} created for {$names}. Card details were recorded for ₱{$due}." . $planNote,
+            default => "{$made} created for {$names}. Please complete payment to confirm your reservation.",
         };
 
+        if (PaymentMethod::isGateway($request->payment_method)) {
+            return $this->openXendit($booking->payment, $request->boolean('wizard') ? 'wizard' : 'portal');
+        }
+
         if ($request->boolean('wizard')) {
-            return redirect()->route('public.booking', ['done' => $booking->reference_no])->with('success', $msg);
+            return redirect()->route('public.booking', ['done' => $refs])->with('success', $msg);
+        }
+
+        if (PaymentMethod::needsProof($request->payment_method) && $hasProof) {
+            return redirect()->route('tourist.bookings.receipt', $booking)->with('success', $msg);
+        }
+
+        if ($proofLater) {
+            return redirect()->route('tourist.payments.send', $booking->payment)
+                ->with('success', "{$made} " . (count($group) > 1 ? 'are' : 'is') . " saved. Scan or open the auto-generated GCash QR code below to complete your payment.");
         }
 
         return redirect()->route('tourist.bookings')->with('success', $msg);
@@ -141,54 +405,678 @@ class WebTouristPortalController extends WebControllers
     {
         Gate::authorize('modify', $booking);
 
-        $currentUnitId = $booking->accommodation_unit_id;
-        $request->validate([
-            'new_accommodation_unit_id' => [
-                'bail',
-                'required',
-                'integer',
-                'exists:accommodation_units,id',
-                function ($attribute, $value, $fail) use ($currentUnitId) {
-                    if ((int) $value === (int) $currentUnitId) {
-                        $fail('Please select a different room or cottage to modify your booking.');
-                    }
-                },
-            ],
-            'modification_notes' => 'nullable|string|max:500',
-        ]);
-
-        $newUnit = AccommodationUnit::findOrFail($request->new_accommodation_unit_id);
+        $paymentMethod = $request->input('payment_method');
 
         try {
-            $result    = $this->bookings->changeUnit($booking, $newUnit, $request->modification_notes);
-            $booking   = $result['booking'];
-            $priceDiff = $result['price_diff'];
+            $plan = $this->buildModifyPlan($request, $booking);
         } catch (BookingConflictException|InvalidBookingTransitionException $e) {
-            return back()->with('error', $e->getMessage());
+            return back()->with('error', $e->getMessage())->withInput();
         }
 
-        NotificationModel::notifyUser(
-            $booking->user_id,
-            'booking',
-            'Reservation Modified',
-            "Your booking {$booking->reference_no} has been switched to {$newUnit->unit_number}.",
-            ['booking_id' => $booking->id]
-        );
-        NotificationModel::notifyAdminsAndStaff(
-            'booking',
-            'Booking Modified by Guest',
-            Auth::user()->name . " switched booking {$booking->reference_no} to {$newUnit->unit_number}.",
-            ['booking_id' => $booking->id]
-        );
+        // Amount due without a method: keep the guest on My Bookings / modal flow.
+        // When payment_method is sent from the in-modal payment cards, apply and continue to pay.
+        if ($plan['due'] > 0 && ! filled($paymentMethod)) {
+            return back()->with('error', 'Choose a payment method to confirm these changes.')->withInput();
+        }
 
-        $diffMsg = $priceDiff > 0
-            ? 'An additional ₱' . number_format($priceDiff, 2) . ' is due. Please re-upload payment proof.'
-            : ($priceDiff < 0
-                ? 'A refund of ₱' . number_format(abs($priceDiff), 2) . ' will be processed by the front desk.'
-                : 'No price change.');
+        if ($plan['due'] > 0 && filled($paymentMethod)) {
+            $rules = ['payment_method' => PaymentMethod::methodRule(true)];
+            if (PaymentMethod::needsProof($paymentMethod)) {
+                $rules['reference_number'] = 'required|string|max:40';
+                $rules['proof_image'] = 'required|image|mimes:jpg,jpeg,png,webp|max:5120';
+            }
+            $request->validate($rules, PaymentMethod::proofMessages());
+        }
 
-        return redirect()->route('tourist.bookings')
-            ->with('success', "Booking {$booking->reference_no} changed to {$newUnit->unit_number}. {$diffMsg}");
+        try {
+            return $this->applyModifyPlan(
+                $booking,
+                $plan,
+                filled($paymentMethod) ? (string) $paymentMethod : null,
+                $request
+            );
+        } catch (BookingConflictException|InvalidBookingTransitionException $e) {
+            return back()->with('error', $e->getMessage())->withInput();
+        }
+    }
+
+    public function modifyPayment(Booking $booking)
+    {
+        Gate::authorize('modify', $booking);
+        $plan = Cache::get($this->modifyStageKey($booking));
+        if (! is_array($plan) || (float) ($plan['due'] ?? 0) <= 0) {
+            return redirect()->route('tourist.bookings')
+                ->with('error', 'That modify request expired. Open Modify Booking and confirm again.');
+        }
+
+        PaymentMethod::ensureGuestMethods();
+
+        return view('public.pay-checkout', [
+            'payment' => null,
+            'booking' => $booking->loadMissing('accommodationUnit'),
+            'plan' => $plan,
+            'methods' => PaymentMethod::catalog()->filter(fn ($m) => in_array($m->code, PaymentMethod::GUEST_CODES, true))->values(),
+            'resortInfo' => $this->clientResortInfo(),
+            'checkoutMode' => 'modify',
+        ]);
+    }
+
+    public function confirmModifyPayment(Request $request, Booking $booking)
+    {
+        Gate::authorize('modify', $booking);
+        $plan = Cache::get($this->modifyStageKey($booking));
+        if (! is_array($plan) || (float) ($plan['due'] ?? 0) <= 0) {
+            return redirect()->route('tourist.bookings')
+                ->with('error', 'That modify request expired. Open Modify Booking and confirm again.');
+        }
+
+        $data = $request->validate([
+            'payment_method' => PaymentMethod::methodRule(true),
+            'card_last_four' => 'nullable|digits:4',
+        ]);
+
+        try {
+            $result = $this->applyModifyPlan($booking, $plan, $data['payment_method']);
+            Cache::forget($this->modifyStageKey($booking));
+
+            return $result;
+        } catch (BookingConflictException|InvalidBookingTransitionException $e) {
+            return redirect()->route('tourist.bookings.modify-payment', $booking)
+                ->with('error', $e->getMessage());
+        }
+    }
+
+    private function modifyStageKey(Booking $booking): string
+    {
+        return 'modify_stage:'.(int) Auth::id().':'.(int) $booking->id;
+    }
+
+    /**
+     * @return array{
+     *   due: float,
+     *   lines: array<int, string>,
+     *   summary: array<string, mixed>,
+     *   payload: array<string, mixed>
+     * }
+     */
+    private function buildModifyPlan(Request $request, Booking $booking): array
+    {
+        $booking->loadMissing(['activities', 'payment', 'accommodationUnit']);
+        $currentUnitId = (int) $booking->accommodation_unit_id;
+        $currentActivityIds = $booking->activities->pluck('resort_activity_id')->filter()->map(fn ($id) => (int) $id)->sort()->values()->all();
+
+        $data = $request->validate([
+            'new_accommodation_unit_id' => 'bail|required|integer|exists:accommodation_units,id',
+            'activity_ids' => 'nullable|array|max:12',
+            'activity_ids.*' => 'bail|integer|exists:resort_activities,id',
+            'add_unit_ids' => 'nullable|array|max:8',
+            'add_unit_ids.*' => 'bail|integer|distinct|exists:accommodation_units,id',
+            'modification_notes' => 'nullable|string|max:500',
+            'new_check_out' => 'nullable|date',
+            'reschedule_check_in' => 'nullable|date',
+            'reschedule_check_out' => 'nullable|date|after:reschedule_check_in',
+            'confirm_transfer' => 'nullable|boolean',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $newUnitId = (int) $data['new_accommodation_unit_id'];
+        $newActivityIds = collect($data['activity_ids'] ?? [])->map(fn ($id) => (int) $id)->filter()->unique()->sort()->values()->all();
+        $addUnitIds = collect($data['add_unit_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0 && $id !== $currentUnitId && $id !== $newUnitId)
+            ->unique()
+            ->values()
+            ->all();
+        $unitChanged = $newUnitId !== $currentUnitId;
+        $activitiesChanged = $newActivityIds !== $currentActivityIds;
+        $wantsReschedule = filled($data['reschedule_check_in'] ?? null) && filled($data['reschedule_check_out'] ?? null);
+        $wantsExtend = ! $wantsReschedule && filled($data['new_check_out'] ?? null);
+        $wantsAddRooms = $addUnitIds !== [];
+
+        if (! $unitChanged && ! $activitiesChanged && ! $wantsExtend && ! $wantsAddRooms && ! $wantsReschedule) {
+            throw new InvalidBookingTransitionException('Choose a room/cottage or activity change, add another room, extend, or reschedule the stay.');
+        }
+        if ($wantsReschedule && $wantsExtend) {
+            throw new InvalidBookingTransitionException('Choose either Extend stay or Reschedule, not both.');
+        }
+
+        $due = 0.0;
+        $lines = [];
+        $notes = $data['modification_notes'] ?? $data['notes'] ?? null;
+
+        if ($unitChanged || $activitiesChanged) {
+            $newUnit = AccommodationUnit::findOrFail($newUnitId);
+            if (! $newUnit->is_available) {
+                throw new BookingConflictException("{$newUnit->unit_number} is currently marked unavailable by management.");
+            }
+            $nights = max(1, (int) $booking->nights_count);
+            $stayAmount = $booking->isHourly()
+                ? round((float) $newUnit->hourlyRate() * max(1, (int) $booking->hours_count), 2)
+                : round((float) $newUnit->price_per_night * $nights, 2);
+            $activityAmount = 0.0;
+            foreach ($newActivityIds as $activityId) {
+                $activity = \App\Models\ResortActivity::find($activityId);
+                if ($activity) {
+                    $activityAmount += (float) ($activity->price ?? 0) * max(1, (int) $booking->guests_count);
+                }
+            }
+            if (! $activitiesChanged) {
+                $activityAmount = round((float) $booking->activities()->get()->sum(fn ($row) => $row->lineTotal()), 2);
+            }
+            $newAmount = round($stayAmount + $activityAmount, 2);
+            $priceDiff = round($newAmount - (float) $booking->total_amount, 2);
+            if ($priceDiff > 0) {
+                $due += $priceDiff;
+                $lines[] = 'Room/activity upgrade +₱'.number_format($priceDiff, 2);
+            } elseif ($priceDiff < 0) {
+                $lines[] = 'Room/activity refund −₱'.number_format(abs($priceDiff), 2);
+            } else {
+                $lines[] = 'Room/activity update · no price change';
+            }
+        }
+
+        if ($wantsReschedule) {
+            Gate::authorize('modify', $booking);
+            if ($booking->isHourly()) {
+                throw new InvalidBookingTransitionException('Hourly stays cannot be rescheduled.');
+            }
+            if ($booking->status === Booking::STATUS_CHECKED_IN) {
+                throw new InvalidBookingTransitionException('This stay has already started. Use Extend stay instead.');
+            }
+            [$newIn, $newOut, $newNights] = Booking::normaliseStay($data['reschedule_check_in'], $data['reschedule_check_out']);
+            $unit = $unitChanged
+                ? AccommodationUnit::findOrFail($newUnitId)
+                : $booking->accommodationUnit;
+            if (! $unit) {
+                throw new BookingConflictException('No room or cottage is assigned to this booking.');
+            }
+            $conflict = Booking::getConflictingBooking($unit->id, $newIn, $newOut, $booking->id);
+            if ($conflict) {
+                throw new BookingConflictException($unit->unit_number.' is not available for '.$newIn.' to '.$newOut.'.');
+            }
+            $addons = round((float) $booking->activities->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity)), 2);
+            if ($activitiesChanged) {
+                $addons = 0.0;
+                foreach ($newActivityIds as $activityId) {
+                    $activity = \App\Models\ResortActivity::find($activityId);
+                    if ($activity) {
+                        $addons += (float) ($activity->price ?? 0) * max(1, (int) $booking->guests_count);
+                    }
+                }
+            }
+            $newAmount = round((float) $unit->price_per_night * $newNights + $addons, 2);
+            $priceDiff = round($newAmount - (float) $booking->total_amount, 2);
+            if ($priceDiff > 0) {
+                $due += $priceDiff;
+                $lines[] = 'Reschedule +₱'.number_format($priceDiff, 2).' ('.$newNights.' night'.($newNights === 1 ? '' : 's').')';
+            } elseif ($priceDiff < 0) {
+                $lines[] = 'Reschedule refund −₱'.number_format(abs($priceDiff), 2);
+            } else {
+                $lines[] = 'Reschedule · same total for '.$newNights.' night'.($newNights === 1 ? '' : 's');
+            }
+        }
+
+        if ($wantsExtend) {
+            Gate::authorize('extend', $booking);
+            $preview = $this->extensions->preview(
+                $booking,
+                $data['new_check_out'],
+                $unitChanged ? $newUnitId : null
+            );
+            if (empty($preview['available'])) {
+                throw new BookingConflictException($preview['message'] ?? 'Extension is not available for that date.');
+            }
+            if (! empty($preview['is_transfer']) && ! $request->boolean('confirm_transfer')) {
+                throw new InvalidBookingTransitionException('Please confirm the accommodation transfer before submitting.');
+            }
+            $extendDue = (float) ($preview['amount_due'] ?? 0);
+            if ($extendDue > 0) {
+                $due += $extendDue;
+                $lines[] = 'Extension +₱'.number_format($extendDue, 2);
+            } else {
+                $lines[] = 'Extension request';
+            }
+        }
+
+        if ($wantsAddRooms) {
+            if ($booking->booking_type === 'special_resort') {
+                throw new InvalidBookingTransitionException('Extra rooms cannot be added to a full-resort exclusive booking.');
+            }
+            if (! in_array($booking->status, [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
+                throw new InvalidBookingTransitionException('Pay for this reservation first, then you can add another room.');
+            }
+            $addUnits = AccommodationUnit::whereIn('id', $addUnitIds)->get()->keyBy('id');
+            if ($addUnits->count() !== count($addUnitIds)) {
+                throw new BookingConflictException('One of the selected rooms could not be found.');
+            }
+            $checkIn = optional($booking->checkInDate())->toDateString() ?: $booking->booking_date?->toDateString();
+            $checkOut = optional($booking->checkOutDate())->toDateString();
+            $hourly = $booking->isHourly();
+            $nights = max(1, (int) $booking->nights_count);
+            foreach ($addUnitIds as $unitId) {
+                /** @var AccommodationUnit $addUnit */
+                $addUnit = $addUnits[$unitId];
+                if ($hourly && ! $addUnit->allowsHourly()) {
+                    throw new BookingConflictException("{$addUnit->unit_number} cannot be booked by the hour.");
+                }
+                if (! $addUnit->is_available) {
+                    throw new BookingConflictException("{$addUnit->unit_number} is marked unavailable.");
+                }
+                $conflict = Booking::getConflictingBooking(
+                    $addUnit->id,
+                    $checkIn,
+                    $checkOut,
+                    null,
+                    $hourly ? $booking->hour_start : null,
+                    $hourly ? (int) $booking->hours_count : null
+                );
+                if ($conflict) {
+                    throw new BookingConflictException("{$addUnit->unit_number} is not available for these dates.");
+                }
+                $roomDue = $hourly
+                    ? round((float) $addUnit->hourlyRate() * max(1, (int) $booking->hours_count), 2)
+                    : round((float) $addUnit->price_per_night * $nights, 2);
+                $due += $roomDue;
+                $lines[] = 'Extra '.$addUnit->unit_number.' +₱'.number_format($roomDue, 2);
+            }
+        }
+
+        return [
+            'due' => round($due, 2),
+            'lines' => $lines,
+            'summary' => [
+                'ref' => $booking->reference_no,
+                'unit' => $booking->accommodationUnit?->unit_number ?? 'Stay',
+                'check_in' => optional($booking->checkInDate())->toDateString(),
+                'check_out' => optional($booking->checkOutDate())->toDateString(),
+            ],
+            'payload' => [
+                'new_accommodation_unit_id' => $newUnitId,
+                'activity_ids' => $newActivityIds,
+                'add_unit_ids' => $addUnitIds,
+                'new_check_out' => $data['new_check_out'] ?? null,
+                'reschedule_check_in' => $data['reschedule_check_in'] ?? null,
+                'reschedule_check_out' => $data['reschedule_check_out'] ?? null,
+                'confirm_transfer' => $request->boolean('confirm_transfer'),
+                'modification_notes' => $notes,
+                'unit_changed' => $unitChanged,
+                'activities_changed' => $activitiesChanged,
+                'wants_extend' => $wantsExtend,
+                'wants_reschedule' => $wantsReschedule,
+                'wants_add_rooms' => $wantsAddRooms,
+            ],
+        ];
+    }
+
+    private function applyModifyPlan(Booking $booking, array $plan, ?string $paymentMethod, ?Request $request = null)
+    {
+        $payload = $plan['payload'];
+        $notes = $payload['modification_notes'] ?? null;
+        $messages = [];
+        $payNext = null;
+
+        $unitChanged = ! empty($payload['unit_changed']);
+        $activitiesChanged = ! empty($payload['activities_changed']);
+        $wantsExtend = ! empty($payload['wants_extend']);
+        $wantsReschedule = ! empty($payload['wants_reschedule']);
+        $wantsAddRooms = ! empty($payload['wants_add_rooms']);
+        $newUnitId = (int) $payload['new_accommodation_unit_id'];
+        $newActivityIds = array_map('intval', $payload['activity_ids'] ?? []);
+        $addUnitIds = array_map('intval', $payload['add_unit_ids'] ?? []);
+
+        if ($wantsReschedule) {
+            Gate::authorize('modify', $booking);
+            $result = $this->bookings->rescheduleStay(
+                $booking,
+                (string) $payload['reschedule_check_in'],
+                (string) $payload['reschedule_check_out'],
+                $notes
+            );
+            $booking = $result['booking'];
+            $priceDiff = (float) $result['price_diff'];
+            NotificationModel::notifyUser(
+                $booking->user_id,
+                'booking',
+                'Stay rescheduled',
+                "Your booking {$booking->reference_no} was moved to "
+                    .$booking->checkInDate()->format('M/j/y').' – '.$booking->checkOutDate()->format('M/j/y').'.',
+                ['booking_id' => $booking->id]
+            );
+            NotificationModel::notifyAdminsAndStaff(
+                'booking',
+                'Guest rescheduled stay',
+                Auth::user()->name." rescheduled booking {$booking->reference_no}.",
+                ['booking_id' => $booking->id]
+            );
+            if ($priceDiff > 0) {
+                $messages[] = 'Reschedule additional ₱'.number_format($priceDiff, 2).' is due.';
+                $payNext = $booking->payment?->fresh();
+            } elseif ($priceDiff < 0) {
+                $messages[] = 'Reschedule refund of ₱'.number_format(abs($priceDiff), 2).' will be processed by the front desk.';
+            } else {
+                $messages[] = 'Stay rescheduled with no price change.';
+            }
+        }
+
+        if ($unitChanged || $activitiesChanged) {
+            $newUnit = AccommodationUnit::findOrFail($newUnitId);
+            $people = [];
+            foreach ($newActivityIds as $activityId) {
+                $people[$activityId] = max(1, (int) $booking->guests_count);
+            }
+
+            $result = $this->bookings->changeUnit(
+                $booking,
+                $newUnit,
+                $notes,
+                $newActivityIds,
+                $people
+            );
+            $booking = $result['booking'];
+            $priceDiff = (float) $result['price_diff'];
+
+            NotificationModel::notifyUser(
+                $booking->user_id,
+                'booking',
+                'Reservation Modified',
+                "Your booking {$booking->reference_no} was updated"
+                    .($unitChanged ? " to {$newUnit->unit_number}" : '')
+                    .($activitiesChanged ? ' (activities updated)' : '').'.',
+                ['booking_id' => $booking->id]
+            );
+            NotificationModel::notifyAdminsAndStaff(
+                'booking',
+                'Booking Modified by Guest',
+                Auth::user()->name." updated booking {$booking->reference_no}"
+                    .($unitChanged ? " to {$newUnit->unit_number}" : '')
+                    .($activitiesChanged ? ' and changed activities' : '').'.',
+                ['booking_id' => $booking->id]
+            );
+
+            if ($priceDiff > 0) {
+                $messages[] = 'An additional ₱'.number_format($priceDiff, 2).' is due for the room/activity change.';
+                $payNext = $booking->payment?->fresh();
+            } elseif ($priceDiff < 0) {
+                $messages[] = 'A refund of ₱'.number_format(abs($priceDiff), 2).' will be processed by the front desk.';
+            } else {
+                $messages[] = 'Room/activity update saved with no price change.';
+            }
+        }
+
+        if ($wantsExtend) {
+            Gate::authorize('extend', $booking);
+            $extension = $this->extensions->submit(
+                $booking,
+                $payload['new_check_out'],
+                $unitChanged ? $newUnitId : null,
+                $paymentMethod,
+                $notes,
+                Auth::user()
+            );
+            if ($extension->status === BookingExtension::STATUS_AWAITING_PAYMENT && $extension->payment_id) {
+                $messages[] = 'Extension add-on ₱'.number_format((float) $extension->amount_due, 2).' awaiting payment.';
+                $payNext = $payNext ?: Payment::find($extension->payment_id);
+            } elseif ($extension->status === BookingExtension::STATUS_CONFIRMED) {
+                $messages[] = 'Stay extended through '.$extension->extension_end->format('M/j/y').'.';
+            } else {
+                $messages[] = "Extension request #{$extension->id} submitted for review.";
+            }
+        }
+
+        if ($wantsAddRooms) {
+            $addUnits = AccommodationUnit::whereIn('id', $addUnitIds)->get()->keyBy('id');
+            $checkIn = optional($booking->checkInDate())->toDateString() ?: $booking->booking_date?->toDateString();
+            $checkOut = optional($booking->checkOutDate())->toDateString();
+            $hourly = $booking->isHourly();
+            $method = $paymentMethod ?: 'gcash';
+            $added = [];
+
+            foreach ($addUnitIds as $unitId) {
+                /** @var AccommodationUnit $addUnit */
+                $addUnit = $addUnits[$unitId];
+                $guests = max(1, min((int) $booking->guests_count, (int) $addUnit->max_occupancy));
+                $extra = $this->bookings->createRegular([
+                    'unit' => $addUnit,
+                    'check_in' => $checkIn,
+                    'check_out' => $checkOut,
+                    'stay_type' => $hourly ? 'hour' : 'night',
+                    'hours_count' => $hourly ? $booking->hours_count : null,
+                    'hour_start' => $hourly ? $booking->hour_start : null,
+                    'guests_count' => $guests,
+                    'adults' => $guests,
+                    'children' => 0,
+                    'user_id' => Auth::id(),
+                    'special_requests' => trim(($notes ? $notes.'. ' : '').'Added from booking '.$booking->reference_no.'.'),
+                    'payment_method' => $method,
+                    'payment_plan' => 'full',
+                    'booking_source' => 'online',
+                ]);
+                $added[] = $extra;
+            }
+
+            $all = array_merge([$booking], $added);
+            $refs = array_map(fn (Booking $row) => $row->reference_no, $all);
+            foreach ($all as $row) {
+                $others = implode(', ', array_values(array_diff($refs, [$row->reference_no])));
+                $row->update([
+                    'special_requests' => mb_substr(trim(($row->special_requests ? $row->special_requests.' ' : '').'Booked together with '.$others.'.'), 0, 1000),
+                ]);
+                $payment = $row->payment()->first();
+                if (! $payment) {
+                    continue;
+                }
+                $meta = $payment->metadata ?? [];
+                $meta['group_refs'] = $refs;
+                $meta['added_from_ref'] = $booking->reference_no;
+                $payment->update(['metadata' => $meta]);
+            }
+
+            $names = implode(', ', array_map(fn (Booking $row) => $row->accommodationUnit?->unit_number ?? 'unit', $added));
+            $messages[] = 'Added '.$names.' ('.implode(', ', array_map(fn (Booking $row) => $row->reference_no, $added)).').';
+            foreach ($added as $extra) {
+                $pending = $extra->payment;
+                if ($pending && $pending->status === 'pending') {
+                    $payNext = $payNext ?: $pending;
+                    break;
+                }
+            }
+
+            NotificationModel::notifyUser(
+                Auth::id(),
+                'booking',
+                'Extra room added',
+                "You added {$names} alongside {$booking->reference_no}.",
+                ['booking_id' => $booking->id]
+            );
+            NotificationModel::notifyAdminsAndStaff(
+                'booking',
+                'Guest added extra room',
+                Auth::user()->name." added {$names} from booking {$booking->reference_no}.",
+                ['booking_id' => $booking->id]
+            );
+        }
+
+        // If a method was chosen on the payment page, push pending charges there.
+        if ($paymentMethod && $payNext && $payNext->status === 'pending') {
+            $isCash = PaymentMethod::isCash($paymentMethod);
+            $meta = $payNext->metadata ?? [];
+            $meta['chosen_at_checkout'] = now()->toDateTimeString();
+            $cardLastFour = PaymentMethod::isCard($paymentMethod)
+                ? ($request?->input('card_last_four') ?: $payNext->card_last_four)
+                : null;
+            $payNext->update([
+                'gateway' => $paymentMethod,
+                'payment_channel' => $paymentMethod,
+                'is_cash_on_arrival' => $isCash,
+                'card_last_four' => $cardLastFour,
+                'metadata' => $meta,
+            ]);
+            $payNext = $payNext->fresh();
+
+            $baseMsg = 'Payment started for '.$booking->reference_no.'. '.implode(' ', $messages);
+
+            // Card details collected in the Modify modal — receipt is enough.
+            if (PaymentMethod::isCard($paymentMethod) && filled($cardLastFour) && $payNext->booking) {
+                \App\Support\Realtime::bumpBookings();
+                \App\Support\Realtime::bumpPayments();
+
+                return redirect()->route('tourist.bookings.receipt', $payNext->booking)
+                    ->with('success', $baseMsg.' Card ending '.$cardLastFour.' was recorded for ₱'.number_format((float) $payNext->chargeAmount(), 2).'.');
+            }
+
+            // GCash proof collected in the Modify modal — submit it now and go to receipt.
+            if (
+                $request
+                && PaymentMethod::needsProof($paymentMethod)
+                && $request->hasFile('proof_image')
+                && filled($request->input('reference_number'))
+            ) {
+                $result = app(PaymentProofService::class)->submit(
+                    $payNext,
+                    $request->file('proof_image'),
+                    (string) $request->input('reference_number'),
+                    (float) $payNext->chargeAmount(),
+                    Auth::user()->name,
+                );
+                if ($result['ok'] && $payNext->booking) {
+                    \App\Support\Realtime::bumpBookings();
+                    \App\Support\Realtime::bumpPayments();
+
+                    return redirect()->route('tourist.bookings.receipt', $payNext->booking)
+                        ->with('success', trim($baseMsg.' '.$result['message']));
+                }
+            }
+        }
+
+        $success = $paymentMethod
+            ? ('Payment started for '.$booking->reference_no.'. '.implode(' ', $messages))
+            : ("Booking {$booking->reference_no} updated. ".implode(' ', $messages));
+
+        return $this->redirectAfterStayChange($success, $payNext);
+    }
+
+    /**
+     * After a stay change that created a pending charge, send the guest to the payment page.
+     */
+    private function redirectAfterStayChange(string $message, ?Payment $payment)
+    {
+        \App\Support\Realtime::bumpBookings();
+        if ($payment && $payment->status === 'pending') {
+            \App\Support\Realtime::bumpPayments();
+            if (PaymentMethod::isCash($payment->gateway) || $payment->is_cash_on_arrival) {
+                return redirect()->route('tourist.bookings.receipt', $payment->booking)
+                    ->with('success', $message.' Pay at the front desk and keep this receipt.');
+            }
+            if (PaymentMethod::isGateway($payment->gateway) || app(XenditService::class)->isXenditPayment($payment)) {
+                return redirect()->route('tourist.payments.pay-online', $payment)->with('success', $message);
+            }
+            if (PaymentMethod::needsProof($payment->gateway)) {
+                return redirect()->route('tourist.payments.send', $payment)->with('success', $message);
+            }
+
+            return redirect()->route('tourist.payments.checkout', $payment)->with('success', $message);
+        }
+
+        if ($payment && $payment->status === 'success' && $payment->booking) {
+            return redirect()->route('tourist.bookings.receipt', $payment->booking)->with('success', $message);
+        }
+
+        return redirect()->route('tourist.bookings')->with('success', $message);
+    }
+
+    public function checkoutPayment(Payment $payment)
+    {
+        Gate::authorize('uploadProof', $payment);
+        if (($payer = $payment->payer())->isNot($payment)) {
+            return redirect()->route('tourist.payments.checkout', $payer);
+        }
+
+        if ($payment->status === 'success') {
+            return redirect()->route('tourist.bookings.receipt', $payment->booking)
+                ->with('success', 'This payment is already confirmed.');
+        }
+
+        if ($payment->status !== 'pending') {
+            return redirect()->route('tourist.bookings')->with('error', 'This payment is not awaiting checkout.');
+        }
+
+        $payment->loadMissing('booking.accommodationUnit');
+        PaymentMethod::ensureGuestMethods();
+
+        return view('public.pay-checkout', [
+            'payment' => $payment,
+            'booking' => $payment->booking,
+            'plan' => [
+                'due' => (float) $payment->amount,
+                'lines' => ['Balance for '.$payment->booking?->reference_no],
+                'summary' => [
+                    'ref' => $payment->booking?->reference_no,
+                    'unit' => $payment->booking?->accommodationUnit?->unit_number ?? 'Stay',
+                ],
+            ],
+            'methods' => PaymentMethod::catalog()->filter(fn ($m) => in_array($m->code, PaymentMethod::GUEST_CODES, true))->values(),
+            'resortInfo' => $this->clientResortInfo(),
+            'checkoutMode' => 'payment',
+        ]);
+    }
+
+    public function chooseCheckoutPayment(Request $request, Payment $payment)
+    {
+        Gate::authorize('uploadProof', $payment);
+        if (($payer = $payment->payer())->isNot($payment)) {
+            return redirect()->route('tourist.payments.checkout', $payer);
+        }
+
+        if ($payment->status !== 'pending') {
+            return redirect()->route('tourist.bookings')->with('error', 'This payment can no longer be changed.');
+        }
+
+        $data = $request->validate([
+            'payment_method' => PaymentMethod::methodRule(true),
+            'card_last_four' => 'nullable|digits:4',
+            'payment_plan' => 'nullable|in:full,down',
+        ]);
+
+        $method = $data['payment_method'];
+        $isCash = PaymentMethod::isCash($method);
+        $meta = $payment->metadata ?? [];
+        $stayTotal = (float) ($meta['stay_total'] ?? $payment->booking?->total_amount ?? $payment->amount);
+        $plan = ($data['payment_plan'] ?? ($meta['payment_plan'] ?? 'full')) === 'down' ? 'down' : 'full';
+        $due = $plan === 'down' && \App\Support\BookingRules::downPaymentEnabled()
+            ? round($stayTotal * (\App\Support\BookingRules::downPaymentPercent() / 100), 2)
+            : (float) $payment->amount;
+        if ($due <= 0) {
+            $due = (float) $payment->amount;
+        }
+        $meta['payment_plan'] = $plan;
+        $meta['stay_total'] = $stayTotal;
+        $meta['balance'] = round(max(0, $stayTotal - $due), 2);
+        $meta['chosen_at_checkout'] = now()->toDateTimeString();
+
+        $payment->update([
+            'gateway' => $method,
+            'payment_channel' => $method,
+            'amount' => $due,
+            'is_cash_on_arrival' => $isCash,
+            'card_last_four' => PaymentMethod::isCard($method) ? ($data['card_last_four'] ?? $payment->card_last_four) : null,
+            'metadata' => $meta,
+        ]);
+
+        \App\Support\Realtime::bumpPayments();
+        \App\Support\Realtime::bumpBookings();
+
+        if ($isCash) {
+            return redirect()->route('tourist.bookings.receipt', $payment->booking)
+                ->with('success', 'Cash on arrival selected. Show this receipt at the front desk when you pay.');
+        }
+
+        if (PaymentMethod::isGateway($method) || app(XenditService::class)->isXenditPayment($payment->fresh())) {
+            return redirect()->route('tourist.payments.pay-online', $payment)
+                ->with('success', 'Continue to online payment to confirm your booking add-on.');
+        }
+
+        return redirect()->route('tourist.payments.send', $payment)
+            ->with('success', 'Complete payment, then submit your reference and receipt to confirm.');
     }
 
     public function cancelBooking(Request $request, Booking $booking)
@@ -227,6 +1115,7 @@ class WebTouristPortalController extends WebControllers
 
     public function storeSpecialResortBooking(Request $request)
     {
+        $proofLater = $this->proofLater($request);
         $request->validate([
             'check_in_date'    => 'required|date|after_or_equal:today',
             'check_out_date'   => 'required|date|after:check_in_date',
@@ -239,10 +1128,13 @@ class WebTouristPortalController extends WebControllers
             }],
             'activity_ids'     => 'nullable|array|max:12',
             'activity_ids.*'   => 'bail|integer|exists:resort_activities,id',
+            'activity_people'  => 'nullable|array|max:12',
+            'activity_people.*' => 'nullable|integer|min:1|max:500',
             'payment_method'   => PaymentMethod::methodRule(),
-        ] + PaymentMethod::extraRules($request->input('payment_method')), PaymentMethod::proofMessages());
+            'agree_terms'      => 'accepted',
+        ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE);
 
-        if ($message = PaymentMethod::proofError($request)) {
+        if ($message = PaymentMethod::proofError($request, ! $proofLater)) {
             return back()->with('error', $message)->withInput();
         }
 
@@ -255,7 +1147,6 @@ class WebTouristPortalController extends WebControllers
                 'guests_count'     => $request->guests_count,
                 'user_id'          => $user->id,
                 'special_requests' => $this->occasionNote($request),
-                'activity_ids'     => $request->input('activity_ids', []),
                 'payment_method'   => $request->payment_method,
                 'payment_plan'     => $request->input('payment_plan', 'full'),
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
@@ -267,7 +1158,7 @@ class WebTouristPortalController extends WebControllers
 
         $this->attachOnlineProof($request, $booking);
 
-        AuditLog::log('special_resort_booking_requested', $booking, null, $booking->toArray());
+        AuditLog::log('special_resort_booking_requested', $booking, null, $booking->toArray() + ['terms_accepted_at' => now()->toDateTimeString()]);
 
         NotificationModel::notifyUser(
             $user->id,
@@ -285,11 +1176,38 @@ class WebTouristPortalController extends WebControllers
 
         $msg = "Exclusive full-resort request {$booking->reference_no} was sent. Management will review it before the whole resort is reserved for your dates.";
 
+        if (PaymentMethod::isGateway($request->payment_method)) {
+            return $this->openXendit($booking->payment()->first(), $request->boolean('wizard') ? 'wizard' : 'portal');
+        }
+
+        $hasProof = $request->hasFile('proof_image') || trim((string) $request->input('reference_number')) !== '';
         if ($request->boolean('wizard')) {
-            return redirect()->route('public.booking.exclusive', ['done' => $booking->reference_no])->with('success', $msg);
+            return redirect()->route('public.booking', ['done' => $booking->reference_no])->with('success', $msg);
+        }
+
+        if (PaymentMethod::needsProof($request->payment_method) && $hasProof) {
+            return redirect()->route('tourist.bookings.receipt', $booking)->with('success', $msg);
+        }
+
+        if ($proofLater && ($payment = $booking->payment()->first())) {
+            return redirect()->route('tourist.payments.send', $payment)
+                ->with('success', "Exclusive request {$booking->reference_no} is saved. Send the payment, then submit your reference number and receipt below.");
         }
 
         return redirect()->route('tourist.bookings')->with('success', $msg);
+    }
+
+    public function bookingReceipt(Booking $booking)
+    {
+        Gate::authorize('view', $booking);
+
+        $booking->load(['accommodationUnit', 'activities', 'payment', 'user']);
+
+        return view('public.booking-receipt', [
+            'booking' => $booking,
+            'payment' => $booking->payment,
+            'resortInfo' => $this->clientResortInfo(),
+        ]);
     }
 
     public function checkAvailability(Request $request, AccommodationUnit $unit)
@@ -297,6 +1215,7 @@ class WebTouristPortalController extends WebControllers
         $hourly = $request->query('stay_type') === 'hour';
         $hours = max(1, min(12, (int) $request->query('hours', 1)));
         $hourStart = (string) $request->query('hour_start', '');
+        $excludeId = $request->filled('exclude_booking_id') ? (int) $request->query('exclude_booking_id') : null;
         if ($hourly && preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $hourStart)) {
             $startAt = \Carbon\Carbon::parse($request->query('check_in', now()->format('Y-m-d')) . ' ' . $hourStart);
             $endAt = $startAt->copy()->addHours($hours);
@@ -307,18 +1226,33 @@ class WebTouristPortalController extends WebControllers
             $checkIn = $startAt->format('Y-m-d');
             $checkOut = $exclusive->format('Y-m-d');
             $nights = 0;
-            $total = round($unit->hourlyRate() * $hours, 2);
-            $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, null, $hourStart, $hours);
+            $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId, $hourStart, $hours);
         } else {
             [$checkIn, $checkOut, $nights] = Booking::normaliseStay(
                 $request->query('check_in', now()->format('Y-m-d')),
                 $request->query('check_out', now()->addDay()->format('Y-m-d'))
             );
-            $total = (float) ($unit->price_per_night * $nights);
-            $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut);
+            $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId);
         }
 
         $isAvailable = ($conflict === null) && $unit->is_available;
+        $activityIds = array_filter(array_map('intval', (array) $request->query('activity_ids', [])));
+        $activityPeople = [];
+        foreach ((array) $request->query('activity_people', []) as $id => $people) {
+            $activityPeople[(int) $id] = (int) $people;
+        }
+        $breakdown = app(\App\Services\BookingService::class)->quoteStay(
+            $unit,
+            $hourly,
+            $hourly ? $hours : 0,
+            (int) $nights,
+            $activityIds,
+            $activityPeople,
+            [
+                'payment_method' => (string) $request->query('payment_method', 'gcash'),
+                'payment_plan' => (string) $request->query('payment_plan', 'full'),
+            ]
+        );
 
         return response()->json([
             'available'        => $isAvailable,
@@ -330,24 +1264,32 @@ class WebTouristPortalController extends WebControllers
             'hours'            => $hourly ? $hours : null,
             'price_per_night'  => (float) $unit->price_per_night,
             'price_per_hour'   => $unit->hourlyRate(),
-            'total_amount'     => $total,
-            'conflict_message' => $conflict ? ($hourly ? "{$unit->unit_number} is already booked for that time." : "{$unit->unit_number} is already booked on this date.") : null,
+            'total_amount'     => $breakdown->grandTotal,
+            'price_breakdown'  => $breakdown->toArray(),
+            'tax_note'         => $breakdown->taxNote,
+            'conflict_message' => $conflict ? ($hourly ? "{$unit->unit_number} is already booked for that time." : "{$unit->unit_number} is already booked on these dates.") : (! $unit->is_available ? "{$unit->unit_number} is marked unavailable." : null),
             'booked_ranges'    => Booking::getBookedDateRangesForUnit($unit->id),
         ]);
     }
 
     private function attachOnlineProof(Request $request, Booking $booking): void
     {
-        if (! PaymentMethod::needsProof($request->payment_method)) {
-            return;
-        }
-
         $payment = $booking->payment()->first();
-        if (!$payment) {
+        if (! $payment) {
             return;
         }
 
-        $reference = preg_replace('/\D+/', '', (string) $request->input('reference_number'));
+        $this->attachProofToPayment($request, $payment);
+    }
+
+    /** Save optional card/GCash proof onto a pending charge and move add-on requests into review. */
+    private function attachProofToPayment(Request $request, Payment $payment): void
+    {
+        if (! PaymentMethod::needsProof($request->input('payment_method', $payment->gateway))) {
+            return;
+        }
+
+        $reference = trim((string) $request->input('reference_number'));
         $updates = [];
 
         if ($request->hasFile('proof_image')) {
@@ -355,80 +1297,201 @@ class WebTouristPortalController extends WebControllers
         }
 
         if ($reference !== '') {
-            $updates['transaction_id'] = $reference;
+            $updates['transaction_id'] = PaymentMethod::normaliseReference(
+                (string) ($request->input('payment_method') ?: $payment->gateway),
+                $reference
+            );
         }
 
-        if ($updates !== []) {
-            $payment->update($updates);
+        if ($updates === []) {
+            return;
+        }
+
+        $payment->update($updates);
+
+        $extension = BookingExtension::query()->where('payment_id', $payment->id)->first();
+        if ($extension && $extension->status === BookingExtension::STATUS_AWAITING_PAYMENT) {
+            $extension->update(['status' => BookingExtension::STATUS_UNDER_REVIEW]);
+        }
+
+        $schedule = BookingScheduleRequest::query()->where('payment_id', $payment->id)->first();
+        if ($schedule && $schedule->status === BookingScheduleRequest::STATUS_AWAITING_PAYMENT) {
+            $schedule->update(['status' => BookingScheduleRequest::STATUS_UNDER_REVIEW]);
+        }
+
+        $booking = $payment->booking;
+        if ($booking) {
             NotificationModel::notifyAdminsAndStaffIf(
                 \App\Support\BookingRules::notifyPaymentProof(),
                 'payment',
                 'Payment proof submitted',
-                Auth::user()->name . " sent payment proof for booking {$booking->reference_no}. Review it and approve the payment.",
+                Auth::user()->name.' sent payment proof for booking '.$booking->reference_no.'. Review it and approve the payment.',
                 ['booking_id' => $booking->id, 'payment_id' => $payment->id]
             );
         }
+    }
+
+    /** Allow GCash QR checkout to defer proof to the auto-generated localhost QR payment page. */
+    private function proofLater(Request $request): bool
+    {
+        return false;
+    }
+
+    public function sendPayment(Request $request, Payment $payment)
+    {
+        Gate::authorize('uploadProof', $payment);
+        if (($payer = $payment->payer())->isNot($payment)) {
+            return redirect()->route('tourist.payments.send', $payer);
+        }
+
+        $xendit = app(XenditService::class);
+        $viaXendit = $xendit->isXenditPayment($payment);
+        if (! $viaXendit && ! PaymentMethod::needsProof($payment->gateway)) {
+            return redirect()->route('tourist.bookings')->with('error', 'This booking is not paid online.');
+        }
+        if ($viaXendit) {
+            $payment = $xendit->syncQuietly($payment);
+        }
+
+        $method = PaymentMethod::lookup($payment->gateway);
+        $localGcash = (! $viaXendit && $payment->gateway === 'gcash')
+            ? app(\App\Services\LocalGcashService::class)->qrDetails($payment, $request)
+            : null;
+
+        return view('public.pay-send', [
+            'payment' => $payment->loadMissing('booking.accommodationUnit'),
+            'viaXendit' => $viaXendit,
+            'xenditReceived' => $viaXendit && $xendit->moneyReceived($payment),
+            'method' => $method,
+            'account' => $method ? PaymentMethod::details($method) : ['name' => '', 'number' => '', 'instructions' => ''],
+            'localGcash' => $localGcash,
+            'holdMinutes' => \App\Support\BookingRules::holdMinutes(),
+            'resortInfo' => $this->clientResortInfo(),
+        ]);
     }
 
     public function uploadPaymentProof(Request $request, Payment $payment)
     {
         Gate::authorize('uploadProof', $payment);
 
+        $fromPage = $request->input('from') === 'page';
+        $leave = function (string $type, string $message) use ($fromPage, $payment, $request) {
+            if (! $fromPage) {
+                return redirect()->route('tourist.bookings')->with($type, $message);
+            }
+            $back = redirect()->route('tourist.payments.send', $payment)->with($type, $message);
+
+            return $type === 'error' ? $back->withInput($request->except('proof_image')) : $back;
+        };
+
         $request->validate([
             'proof_image' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
             'reference_number' => 'required|string|max:40',
+            'amount_sent' => ($fromPage ? 'required' : 'nullable').'|numeric|min:1|max:10000000',
         ], [
-            'proof_image.required' => 'Upload the GCash receipt screenshot.',
-            'reference_number.required' => 'Enter the 13-digit GCash transaction reference number.',
+            'proof_image.required' => 'Upload the screenshot of your payment receipt.',
+            'proof_image.image' => 'The receipt must be a JPG, PNG, or WEBP image.',
+            'reference_number.required' => 'Enter the reference number from your receipt.',
+            'amount_sent.required' => 'Enter the amount you sent.',
         ]);
 
-        $reference = preg_replace('/\D+/', '', (string) $request->input('reference_number'));
-        if (!preg_match('/^\d{13}$/', $reference)) {
-            return redirect()->route('tourist.bookings')->with('error', 'Enter the 13-digit GCash transaction reference number.');
+        $result = app(PaymentProofService::class)->submit(
+            $payment,
+            $request->file('proof_image'),
+            (string) $request->input('reference_number'),
+            $request->filled('amount_sent') ? (float) $request->input('amount_sent') : null,
+            Auth::user()->name,
+        );
+
+        if ($result['ok'] && PaymentMethod::needsProof($payment->gateway) && $payment->booking) {
+            return redirect()->route('tourist.bookings.receipt', $payment->booking)
+                ->with('success', $result['message']);
+        }
+
+        return $leave($result['ok'] ? 'success' : 'error', $result['message']);
+    }
+
+    public function payOnline(Payment $payment)
+    {
+        Gate::authorize('uploadProof', $payment);
+        if (($payer = $payment->payer())->isNot($payment)) {
+            return redirect()->route('tourist.payments.pay-online', $payer);
+        }
+
+        if (! app(XenditService::class)->isXenditPayment($payment)) {
+            return redirect()->route('tourist.bookings')->with('error', 'This booking is not set to online payment.');
+        }
+
+        $payment = app(XenditService::class)->syncQuietly($payment);
+        if ($payment->status === 'success') {
+            return redirect()->route('tourist.bookings')->with('success', 'This payment is already confirmed.');
+        }
+
+        return $this->openXendit($payment, 'portal');
+    }
+
+    public function xenditReturn(Request $request, Payment $payment)
+    {
+        Gate::authorize('uploadProof', $payment);
+
+        $xendit = app(XenditService::class);
+        $payment = $xendit->syncQuietly($payment);
+        $booking = $payment->booking;
+        $ref = implode(', ', $payment->metadata['group_refs'] ?? [$booking->reference_no]);
+        $exclusive = $booking->isSpecialResort();
+
+        if ($payment->status === 'pending' && $request->query('result') !== 'cancelled' && $xendit->waitsForGuestProof($payment)) {
+            return redirect()->route('tourist.payments.send', $payment)->with('success', $xendit->moneyReceived($payment)
+                ? "Xendit received your payment for {$ref}. Enter your reference number and upload your receipt to finish."
+                : "We are waiting for Xendit to confirm your payment for {$ref}. Then enter your reference number and upload your receipt to finish.");
         }
 
         if ($payment->status === 'success') {
-            return redirect()->route('tourist.bookings')->with('error', 'This payment has already been verified.');
+            $msg = $exclusive
+                ? "Payment received for {$ref}. Management will review your exclusive booking and confirm your dates."
+                : "Payment received. Booking {$ref} is confirmed.";
+            $type = 'success';
+        } elseif ($request->query('result') === 'cancelled') {
+            $msg = "The payment for {$ref} was not finished. Your booking is on hold — tap Pay now on My Bookings to try again.";
+            $type = 'error';
+        } else {
+            $msg = "Thank you. We are waiting for Xendit to confirm the payment for {$ref}. This page updates once it arrives.";
+            $type = 'success';
         }
 
-        if ($payment->booking?->status === Booking::STATUS_CANCELLED) {
-            return redirect()->route('tourist.bookings')->with('error', 'This booking was cancelled, so it no longer takes payments. Please make a new booking.');
+        if ($request->query('from') === 'wizard' && $payment->status === 'success') {
+            return redirect()->route($exclusive ? 'public.booking.exclusive' : 'public.booking', ['done' => $ref])->with($type, $msg);
         }
 
-        $updates = [
-            'payment_channel' => $payment->payment_channel ?? 'gcash',
-            'status'          => 'pending',
-        ];
+        return redirect()->route('tourist.bookings')->with($type, $msg);
+    }
 
-        if ($request->hasFile('proof_image')) {
-            if ($payment->proof_path) {
-                Storage::disk('public')->delete($payment->proof_path);
-            }
-            $updates['proof_path'] = $request->file('proof_image')->store('payments', 'public');
+    private function openXendit(?Payment $payment, string $from)
+    {
+        if (! $payment) {
+            return redirect()->route('tourist.bookings')->with('error', 'The booking was saved, but its payment record is missing. Please contact the resort.');
         }
 
-        if ($reference !== '') {
-            $updates['transaction_id'] = $reference;
+        if ($payment->gateway === 'xendit_gcash' && \App\Support\PracticeGcash::enabled()) {
+            return redirect()->route('tourist.payments.gcash', ['payment' => $payment, 'from' => $from]);
         }
 
-        $payment->update($updates);
+        $back = fn (string $result) => PortalSites::clientUrl(route('tourist.payments.xendit-return', [
+            'payment' => $payment->id,
+            'result' => $result,
+            'from' => $from,
+        ], false));
 
-        NotificationModel::notifyUser(
-            $payment->booking->user_id,
-            'payment',
-            'Payment Proof Uploaded',
-            "Your payment proof for booking {$payment->booking->reference_no} was uploaded. Our team is verifying your receipt.",
-            ['booking_id' => $payment->booking_id, 'payment_id' => $payment->id]
-        );
-        NotificationModel::notifyAdminsAndStaffIf(
-            \App\Support\BookingRules::notifyPaymentProof(),
-            'payment',
-            'Payment Proof Uploaded',
-            Auth::user()->name . " uploaded payment proof for booking {$payment->booking->reference_no} (₱" . number_format($payment->amount, 2) . ').',
-            ['booking_id' => $payment->booking_id, 'payment_id' => $payment->id]
-        );
+        try {
+            $url = app(XenditService::class)->checkoutUrl($payment, $back('paid'), $back('cancelled'));
+        } catch (\Throwable $e) {
+            report($e);
+            $ref = $payment->booking->reference_no ?? 'Your booking';
 
-        return redirect()->route('tourist.bookings')->with('success', 'Payment proof uploaded. Our staff will review and confirm your booking shortly.');
+            return redirect()->route('tourist.bookings')->with('error', "{$ref} was saved, but the payment page could not open. {$e->getMessage()} Tap Pay now to try again.");
+        }
+
+        return redirect()->away($url);
     }
 
     public function reviews()
@@ -443,7 +1506,7 @@ class WebTouristPortalController extends WebControllers
         $reviewedBookingIds = $myReviews->pluck('booking_id')->toArray();
         $myBookings = Booking::with('accommodationUnit')
             ->where('user_id', $user->id)
-            ->whereIn('status', [Booking::STATUS_PAID, Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED])
+            ->whereIn('status', [Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED])
             ->whereNotIn('id', $reviewedBookingIds)
             ->orderBy('created_at', 'desc')
             ->get();
@@ -465,8 +1528,8 @@ class WebTouristPortalController extends WebControllers
             abort(403);
         }
 
-        if (!in_array($booking->status, [Booking::STATUS_PAID, Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED], true)) {
-            return back()->with('error', 'You can only review bookings that have been paid or completed.');
+        if (!in_array($booking->status, [Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED], true)) {
+            return back()->with('error', 'You can only write a review after your booking is completed (checked out).');
         }
 
         if (Review::where('booking_id', $booking->id)->exists()) {

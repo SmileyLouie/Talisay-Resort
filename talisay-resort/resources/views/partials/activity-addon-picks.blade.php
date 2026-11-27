@@ -12,6 +12,7 @@
                         <em>{{ $activity->schedule ?: 'By arrangement' }}@if($activity->duration) · {{ $activity->duration }}@endif @if($activity->description) · {{ \Illuminate\Support\Str::limit($activity->description, 70) }}@endif</em>
                     </span>
                     <b>{{ $activity->price !== null ? '₱'.number_format($activity->price, 0) : 'Included' }}</b>
+                    <a class="lp-activity-more" href="{{ route('public.activity', $activity) }}" target="_blank" rel="noopener" title="Opens in a new tab"><i class="bi bi-info-circle"></i> Details</a>
                 </label>
             @endforeach
         </div>

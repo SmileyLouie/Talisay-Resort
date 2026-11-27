@@ -17,7 +17,7 @@ class AmenityItem extends Model
 
     public function scopeActive($query)
     {
-        return $query->where('is_active', true)->orderBy('sort_order')->orderBy('name');
+        return $query->where('is_active', true)->orderByRaw('LOWER(name) ASC');
     }
 
     public static function catalog(): \Illuminate\Support\Collection

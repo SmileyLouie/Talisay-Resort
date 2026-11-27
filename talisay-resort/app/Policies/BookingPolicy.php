@@ -40,4 +40,16 @@ class BookingPolicy
     {
         return (int) $booking->user_id === (int) $user->id;
     }
+
+    /** Guest-side stay extension for their own reservation. */
+    public function extend(User $user, Booking $booking): bool
+    {
+        return (int) $booking->user_id === (int) $user->id;
+    }
+
+    /** Guest-side early check-in / late check-out for their own reservation. */
+    public function adjustSchedule(User $user, Booking $booking): bool
+    {
+        return (int) $booking->user_id === (int) $user->id;
+    }
 }

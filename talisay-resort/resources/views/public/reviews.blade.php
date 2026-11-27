@@ -36,6 +36,15 @@
                     </li>
                 @endforeach
             </ul>
+            @auth
+                @if(!empty($canWriteReview))
+                    <a class="lp-btn lp-btn-sand full" href="{{ route('tourist.reviews') }}" style="margin-bottom:10px;"><i class="bi bi-star-fill"></i> Write a review</a>
+                @else
+                    <div style="font-size:12px;color:var(--tbr-muted);background:#f8fafc;border:1px solid var(--tbr-line);border-radius:12px;padding:10px 12px;margin-bottom:10px;line-height:1.45;">
+                        <i class="bi bi-info-circle text-ocean-600"></i> You can write a review once your booking is completed.
+                    </div>
+                @endif
+            @endauth
             <a class="lp-btn lp-btn-navy full" href="{{ route('public.rooms') }}"><i class="bi bi-calendar-check"></i> Book your own stay</a>
         </aside>
 
@@ -67,7 +76,7 @@
                                 @endif
                                 <div>
                                     <strong>{{ $shown }}</strong>
-                                    <small>{{ $review->created_at?->format('F j, Y') }}</small>
+                                    <small>{{ $review->created_at?->format('M/j/y') }}</small>
                                 </div>
                                 <span class="lp-stars" aria-label="{{ $review->rating }} out of 5">{!! str_repeat('<i class="bi bi-star-fill"></i>', (int) $review->rating) !!}</span>
                             </div>

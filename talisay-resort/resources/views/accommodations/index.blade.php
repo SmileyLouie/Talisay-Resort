@@ -100,8 +100,10 @@
                     <th>{{ $kind === 'cottage' ? __('Cottage') : __('Room') }}</th>
                     <th>{{ __('Variant') }}</th>
                     <th>{{ __('Guests') }}</th>
-                    <th>{{ __('Per night') }}</th>
+                    <th>{{ $kind === 'cottage' ? __('Per day') : __('Per night') }}</th>
+                    @if($kind !== 'cottage')
                     <th>{{ __('Per hour') }}</th>
+                    @endif
                     <th>{{ __('360° tour') }}</th>
                     <th>{{ __('Status') }}</th>
                     <th></th>
@@ -138,9 +140,11 @@
                     <td>
                         <span class="unit-variant">{{ $unit->variant_label }}</span>
                     </td>
-                    <td>{{ $unit->max_occupancy }} {{ $unit->max_occupancy == 1 ? __('guest') : __('guests') }}</td>
+                    <td>{{ $unit->partyLabel() }}</td>
                     <td class="res-money"><strong class="unit-price">₱{{ number_format($unit->price_per_night, 2) }}</strong></td>
+                    @if($kind !== 'cottage')
                     <td class="res-money">₱{{ number_format($unit->hourlyRate(), 2) }}</td>
+                    @endif
                     <td>
                         @if($unit->tour_video_path)
                             <span class="unit-tour is-on">{{ __('Video') }}</span>
@@ -177,14 +181,14 @@
                 </tr>
                 @empty
                 <tr>
-                    <td colspan="8" class="text-center py-12 text-slate-400">
+                    <td colspan="{{ $kind === 'cottage' ? 7 : 8 }}" class="text-center py-12 text-slate-400">
                         <p class="text-sm mb-0">{{ $kind === 'cottage' ? __('No cottages yet.') : __('No rooms yet.') }}</p>
                     </td>
                 </tr>
                 @endforelse
                 @if($units->isNotEmpty())
                 <tr id="unitNoMatch" hidden>
-                    <td colspan="8" class="text-center py-10 text-slate-400">
+                    <td colspan="{{ $kind === 'cottage' ? 7 : 8 }}" class="text-center py-10 text-slate-400">
                         <p class="text-sm mb-0">{{ $kind === 'cottage' ? __('No cottages match that search.') : __('No rooms match that search.') }}</p>
                     </td>
                 </tr>
@@ -283,11 +287,20 @@ function openEditModal(unit) {
     const variantRadios = Array.from(form.querySelectorAll('input[name="variant"]'));
     (variantRadios.find(r => r.value === unit.variant) || variantRadios[0]).checked = true;
     document.getElementById('editPrice').value = unit.price_per_night;
-    const storedHourly = unit.price_per_hour;
-    document.getElementById('editHourly').value = storedHourly === null || storedHourly === ''
-        ? (Math.round(Number(unit.price_per_night) / 12 * 100) / 100).toFixed(2)
-        : storedHourly;
-    document.getElementById('editOccupancy').value = unit.max_occupancy;
+    const hourlyField = document.getElementById('editHourly');
+    if (hourlyField) {
+        const storedHourly = unit.price_per_hour;
+        hourlyField.value = storedHourly === null || storedHourly === ''
+            ? (Math.round(Number(unit.price_per_night) / 12 * 100) / 100).toFixed(2)
+            : storedHourly;
+    }
+    const guestsField = document.getElementById('editGuests');
+    if (guestsField) {
+        guestsField.value = unit.max_occupancy || unit.max_adults || 1;
+    } else {
+        document.getElementById('editAdults').value = unit.max_adults || unit.max_occupancy;
+        document.getElementById('editChildren').value = unit.max_children || 0;
+    }
     document.getElementById('editFloorArea').value = unit.floor_area_sqm || '';
     document.getElementById('editDescription').value = unit.description || '';
     
@@ -354,7 +367,7 @@ function checkUnitNumber(input) {
     if (isTaken) {
         hint.innerHTML = `${prefix} ${n} is already taken. <button type="button">Use ${prefix} ${next}</button>`;
     } else {
-        hint.textContent = valid ? `Saved as ${prefix} ${n}.` : `Type a number, e.g. ${next}.`;
+        hint.textContent = valid ? `Saved as ${prefix} ${n}.` : `Enter a unit number (next available: ${next}).`;
     }
 }
 document.querySelectorAll('.js-unit-no').forEach((input) => {

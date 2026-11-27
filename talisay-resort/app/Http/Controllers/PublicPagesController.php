@@ -9,7 +9,9 @@ use App\Models\GalleryPhoto;
 use App\Models\ResortActivity;
 use App\Models\Review;
 use App\Models\TourAsset;
+use App\Support\BookingRules;
 use App\Support\PortalSites;
+use App\Support\ResortPolicy;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 
@@ -43,22 +45,17 @@ class PublicPagesController extends Controller
         $tourAssets = TourAsset::active()->get();
         $tourVideo = $tourAssets->firstWhere('type', 'video');
 
-        // Hero slideshow: the landing photo and every unit photo, then short clips of the
-        // tour video and the unit videos so the slideshow still moves when photos are few.
-        // 360° panoramas are left out because they look stretched as a flat background.
-        $heroSlides = collect(['/images/hero-landing.jpg'])
-            ->merge($units->flatMap(fn ($unit) => collect($unit->images ?? [])->map(fn ($p) => $this->storageUrl($p))))
-            ->filter()->unique()->values()
-            ->map(fn ($src) => ['type' => 'image', 'src' => $src]);
-        $heroClips = collect($tourVideo ? [$tourVideo->mediaUrl()] : [])
-            ->merge($units->pluck('tour_video_path')->filter()->map(fn ($p) => $this->storageUrl($p)))
-            ->filter()->unique()->take(4)->values()
-            ->map(fn ($src) => ['type' => 'video', 'src' => $src]);
+        // Hero slideshow: only resort gallery photos uploaded in File Maintenance -> Resort gallery.
+        $heroSlides = GalleryPhoto::ordered()->get()
+            ->map(fn (GalleryPhoto $photo) => ['type' => 'image', 'src' => $photo->imageUrl()])
+            ->filter(fn (array $slide) => filled($slide['src']))
+            ->unique('src')
+            ->values();
 
         return view('landing', $this->shared('home') + [
             'roomUnits'      => $units->where('unit_type', 'room')->values(),
             'cottageUnits'   => $units->where('unit_type', 'cottage')->values(),
-            'heroSlides'     => $heroSlides->concat($heroClips)->values(),
+            'heroSlides'     => $heroSlides,
             'tourVideoUrl'   => $this->tourVideoUrl($tourVideo),
             'tourVideoTitle' => $tourVideo->title ?? 'Talisay Beach Resort',
             'landingReviews' => $this->publicReviews()->take(12)->get(),
@@ -76,7 +73,8 @@ class PublicPagesController extends Controller
 
         return view('public.about', $this->shared('about') + [
             'bannerImage'   => '/images/hero-landing.jpg',
-            'galleryPhotos' => GalleryPhoto::query()->orderBy('sort_order')->orderBy('id')->get(),
+            'galleryPhotos' => GalleryPhoto::ordered()->get(),
+            'galleryStamp'  => GalleryPhoto::stamp(),
             'tourScenes'   => $tourAssets,
             'tourVideoUrl' => $this->tourVideoUrl($tourVideo),
             'roomCount'    => $units->where('unit_type', 'room')->count(),
@@ -87,6 +85,56 @@ class PublicPagesController extends Controller
                 'vision'  => $this->text('about_vision', 'To be the most welcoming beach destination in Baybay City, where every guest finds rest, clean water, and a warm Leyteño welcome.'),
                 'mission' => $this->text('about_mission', 'We are committed to safe, clean, and affordable stays by the sea, honest pricing by the night or by the hour, and a booking experience that is as simple on a phone as it is at the front desk.'),
             ],
+        ]);
+    }
+
+    /**
+     * The About gallery on its own. Answers 204 when the page already has the latest photos.
+     */
+    public function aboutGallery(Request $request)
+    {
+        $stamp = GalleryPhoto::stamp();
+        $headers = ['Cache-Control' => 'no-store', 'X-Gallery-Stamp' => $stamp];
+
+        if ($request->query('stamp') === $stamp) {
+            return response()->noContent(204, $headers);
+        }
+
+        return response()->view('public.partials.about-gallery', [
+            'galleryPhotos' => GalleryPhoto::ordered()->get(),
+            'galleryStamp'  => $stamp,
+        ], 200, $headers);
+    }
+
+    public function bookingHours()
+    {
+        return response()->json([
+            'opening' => BookingRules::openingTime(),
+            'closing' => BookingRules::closingTime(),
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function terms()
+    {
+        $methods = \App\Models\PaymentMethod::catalog();
+
+        return view('public.terms', $this->shared('terms') + [
+            'paymentNames'      => $methods->pluck('name')->filter()->values()->all(),
+            'receiptUpload'     => $methods->contains(fn ($method) => in_array($method->kind, ['ewallet', 'bank', 'online'], true)),
+            'bannerImage'       => '/images/hero-landing.jpg',
+            'cancellationRules' => ResortPolicy::cancellationRules(),
+            'cancellationNote'  => ResortPolicy::cancellationNote(),
+            'houseRules'        => ResortPolicy::houseRules(),
+            'extraTerms'        => ResortPolicy::extraTerms(),
+            'downPercent'       => BookingRules::downPaymentEnabled() ? BookingRules::downPaymentPercent() : 0,
+            'holdMinutes'       => BookingRules::holdMinutes(),
+            'graceMinutes'      => BookingRules::noShowGraceMinutes(),
+            'retentionMonths'   => BookingRules::retentionMonths(),
+            'checkIn'           => BookingRules::display(BookingRules::checkInTime()),
+            'checkOut'          => BookingRules::display(BookingRules::checkOutTime()),
+            'updatedAt'         => \App\Models\SystemSetting::query()
+                ->whereIn('key', ['resort_policies', 'cancellation_policy_note', 'terms_extra', 'full_refund_hours', 'late_refund_hours', 'late_cancellation_refund_percent', 'same_day_cancellation_refund'])
+                ->max('updated_at'),
         ]);
     }
 
@@ -108,9 +156,29 @@ class PublicPagesController extends Controller
         ]);
     }
 
-    public function unit(AccommodationUnit $unit)
+    public function activity(ResortActivity $activity)
+    {
+        abort_unless($activity->is_active, 404);
+
+        return view('public.activity', $this->shared('activities') + [
+            'activity' => $activity,
+            'others' => ResortActivity::catalog()->where('id', '!=', $activity->id)->take(3)->values(),
+            'bannerImage' => '/images/hero-landing.jpg',
+        ]);
+    }
+
+    public function unit(Request $request, AccommodationUnit $unit)
     {
         abort_unless($unit->is_available, 404);
+
+        $back = (string) $request->query('back', '');
+        $backToBooking = preg_match('#^/booking(\?[^\s\\\\]*)?$#', $back) && ! str_contains($back, '//') ? $back : null;
+        $bookUrl = route('public.booking', ['unit' => $unit->id]);
+        if ($backToBooking) {
+            parse_str((string) parse_url($backToBooking, PHP_URL_QUERY), $search);
+            unset($search['kind'], $search['room_style'], $search['cottage_style']);
+            $bookUrl = route('public.booking', $search + ['unit' => $unit->id], false);
+        }
 
         $similar = AccommodationUnit::available()
             ->where('id', '!=', $unit->id)
@@ -126,7 +194,8 @@ class PublicPagesController extends Controller
             'unit'    => $unit,
             'similar' => $similar,
             'reviews' => $reviews,
-            'bookUrl' => route('public.booking', ['unit' => $unit->id]),
+            'bookUrl' => $bookUrl,
+            'backToBooking' => $backToBooking,
         ]);
     }
 
@@ -139,13 +208,20 @@ class PublicPagesController extends Controller
         }
 
         $counts = Review::approved()->selectRaw('rating, COUNT(*) as total')->groupBy('rating')->pluck('total', 'rating');
+        $user = $request->user();
+        $canWriteReview = $user && Booking::query()
+            ->where('user_id', $user->id)
+            ->whereIn('status', [Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED])
+            ->whereDoesntHave('review')
+            ->exists();
 
         return view('public.reviews', $this->shared('reviews') + [
-            'reviews'       => $query->paginate(12)->withQueryString(),
-            'rating'        => $rating,
-            'averageRating' => $this->averageRating(),
-            'reviewCount'   => Review::approved()->count(),
-            'ratingCounts'  => collect([5, 4, 3, 2, 1])->mapWithKeys(fn ($r) => [$r => (int) ($counts[$r] ?? 0)]),
+            'reviews'        => $query->paginate(12)->withQueryString(),
+            'rating'         => $rating,
+            'averageRating'  => $this->averageRating(),
+            'reviewCount'    => Review::approved()->count(),
+            'ratingCounts'   => collect([5, 4, 3, 2, 1])->mapWithKeys(fn ($r) => [$r => (int) ($counts[$r] ?? 0)]),
+            'canWriteReview' => $canWriteReview,
         ]);
     }
 
@@ -160,10 +236,19 @@ class PublicPagesController extends Controller
                 'deluxe' => $unit->isDeluxeVariant(),
                 'kind' => $unit->unit_type,
                 'occupancy' => (int) $unit->max_occupancy,
+                'adults' => $unit->adultLimit(),
+                'children' => $unit->childLimit(),
                 'beds' => $unit->bed_configuration ?: '',
                 'night' => (float) $unit->price_per_night,
-                'hour' => $unit->hourlyRate(),
+                'hour' => $unit->allowsHourly() ? $unit->hourlyRate() : null,
+                'hourly' => $unit->allowsHourly(),
                 'image' => $unit->first_image ? $this->storageUrl($unit->first_image) : null,
+                'images' => collect($unit->images ?? [])->filter(fn ($path) => is_string($path) && $path !== '')
+                    ->take(5)->map(fn ($path) => $this->storageUrl($path))->values()->all(),
+                'description' => trim((string) ($unit->description ?? '')),
+                'amenities' => collect($unit->amenities ?? [])->filter(fn ($item) => is_string($item) && trim($item) !== '')
+                    ->map(fn ($item) => trim($item))->take(16)->values()->all(),
+                'area' => $unit->floor_area_sqm,
                 'ranges' => Booking::getBookedDateRangesForUnit($unit->id),
             ];
         })->values();
@@ -172,17 +257,35 @@ class PublicPagesController extends Controller
         $exclusive = Booking::exclusiveCopy();
 
         return view('public.booking', $this->shared('booking') + [
-            'navSolid' => true,
+            'bannerImage' => '/images/hero-landing.jpg',
             'bookableActivities' => \App\Models\ResortActivity::bookable(),
+            'activityUsage' => \App\Models\ResortActivity::upcomingUsage(),
             'exclusiveNightlyRate' => app(\App\Services\BookingService::class)->exclusiveNightlyRate(),
             'exclusiveTitle' => $exclusive['title'],
             'exclusiveInformation' => $exclusive['information'],
             'visitorCap' => CapacitySchedule::visitorCap(),
             'bookingUnits' => $units,
+            'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
+            'fullResortDays' => Booking::fullResortRanges(),
+            'checkOutTime' => \App\Support\BookingRules::checkOutTime(),
             'guestReady' => $user && method_exists($user, 'isTourist') && $user->isTourist(),
             'doneRef' => $request->query('done'),
+            'doneBookings' => $this->doneBookings($request->query('done'), $user),
             'resumeUrl' => route('public.booking.resume'),
         ]);
+    }
+
+    public function bookingAvailability()
+    {
+        $units = $this->units()->mapWithKeys(fn ($unit) => [
+            (string) $unit->id => Booking::getBookedDateRangesForUnit($unit->id),
+        ]);
+
+        return response()->json([
+            'units' => $units,
+            'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
+            'fullResortDays' => Booking::fullResortRanges(),
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
 
     public function exclusive(Request $request)
@@ -214,9 +317,11 @@ class PublicPagesController extends Controller
             $dateMessage = 'Those dates could not be read. Go back and choose them again.';
         }
 
-        $nightSum = app(\App\Services\BookingService::class)->exclusiveNightlyRate();
+        $service = app(\App\Services\BookingService::class);
+        $nightSum = $service->exclusiveNightlyRate();
         $user = $request->user();
         $visitorCap = CapacitySchedule::visitorCap();
+        $plan = $checkIn ? $service->exclusiveActivityPlan($visitorCap, $checkIn) : collect();
 
         return view('public.exclusive', $this->shared('booking') + [
             'navSolid' => true,
@@ -234,9 +339,19 @@ class PublicPagesController extends Controller
             'dateMessage' => $dateMessage,
             'guestReady' => $user && method_exists($user, 'isTourist') && $user->isTourist(),
             'doneRef' => $request->query('done'),
+            'doneBookings' => $this->doneBookings($request->query('done'), $user),
             'occasion' => (string) $request->query('occasion', old('occasion', '')),
-            'bookableActivities' => \App\Models\ResortActivity::bookable(),
+            'includedActivities' => $plan->map(fn (array $row) => [
+                'id' => $row['activity']->id,
+                'title' => $row['activity']->title,
+                'schedule' => $row['activity']->schedule ?: 'By arrangement',
+                'price' => (float) ($row['activity']->price ?? 0),
+                'cap' => $row['people'],
+                'image' => $row['activity']->imageUrl(),
+                'icon' => $row['activity']->icon ?: 'bi-water',
+            ])->values(),
             'eventNote' => (string) $request->query('note', ''),
+            'startStep' => $request->query('step') === 'pay' ? 'pay' : 'info',
         ]);
     }
 
@@ -285,6 +400,7 @@ class PublicPagesController extends Controller
                 'name'        => setting('resort_name', 'Talisay Beach Resort'),
                 'email'       => setting('contact_email', 'info@talisayresort.com'),
                 'phone'       => setting('contact_phone', ''),
+                'hotline'     => ResortPolicy::hotline(),
                 'address'     => setting('resort_address', 'Barangay Maslug, Baybay City, Leyte'),
                 'opens'       => $clock(setting('opening_time', '06:00'), '6:00 AM'),
                 'closes'      => $clock(setting('closing_time', '22:00'), '10:00 PM'),
@@ -334,5 +450,29 @@ class PublicPagesController extends Controller
     private function storageUrl(string $path): string
     {
         return '/storage/'.ltrim($path, '/');
+    }
+
+    /** Bookings shown on the confirmation / receipt panel after wizard submit. */
+    private function doneBookings(mixed $done, $user)
+    {
+        $refs = collect(preg_split('/\s*,\s*/', (string) $done) ?: [])
+            ->map(fn ($ref) => trim((string) $ref))
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($refs->isEmpty()) {
+            return collect();
+        }
+
+        $query = Booking::query()
+            ->with(['accommodationUnit', 'activities', 'payment'])
+            ->whereIn('reference_no', $refs->all());
+
+        if ($user) {
+            $query->where('user_id', $user->id);
+        }
+
+        return $query->orderBy('id')->get();
     }
 }

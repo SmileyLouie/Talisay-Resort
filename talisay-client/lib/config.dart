@@ -1,22 +1,37 @@
 import 'package:flutter/foundation.dart';
 
-/// The phone app talks to the public Laravel client portal API on port 8000.
+/// Guest app talks to the Laravel resort API (same SQLite/MySQL database as the website).
 ///
-/// Override at build/run time:
-/// `flutter run --dart-define=API_BASE=http://192.168.x.x:8000`
+/// Connection order: Account → Server address (saved) → `--dart-define=API_BASE=…` →
+/// public Cloudflare guest URL → same-Wi‑Fi LAN → localhost.
+///
+/// Keep `publicGuestUrl` / `lanHost` in sync via `talisay-resort/start-public.ps1`.
 class AppConfig {
-  static const lanHost = '192.168.0.115';
+  /// Current PC Wi‑Fi LAN IP (`php artisan serve --host=0.0.0.0 --port=8000`).
+  static const lanHost = '192.168.254.160';
+
+  /// Live guest portal from `start-public.ps1` (changes when tunnels restart).
+  static const publicGuestUrl = String.fromEnvironment(
+    'PUBLIC_GUEST_URL',
+    defaultValue: 'https://forecasts-blogs-ministers-warming.trycloudflare.com',
+  );
 
   static const apiBaseOverride = String.fromEnvironment('API_BASE', defaultValue: '');
 
+  /// Address saved on the phone from Account → Server address.
+  static String? savedBase;
+
   static String get apiBase {
+    final saved = savedBase;
+    if (saved != null && saved.isNotEmpty) return saved;
     if (apiBaseOverride.isNotEmpty) return apiBaseOverride;
     if (kIsWeb) return 'http://127.0.0.1:8000';
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
-        return 'http://10.0.2.2:8000';
       case TargetPlatform.iOS:
-        return 'http://127.0.0.1:8000';
+        // Prefer the public tunnel so the phone works off Wi‑Fi / cellular too.
+        if (publicGuestUrl.isNotEmpty) return publicGuestUrl;
+        return 'http://$lanHost:8000';
       default:
         return 'http://127.0.0.1:8000';
     }

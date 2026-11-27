@@ -11,9 +11,11 @@
         default => '',
     };
     $hideContacts = \App\Models\SystemSetting::get('ai_hide_contacts', '1') !== '0';
+    $showConnection = auth()->user()?->isAdmin() ?? false;
+    $canEditBot = $showConnection || (auth()->user()?->hasPermission('chatbot', 'manage') ?? false);
 @endphp
 
-<form method="POST" action="{{ route('settings.chatbot.save') }}" id="chatbotForm" class="fm-ai">
+<form method="POST" action="{{ route('settings.chatbot.save') }}" id="chatbotForm" class="fm-ai" data-no-required-stars>
     @csrf
     <input type="hidden" name="temperature" value="{{ $cfg?->temperature ?? 0.7 }}">
     <input type="hidden" name="max_tokens" value="{{ $cfg?->max_tokens ?? 600 }}">
@@ -21,65 +23,114 @@
     <input type="hidden" name="personality" value="{{ $cfg?->personality ?? 'friendly' }}">
     <input type="hidden" name="welcome_message" value="{{ $cfg?->welcome_message ?? '' }}">
     <input type="hidden" name="fallback_message" value="{{ $cfg?->fallback_message ?? '' }}">
+    @unless($showConnection)
+        <input type="hidden" name="provider" value="{{ $currentProvider }}">
+        <input type="hidden" name="model" value="{{ $currentModel }}">
+        <input type="hidden" name="api_endpoint" value="{{ $endpoint }}">
+        <input type="hidden" name="is_enabled" value="{{ ($cfg?->is_enabled ?? true) ? '1' : '0' }}">
+        <input type="hidden" name="hide_contacts" value="{{ $hideContacts ? '1' : '0' }}">
+        <input type="hidden" name="system_prompt" value="{{ $cfg?->system_prompt }}">
+    @endunless
 
     <div class="fm-panel">
         <div class="fm-ai-head">
             <div>
-                <h2>AI assistant (bring your own key)</h2>
-                <p>Used by the guest chatbot and the staff test chat. The key stays on this server. Saved answers are edited under Chat replies.</p>
+                <h2>{{ $showConnection ? 'AI assistant (bring your own key)' : 'AI assistant knowledge' }}</h2>
+                <p>{{ $showConnection ? 'Connection settings, plus knowledge used under Extra instructions. Saved answers are edited under Chat replies.' : 'Tone, resort rules, announcements, and suggestion chips used by Bobords.' }}</p>
             </div>
+            @if($showConnection)
+                <span class="fm-ai-badge {{ $hasKey ? 'is-ready' : 'is-off' }}">{{ $hasKey ? 'Key saved' : 'No key yet' }}</span>
+            @endif
         </div>
 
-        <label class="fm-ai-check">
+        @if($showConnection)
+        <label class="fm-ai-toggle">
             <input type="hidden" name="is_enabled" value="0">
             <input type="checkbox" name="is_enabled" value="1" {{ ($cfg?->is_enabled ?? true) ? 'checked' : '' }}>
-            <span>Enabled</span>
+            <span>Turn on the AI assistant<small>When this is off, nothing is sent to the AI provider.</small></span>
         </label>
 
-        <label class="fm-ai-field">
-            <span>Provider</span>
-            <select name="provider" id="providerSelect" class="form-select-clean" onchange="onProviderChange(this.value)">
-                @foreach($providers as $pid => $pdata)
-                    <option value="{{ $pid }}" @selected($currentProvider === $pid)>{{ $pdata['name'] }}</option>
-                @endforeach
-            </select>
-        </label>
+        <div class="fm-ai-section">Connection</div>
 
         <div class="fm-ai-split">
             <label class="fm-ai-field">
-                <span>Base URL</span>
-                <input type="url" name="api_endpoint" id="apiEndpointInput" class="form-control-clean" value="{{ $endpoint }}" placeholder="https://api.openai.com/v1">
+                <span>Provider</span>
+                <select name="provider" id="providerSelect" class="form-select-clean" onchange="onProviderChange(this.value)">
+                    @foreach($providers as $pid => $pdata)
+                        <option value="{{ $pid }}" @selected($currentProvider === $pid)>{{ $pdata['name'] }}</option>
+                    @endforeach
+                </select>
             </label>
             <label class="fm-ai-field">
-                <span>Model</span>
+                <span>Model <span class="req-star" aria-hidden="true">*</span></span>
                 <input type="text" name="model" id="modelInput" class="form-control-clean" value="{{ $currentModel }}" required>
             </label>
         </div>
 
         <label class="fm-ai-field">
-            <span>API key</span>
-            <input type="password" name="api_key" id="apiKeyInput" class="form-control-clean" value="" autocomplete="new-password" placeholder="{{ $hasKey ? 'unchanged' : 'Paste an API key' }}">
+            <span>Base URL</span>
+            <input type="url" name="api_endpoint" id="apiEndpointInput" class="form-control-clean" value="{{ $endpoint }}" placeholder="https://api.openai.com/v1">
         </label>
-        @if($hasKey)
-            <p class="fm-ai-note">A key is already saved ({{ $cfg->maskedApiKey }}). Leave this blank to keep it.</p>
+
+        <label class="fm-ai-field">
+            <span>API key</span>
+            <input type="password" name="api_key" id="apiKeyInput" class="form-control-clean" value="" autocomplete="new-password" placeholder="{{ $hasKey ? 'Leave blank to keep the saved key' : 'Paste an API key' }}">
+            @if($hasKey)
+                <small class="fm-ai-hint"><i class="bi bi-shield-lock"></i> A key is already saved ({{ $cfg->maskedApiKey }}). Leave this blank to keep it.</small>
+            @endif
+        </label>
+        @endif
+
+        <div class="fm-ai-section">{{ $showConnection ? 'Extra instructions & knowledge' : 'Knowledge' }}</div>
+
+        @if($showConnection)
+        <label class="fm-ai-field">
+            <span>Extra instructions</span>
+            <textarea name="system_prompt" id="systemPromptInput" rows="6" class="form-control-clean" placeholder="Reply style guidance" @disabled(! $canEditBot)>{{ $cfg?->system_prompt }}</textarea>
+            <small class="fm-ai-hint">Added to every chat. Describe the tone and anything the assistant should always or never say.</small>
+        </label>
         @endif
 
         <label class="fm-ai-field">
-            <span>Extra instructions</span>
-            <textarea name="system_prompt" id="systemPromptInput" rows="4" class="form-control-clean" placeholder="Resort tone, what to mention, what to avoid.">{{ $cfg?->system_prompt }}</textarea>
+            <span>Persona</span>
+            <textarea name="chatbot_persona" id="chatbot_persona" rows="3" class="form-control-clean" placeholder="How Bobords introduces itself" @disabled(! $canEditBot)>{{ old('chatbot_persona', $persona ?? '') }}</textarea>
+            <small class="fm-ai-hint">How the assistant introduces itself and speaks to guests.</small>
         </label>
 
-        <label class="fm-ai-check">
+        <label class="fm-ai-field">
+            <span>Resort rules</span>
+            <textarea name="chatbot_custom_rules" id="chatbot_custom_rules" rows="4" class="form-control-clean bot-mono" placeholder="House rules" @disabled(! $canEditBot)>{{ old('chatbot_custom_rules', $customRules ?? '') }}</textarea>
+            <small class="fm-ai-hint">Policies the assistant should follow.</small>
+        </label>
+
+        <label class="fm-ai-field">
+            <span>Announcement</span>
+            <input type="text" name="chatbot_announcement" id="chatbot_announcement" class="form-control-clean" value="{{ old('chatbot_announcement', $announcement ?? '') }}" placeholder="Announcement" @disabled(! $canEditBot)>
+        </label>
+
+        <label class="fm-ai-field">
+            <span>Suggestion chips</span>
+            <input type="text" name="chatbot_chips" id="chatbot_chips" class="form-control-clean" value="{{ old('chatbot_chips', $quickChips ?? '') }}" placeholder="Suggested topics" @disabled(! $canEditBot)>
+            <small class="fm-ai-hint">Comma-separated quick questions for public guests.</small>
+        </label>
+
+        @if($showConnection)
+        <label class="fm-ai-toggle">
             <input type="hidden" name="hide_contacts" value="0">
             <input type="checkbox" name="hide_contacts" value="1" {{ $hideContacts ? 'checked' : '' }}>
-            <span>Never send contact details to the AI provider<span class="hint">Phone and ID numbers are shortened before they leave the resort.</span></span>
+            <span>Never send contact details to the AI provider<small>Phone and ID numbers are shortened before they leave the resort.</small></span>
         </label>
+        @endif
 
+        @if($canEditBot)
         <div class="fm-ai-actions">
-            <button type="submit" class="btn-ocean">Save</button>
-            <button type="button" class="btn-secondary-clean" id="testConnectionBtn" onclick="testAIConnection()">Test connection</button>
+            <button type="submit" class="btn-ocean"><i class="bi bi-check2-circle"></i><span>Save</span></button>
+            @if($showConnection)
+            <button type="button" class="btn-secondary-clean" id="testConnectionBtn" onclick="testAIConnection()"><i class="bi bi-plug"></i><span>Test connection</span></button>
+            @endif
         </div>
-        <div id="testConnectionResult" class="hidden"></div>
+        @endif
+        <div id="testConnectionResult" class="hidden" role="status"></div>
     </div>
 </form>
 

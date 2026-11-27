@@ -6,6 +6,7 @@ use App\Models\AccommodationUnit;
 use App\Models\Booking;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Tests\TestCase;
 
 class TouristPortalTest extends TestCase
@@ -76,31 +77,97 @@ class TouristPortalTest extends TestCase
             'nights_count'          => 1,
             'guests_count'          => 2,
             'special_requests'      => 'Cottage near water',
-            'payment_method'        => 'gcash',
+            'payment_method'        => 'card',
+            'reference_number'      => 'CARDREF4242',
+            'proof_image'           => UploadedFile::fake()->image('receipt.jpg'),
+            'agree_terms'           => '1',
         ]);
 
-        $response->assertRedirect(route('tourist.bookings'));
+        $booking = \App\Models\Booking::where('user_id', $tourist->id)->first();
+        $this->assertNotNull($booking);
+        $response->assertRedirect(route('tourist.bookings.receipt', $booking));
 
         $this->assertDatabaseHas('bookings', [
             'user_id'               => $tourist->id,
             'accommodation_unit_id' => $unit->id,
             'guests_count'          => 2,
             'status'                => 'pending',
+            'booking_source'        => 'online',
         ]);
         $this->assertDatabaseHas('payments', [
-            'payment_channel' => 'gcash',
+            'payment_channel' => 'card',
             'amount'          => 500.00,
         ]);
     }
 
-    public function test_tourist_can_book_with_cash_on_arrival(): void
+    public function test_booking_requires_agreeing_to_the_terms(): void
+    {
+        $tourist = User::factory()->create(['role' => 'tourist']);
+        $unit    = $this->makeUnit(['unit_number' => 'Cottage 03']);
+
+        $this->actingAs($tourist)->post('/tourist/bookings', [
+            'accommodation_unit_id' => $unit->id,
+            'booking_date'          => now()->addDays(3)->format('Y-m-d'),
+            'check_out_date'        => now()->addDays(4)->format('Y-m-d'),
+            'guests_count'          => 2,
+            'payment_method'        => 'card',
+            'reference_number'      => 'CARDREF4242',
+            'proof_image'           => UploadedFile::fake()->image('receipt.jpg'),
+        ])->assertSessionHasErrors('agree_terms');
+
+        $this->assertDatabaseMissing('bookings', ['user_id' => $tourist->id]);
+    }
+
+    public function test_terms_page_shows_the_saved_refund_rules_and_house_rules(): void
+    {
+        \App\Models\SystemSetting::set('full_refund_hours', '72');
+        \App\Models\SystemSetting::set('late_refund_hours', '12');
+        \App\Models\SystemSetting::set('late_cancellation_refund_percent', '30');
+        \App\Models\SystemSetting::set('resort_policies', "No pets on the beach.\nQuiet hours start at 9:00 PM.");
+
+        $this->get(route('public.terms'))
+            ->assertOk()
+            ->assertSee('Cancel 72 hours or more before your stay')
+            ->assertSee('Between 12 and 72 hours before: 30%')
+            ->assertSee('No pets on the beach.')
+            ->assertSee('Quiet hours start at 9:00 PM.');
+    }
+
+    public function test_hourly_stay_must_end_by_closing_time(): void
+    {
+        \App\Models\SystemSetting::set('closing_time', '18:00');
+        $tourist = User::factory()->create(['role' => 'tourist']);
+        $unit    = $this->makeUnit(['unit_number' => 'Cottage 04']);
+        $hourly  = fn (string $start) => [
+            'accommodation_unit_id' => $unit->id,
+            'booking_date'          => now()->addDays(2)->format('Y-m-d'),
+            'stay_type'             => 'hour',
+            'hour_start'            => $start,
+            'hours_count'           => 3,
+            'guests_count'          => 2,
+            'payment_method'        => 'card',
+            'reference_number'      => 'CARDREF4242',
+            'proof_image'           => UploadedFile::fake()->image('receipt.jpg'),
+            'agree_terms'           => '1',
+        ];
+
+        $this->actingAs($tourist)->post('/tourist/bookings', $hourly('16:00'))
+            ->assertSessionHas('error', fn ($message) => str_contains($message, 'after closing time (6:00 PM)') && str_contains($message, 'Start by 3:00 PM'));
+        $this->assertDatabaseMissing('bookings', ['user_id' => $tourist->id]);
+
+        $this->actingAs($tourist)->post('/tourist/bookings', $hourly('15:00'))
+            ->assertRedirect();
+        $this->assertDatabaseHas('bookings', ['user_id' => $tourist->id, 'hour_start' => '15:00', 'hours_count' => 3]);
+    }
+
+    public function test_tourist_cannot_book_with_cash_on_arrival(): void
     {
         $tourist = User::factory()->create(['role' => 'tourist']);
         $unit    = $this->makeUnit(['unit_number' => 'Cottage 02', 'price_per_night' => 800.00]);
 
         $this->actingAs($tourist);
 
-        $response = $this->post('/tourist/bookings', [
+        $response = $this->from(route('tourist.bookings'))->post('/tourist/bookings', [
             'accommodation_unit_id' => $unit->id,
             'booking_date'          => now()->addDays(3)->format('Y-m-d'),
             'check_in_date'         => now()->addDays(3)->format('Y-m-d'),
@@ -108,20 +175,12 @@ class TouristPortalTest extends TestCase
             'nights_count'          => 1,
             'guests_count'          => 3,
             'payment_method'        => 'cash',
+            'agree_terms'           => '1',
         ]);
 
         $response->assertRedirect(route('tourist.bookings'));
-
-        $this->assertDatabaseHas('bookings', [
-            'user_id'      => $tourist->id,
-            'guests_count' => 3,
-            'status'       => 'pending',
-        ]);
-        $this->assertDatabaseHas('payments', [
-            'payment_channel'    => 'cash',
-            'is_cash_on_arrival' => true,
-            'amount'             => 800.00,
-        ]);
+        $response->assertSessionHasErrors('payment_method');
+        $this->assertDatabaseMissing('bookings', ['user_id' => $tourist->id]);
     }
 
     public function test_tourist_can_modify_and_upgrade_booking(): void
@@ -132,6 +191,7 @@ class TouristPortalTest extends TestCase
 
         $booking = $this->makeBooking($tourist, $unit1, [
             'reference_no' => 'TBR-MOD001',
+            'status'       => 'paid',
             'total_amount' => 500.00,
         ]);
 
@@ -140,6 +200,9 @@ class TouristPortalTest extends TestCase
         $response = $this->post("/tourist/bookings/{$booking->id}/modify", [
             'new_accommodation_unit_id' => $unit2->id,
             'modification_notes'        => 'Upgraded to cottage for family comfort',
+            'payment_method'            => 'card',
+            'reference_number'          => 'CARDREF4242',
+            'proof_image'               => UploadedFile::fake()->image('receipt.jpg'),
         ]);
 
         $response->assertRedirect(route('tourist.bookings'));
@@ -148,6 +211,35 @@ class TouristPortalTest extends TestCase
             'id'                         => $booking->id,
             'accommodation_unit_id'      => $unit2->id,
             'modification_notes'         => 'Upgraded to cottage for family comfort',
+        ]);
+    }
+
+    public function test_tourist_cannot_modify_pending_booking(): void
+    {
+        $tourist = User::factory()->create(['role' => 'tourist']);
+        $unit1   = $this->makeUnit(['unit_number' => 'Room 01', 'price_per_night' => 500.00]);
+        $unit2   = $this->makeUnit(['unit_number' => 'Cottage 06', 'unit_type' => 'cottage', 'variant' => 'premium', 'price_per_night' => 1500.00]);
+
+        $booking = $this->makeBooking($tourist, $unit1, [
+            'reference_no' => 'TBR-MODPEND',
+            'status'       => 'pending',
+            'total_amount' => 500.00,
+        ]);
+
+        $this->actingAs($tourist);
+
+        $response = $this->from(route('tourist.bookings'))->post("/tourist/bookings/{$booking->id}/modify", [
+            'new_accommodation_unit_id' => $unit2->id,
+            'modification_notes'        => 'Should not work while unpaid',
+        ]);
+
+        $response->assertRedirect(route('tourist.bookings'));
+        $response->assertSessionHas('error');
+
+        $this->assertDatabaseHas('bookings', [
+            'id'                    => $booking->id,
+            'accommodation_unit_id' => $unit1->id,
+            'status'                => 'pending',
         ]);
     }
 
@@ -164,10 +256,15 @@ class TouristPortalTest extends TestCase
             'check_out_date'   => now()->addDays(12)->format('Y-m-d'),
             'guests_count'     => 100,
             'special_requests' => 'Private wedding reception and catering setup',
-            'payment_method'   => 'gcash',
+            'payment_method'        => 'card',
+            'reference_number'      => 'CARDREF4242',
+            'proof_image'           => UploadedFile::fake()->image('receipt.jpg'),
+            'agree_terms'      => '1',
         ]);
 
-        $response->assertRedirect(route('tourist.bookings'));
+        $exclusive = \App\Models\Booking::where('user_id', $tourist->id)->where('booking_type', 'special_resort')->first();
+        $this->assertNotNull($exclusive);
+        $response->assertRedirect(route('tourist.bookings.receipt', $exclusive));
 
         $this->assertDatabaseHas('bookings', [
             'user_id'               => $tourist->id,
@@ -271,14 +368,16 @@ class TouristPortalTest extends TestCase
 
         $booking = $this->makeBooking($tourist, $unit, [
             'reference_no' => 'TBR-SAME01',
+            'status'       => 'paid',
         ]);
 
         $this->actingAs($tourist);
 
-        $response = $this->post("/tourist/bookings/{$booking->id}/modify", [
+        $response = $this->from(route('tourist.bookings'))->post("/tourist/bookings/{$booking->id}/modify", [
             'new_accommodation_unit_id' => $unit->id,
         ]);
 
-        $response->assertSessionHasErrors('new_accommodation_unit_id');
+        $response->assertRedirect(route('tourist.bookings'));
+        $response->assertSessionHas('error');
     }
 }

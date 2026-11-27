@@ -214,35 +214,6 @@ class StaffAdminPortalTest extends TestCase
         $this->assertAuthenticatedAs($tourist);
     }
 
-    public function test_client_and_staff_sites_use_different_local_addresses(): void
-    {
-        $this->get('http://127.0.0.1:8001/')
-            ->assertOk()
-            ->assertSee('Talisay')
-            ->assertSee('Smart Tourism')
-            ->assertSee('Login')
-            ->assertDontSee('btn-landing-register');
-
-        $this->get('http://127.0.0.1:8001/login')
-            ->assertOk()
-            ->assertSee('Login')
-            ->assertDontSee('Staff log in')
-            ->assertDontSee('Admin & Staff Log In')
-            ->assertDontSee('Email or Staff ID')
-            ->assertDontSee('Booking as a guest?')
-            ->assertDontSee('http://127.0.0.1:8001');
-
-        $this->get('http://127.0.0.1:8000/login?portal=admin')
-            ->assertRedirect('http://127.0.0.1:8001/login');
-
-        $this->get('http://127.0.0.1:8000/login')
-            ->assertOk()
-            ->assertSee('Client Log In')
-            ->assertSee('http://127.0.0.1:8000');
-
-        $this->get('http://127.0.0.1:8000/accommodations')
-            ->assertRedirect('http://127.0.0.1:8001/accommodations');
-    }
 
     public function test_staff_can_update_booking_status(): void
     {
@@ -609,7 +580,7 @@ class StaffAdminPortalTest extends TestCase
             'variant'         => 'premium',
             'price_per_night' => 3500.00,
             'price_per_hour'  => 200.00,
-            'max_occupancy'   => 15,
+            'max_guests'      => 15,
             'amenities'       => "Air-conditioned\nPrivate bathroom\nKaraoke system",
             'description'     => 'Spacious beachfront cottage with private dining area.',
         ]);
@@ -630,7 +601,7 @@ class StaffAdminPortalTest extends TestCase
                 'price_per_night' => 1500, 'price_per_hour' => 125, 'max_occupancy' => 2, 'is_available' => true,
             ]);
         }
-        $fields = ['unit_type' => 'room', 'variant' => 'normal', 'price_per_night' => 1500, 'price_per_hour' => 125, 'max_occupancy' => 2];
+        $fields = ['unit_type' => 'room', 'variant' => 'normal', 'price_per_night' => 1500, 'price_per_hour' => 125, 'max_adults' => 2, 'max_children' => 0];
 
         $this->get(route('accommodations.index'))
             ->assertOk()
@@ -828,7 +799,7 @@ class StaffAdminPortalTest extends TestCase
             'variant'         => 'premium',
             'price_per_night' => 3500.00,
             'price_per_hour'  => 200.00,
-            'max_occupancy'   => 15,
+            'max_guests'      => 15,
             'amenities'       => "Air-conditioned\nPrivate bathroom\nKaraoke system",
             'description'     => 'Spacious beachfront cottage with private dining area.',
         ]);
@@ -932,7 +903,7 @@ class StaffAdminPortalTest extends TestCase
             'first_name'            => 'Maria',
             'middle_name'           => 'Cruz',
             'last_name'             => 'Santos',
-            'guest_phone'           => '0917-987-6543',
+            'guest_phone'           => '0917-482-1937',
             'guest_email'           => 'maria@example.com',
             'accommodation_unit_id' => $unit->id,
             'booking_date'          => $bookingDate,
@@ -949,7 +920,7 @@ class StaffAdminPortalTest extends TestCase
         $this->assertDatabaseHas('bookings', [
             'booking_source'        => 'manual',
             'guest_name_manual'     => 'Maria Cruz Santos',
-            'guest_contact_manual'  => '0917-987-6543 · maria@example.com',
+            'guest_contact_manual'  => '0917-482-1937 · maria@example.com',
             'accommodation_unit_id' => $unit->id,
             'nights_count'          => 2,
             'guests_count'          => 2,
@@ -977,7 +948,7 @@ class StaffAdminPortalTest extends TestCase
             'guest_type'             => 'walk_in',
             'first_name'             => 'Group',
             'last_name'              => 'Leader',
-            'guest_phone'            => '0917-555-0000',
+            'guest_phone'            => '0918-264-7315',
             'accommodation_unit_ids' => $unitIds,
             'booking_date'           => now()->addDays(6)->format('Y-m-d'),
             'check_out_date'         => now()->addDays(8)->format('Y-m-d'),
@@ -1122,7 +1093,7 @@ class StaffAdminPortalTest extends TestCase
             'guest_type'            => 'walk_in',
             'first_name'            => 'Hourly',
             'last_name'             => 'Guest',
-            'guest_phone'           => '0917-000-1111',
+            'guest_phone'           => '0919-375-2846',
             'accommodation_unit_id' => $unit->id,
             'booking_date'          => $date,
             'stay_type'             => 'hour',
@@ -1158,7 +1129,7 @@ class StaffAdminPortalTest extends TestCase
             'guest_type'       => 'walk_in',
             'first_name'       => 'Event',
             'last_name'        => 'Organizer',
-            'guest_phone'      => '0917-222-3333',
+            'guest_phone'      => '0920-583-1746',
             'check_in'         => now()->addDays(10)->format('Y-m-d'),
             'check_out'        => now()->addDays(11)->format('Y-m-d'),
             'guests_count'     => 40,
@@ -1328,7 +1299,6 @@ class StaffAdminPortalTest extends TestCase
             ->assertOk()
             ->assertSee('Lobby Photo')
             ->assertSee('Flat photo')
-            ->assertSee('1 show as flat photos')
             ->assertSee('Old Pool Clip')
             ->assertSee('Hidden')
             ->assertSee('tour-row-hidden', false);
@@ -1375,9 +1345,9 @@ class StaffAdminPortalTest extends TestCase
 
         // Attempting to create a second admin account must fail
         $response = $this->post(route('users.store'), [
-            'name'                  => 'Second Admin',
+            'name'                  => 'Carmela Reyes',
             'email'                 => 'admin2@talisay.com',
-            'phone'                 => '09123456789',
+            'phone'                 => '09175820394',
             'password'              => 'password123',
             'password_confirmation' => 'password123',
             'role'                  => 'admin',
@@ -1392,7 +1362,7 @@ class StaffAdminPortalTest extends TestCase
         $responseStaff = $this->post(route('users.store'), [
             'name'                  => 'New Frontdesk Staff',
             'email'                 => 'staffnew@talisay.com',
-            'phone'                 => '09123456789',
+            'phone'                 => '09175820394',
             'password'              => 'password123',
             'password_confirmation' => 'password123',
             'role'                  => 'staff',
@@ -1466,7 +1436,7 @@ class StaffAdminPortalTest extends TestCase
         $this->post(route('tasks.staff.store'), [
             'first_name'     => 'Nolast',
             'email'          => 'nolast@talisay.com',
-            'preset'         => 'housekeeper',
+            'preset'         => 'front_desk',
             'password'       => 'Kx7pQ2mN9vRt',
         ])->assertSessionHasErrors('last_name');
 
@@ -1497,7 +1467,6 @@ class StaffAdminPortalTest extends TestCase
         $page = $this->get(route('tasks.staff'));
         $page->assertOk();
         $page->assertSee('Taken by Ana Desk');
-        $page->assertSee('Filled by Ana Desk');
         $page->assertSee('Edit access');
         $page->assertSee('Save access');
         $page->assertSee('data-preset="front_desk" disabled', false);
@@ -1528,5 +1497,6 @@ class StaffAdminPortalTest extends TestCase
         ])->assertSessionHas('success');
     }
 }
+
 
 

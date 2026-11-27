@@ -71,7 +71,7 @@
                             <div class="col-md-6">
                                 <label class="form-label fw-medium text-sm">Phone Number</label>
                                 <input type="tel" name="phone" class="form-control @error('phone') is-invalid @enderror"
-                                       value="{{ old('phone', $user->phone) }}" placeholder="Phone number">
+                                       value="{{ old('phone', $user->phone) }}" placeholder="Mobile number">
                                 @error('phone') <div class="invalid-feedback">{{ $message }}</div> @enderror
                             </div>
                             <div class="col-md-3">

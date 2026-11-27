@@ -171,7 +171,7 @@
                     <td class="text-end">
                         <div class="flex items-center justify-end gap-1.5">
                             @if($user->isStaff())
-                            <a href="{{ route('tasks.staff', ['tab' => 'rbac', 'search' => $user->email]) }}" class="btn-secondary-clean text-xs py-1 px-2.5 text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100" title="Manage Staff Roles & Permissions">
+                            <a href="{{ route('tasks.staff', ['tab' => 'roster', 'search' => $user->email]) }}" class="btn-secondary-clean text-xs py-1 px-2.5 text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100" title="Manage Staff Roles & Permissions">
                                 <i class="bi bi-shield-lock"></i>
                                 <span>RBAC</span>
                             </a>

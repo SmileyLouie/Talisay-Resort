@@ -95,7 +95,7 @@ class Review extends Model
     public function user()
     {
         // Each review belongs to one guest who submitted it
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class)->withTrashed();
     }
 
     /**

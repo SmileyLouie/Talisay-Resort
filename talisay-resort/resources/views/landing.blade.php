@@ -11,7 +11,7 @@
     $landingReviews = $landingReviews ?? collect();
     $allUnits = $roomUnits->concat($cottageUnits);
     $lowestNight = $allUnits->map(fn ($u) => (float) $u->price_per_night)->filter(fn ($p) => $p > 0)->min();
-    $lowestHour = $allUnits->map(fn ($u) => $u->hourlyRate())->filter(fn ($p) => $p > 0)->min();
+    $lowestHour = $allUnits->filter(fn ($u) => $u->allowsHourly())->map(fn ($u) => $u->hourlyRate())->filter(fn ($p) => $p > 0)->min();
     $unitMedia = function ($unit) {
         if ($unit->first_image) {
             return ['type' => 'image', 'src' => '/storage/'.ltrim($unit->first_image, '/')];
@@ -42,13 +42,13 @@
         @endforelse
     </div>
     <div class="lp-hero-content">
-        <div class="lp-eyebrow">Baybay City, Leyte</div>
-        <h1>{{ $resortInfo['name'] }}<br><em>Your shore, your stay.</em></h1>
-        <p>Rooms and cottages by the beach, a 360° look at the grounds before you arrive, and booking by the night or by the hour with GCash, card, or cash on arrival.</p>
-        <div class="lp-hero-actions">
-            <a class="lp-btn lp-btn-sand" href="{{ route('public.booking') }}" data-book><i class="bi bi-calendar-check"></i> Book a stay</a>
-            <a class="lp-btn lp-btn-ghost" href="{{ route('tour.viewer') }}"><i class="bi bi-badge-vr"></i> Open 360° tour</a>
-        </div>
+        @auth
+            <div class="lp-eyebrow">Hello, {{ \Illuminate\Support\Str::before(trim(auth()->user()->name), ' ') ?: auth()->user()->name }}! Good to see you again.</div>
+        @else
+            <div class="lp-eyebrow">{{ $resortInfo['name'] }} · Baybay City, Leyte</div>
+        @endauth
+        <h1>Welcome to Talisay<br><em>Beach Resort.</em></h1>
+        <p>Rooms and cottages by the beach, a 360° look at the grounds before you arrive, and booking by the night, by the hour, or exclusive full-resort with GCash or Card.</p>
         @if($heroSlides->count() > 1)
             <div class="lp-dots" id="lpHeroDots" aria-label="Slideshow">
                 @foreach($heroSlides as $i => $slide)
@@ -64,18 +64,16 @@
 {{-- ── Resort information ── --}}
 <section class="lp-section lp-about lp-center lp-reveal" id="about">
     <div class="lp-label">About the resort</div>
-    <p class="lp-lead">{{ $resortInfo['name'] }} sits on the shore of {{ $resortInfo['address'] }}. Guests can stay overnight in a room or cottage, spend a few hours by the water, and take a 360° tour of the grounds before they ever arrive.</p>
+    <p class="lp-lead">{{ $resortInfo['name'] }} sits on the shore of {{ $resortInfo['address'] }}. Guests can stay overnight in a room or cottage, spend a few hours in a room by the water, and take a 360° tour of the grounds before they ever arrive.</p>
     <a class="lp-btn lp-btn-navy" href="{{ route('public.about') }}">More about the resort <i class="bi bi-arrow-right"></i></a>
 </section>
 
-{{-- ── Full-width tour video ── --}}
+{{-- ── Full-width tour section (gallery photo background only) ── --}}
+@php
+    $tourBgImage = $heroSlides->first()['src'] ?? '/images/hero-landing.jpg';
+@endphp
 <section class="lp-video" id="tour">
-    @if($tourVideoUrl)
-        <video id="lpTourVideo" src="{{ $tourVideoUrl }}" autoplay muted loop playsinline preload="metadata" poster="/images/hero-landing.jpg"></video>
-        <button type="button" class="lp-video-sound" id="lpSoundBtn" aria-label="Turn sound on" title="Sound"><i class="bi bi-volume-mute-fill"></i></button>
-    @else
-        <div class="lp-slide is-active" style="position:absolute;inset:0;background-image:url('/images/hero-landing.jpg');opacity:1;transform:none;"></div>
-    @endif
+    <div class="lp-slide is-active" style="position:absolute;inset:0;background-image:url('{{ $tourBgImage }}');opacity:1;transform:none;"></div>
     <div class="lp-video-overlay">
         <div class="lp-label">Tour the resort</div>
         <h2>{{ $tourVideoTitle }}</h2>
@@ -117,12 +115,12 @@
                         @endif
                         <div class="lp-slider-cap">
                             <div>
-                                <small>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->max_occupancy }} {{ $unit->max_occupancy == 1 ? 'guest' : 'guests' }}</small>
+                                <small>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->partyLabel() }}</small>
                                 <h3><a href="{{ route('public.unit', $unit) }}">{{ $unit->unit_number }} <i class="bi bi-arrow-up-right"></i></a></h3>
                             </div>
                             <div class="lp-rate">
                                 <strong>₱{{ number_format($unit->price_per_night, 0) }}</strong>
-                                <span>per night · ₱{{ number_format($unit->hourlyRate(), 0) }} per hour</span>
+                                <span>per night{{ $unit->allowsHourly() ? ' · ₱'.number_format($unit->hourlyRate(), 0).' per hour' : '' }}</span>
                             </div>
                         </div>
                     </div>
@@ -145,7 +143,7 @@
         <div class="lp-split-text">
             <div class="lp-label">By the water</div>
             <h2 class="lp-title">Our Cottages</h2>
-            <p class="lp-copy">Open-air cottages for families and groups, right on the beachfront. Choose a nightly stay or a few hours of shade and sea, and pay online with GCash, by card, or in cash when you arrive.</p>
+            <p class="lp-copy">Open-air cottages for families and groups, right on the beachfront. Book a day stay and pay online with GCash, by card, or in cash when you arrive.</p>
             @if($cottageUnits->isNotEmpty())
                 <ul class="lp-unit-list">
                     @foreach($cottageUnits as $unit)
@@ -169,12 +167,12 @@
                         @endif
                         <div class="lp-slider-cap">
                             <div>
-                                <small>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->max_occupancy }} {{ $unit->max_occupancy == 1 ? 'guest' : 'guests' }}</small>
+                                <small>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->partyLabel() }}</small>
                                 <h3><a href="{{ route('public.unit', $unit) }}">{{ $unit->unit_number }} <i class="bi bi-arrow-up-right"></i></a></h3>
                             </div>
                             <div class="lp-rate">
                                 <strong>₱{{ number_format($unit->price_per_night, 0) }}</strong>
-                                <span>per night · ₱{{ number_format($unit->hourlyRate(), 0) }} per hour</span>
+                                <span>{{ $unit->ratePeriodLabel() }}{{ $unit->allowsHourly() ? ' · ₱'.number_format($unit->hourlyRate(), 0).' per hour' : '' }}</span>
                             </div>
                         </div>
                     </div>
@@ -216,7 +214,7 @@
                     <div class="lp-slider-cap">
                         <div>
                             <small>Activity{{ $activity->is_bookable ? ' · Bookable' : '' }}@if($activity->schedule) · {{ $activity->schedule }}@endif</small>
-                            <h3><a href="{{ route('public.activities') }}">{{ $activity->title }} <i class="bi bi-arrow-up-right"></i></a></h3>
+                            <h3><a href="{{ route('public.activity', $activity) }}">{{ $activity->title }} <i class="bi bi-arrow-up-right"></i></a></h3>
                         </div>
                         <div class="lp-rate">
                             @if($activity->price !== null)
@@ -264,14 +262,14 @@
                 <div class="lp-info-icon"><i class="bi bi-wallet2"></i></div>
                 <div>
                     <h4>Payment at the resort</h4>
-                    <p>Pay online with GCash or a card, {{ \App\Support\BookingRules::downPaymentEnabled() ? 'either in full or with a ' . \App\Support\BookingRules::downPaymentPercent() . '% down payment, and settle' : 'in full, and settle' }} the balance at the desk. Cash on arrival is paid in full when you check in.</p>
+                    <p>Pay online with GCash or a card, {{ \App\Support\BookingRules::downPaymentEnabled() ? 'either in full or with a ' . \App\Support\BookingRules::downPaymentPercent() . '% down payment, and settle' : 'in full, and settle' }} the balance at the desk.</p>
                 </div>
             </div>
             <div class="lp-info-item">
                 <div class="lp-info-icon"><i class="bi bi-arrow-counterclockwise"></i></div>
             <div>
                     <h4>Changes and cancellations</h4>
-                    <p>Cancel 48 hours or more before your stay for a full refund of a confirmed payment. Between 24 and 48 hours, {{ $resortInfo['late_refund'] }}% is refunded. Within 24 hours, {{ $resortInfo['same_day'] > 0 ? $resortInfo['same_day'].'% is refunded' : 'the payment is no longer refundable' }}.</p>
+                    <p>{{ \App\Support\ResortPolicy::cancellationSummary() }} <a href="{{ route('public.terms') }}">Read the full terms</a>.</p>
                 </div>
             </div>
         </div>

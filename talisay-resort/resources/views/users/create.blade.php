@@ -402,7 +402,7 @@
                             <input type="text" name="name"
                                    class="cu-input @error('name') is-invalid @enderror"
                                    value="{{ old('name') }}"
-                                   placeholder="Enter full name"
+                                   placeholder="Full name"
                                    required autofocus>
                         </div>
                         @error('name') <span class="cu-invalid-msg">{{ $message }}</span> @enderror
@@ -415,7 +415,7 @@
                             <input type="email" name="email"
                                    class="cu-input @error('email') is-invalid @enderror"
                                    value="{{ old('email') }}"
-                                   placeholder="Enter email address"
+                                   placeholder="Email address"
                                    required>
                         </div>
                         @error('email') <span class="cu-invalid-msg">{{ $message }}</span> @enderror
@@ -428,7 +428,7 @@
                             <input type="tel" name="phone"
                                    class="cu-input @error('phone') is-invalid @enderror"
                                    value="{{ old('phone') }}"
-                                   placeholder="e.g. 09xx-xxx-xxxx">
+                                   placeholder="Mobile number">
                         </div>
                         @error('phone') <span class="cu-invalid-msg">{{ $message }}</span> @enderror
                     </div>
@@ -472,7 +472,7 @@
                         <div class="cu-input-wrap">
                             <input type="password" name="password" id="cuPassword"
                                    class="cu-input @error('password') is-invalid @enderror"
-                                   placeholder="Min. 8 characters"
+                                   placeholder="Password"
                                    style="padding-right:44px;"
                                    required>
                             <button type="button" class="cu-eye-btn" onclick="cuToggle('cuPassword','cuEye1')">
@@ -490,7 +490,7 @@
                             </div>
                             <div class="cu-strength-row">
                                 <span id="cuStrengthText">Password strength</span>
-                                <span id="cuStrengthHint" style="color:#94a3b8;">Min 8 chars</span>
+                                <span id="cuStrengthHint" style="color:#94a3b8;">At least 8 characters</span>
                             </div>
                         </div>
                     </div>
@@ -501,7 +501,7 @@
                         <div class="cu-input-wrap">
                             <input type="password" name="password_confirmation" id="cuConfirm"
                                    class="cu-input"
-                                   placeholder="Re-enter password"
+                                   placeholder="Password"
                                    style="padding-right:44px;"
                                    required>
                             <button type="button" class="cu-eye-btn" onclick="cuToggle('cuConfirm','cuEye2')">

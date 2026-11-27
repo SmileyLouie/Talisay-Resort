@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 
 // Import base Eloquent Model
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 
 // Only 'key' and 'value' are mass-assignable in this simple key-value model
 #[Fillable(['key', 'value'])]
@@ -38,6 +39,9 @@ class SystemSetting extends Model
     // Enable factory support for tests
     use HasFactory;
 
+    /** @var array<string, mixed|null> Request-lifetime cache; cleared whenever a key is written. */
+    private static array $memo = [];
+
     // ──────────────────────────────────────────────────────────
     // STATIC METHODS
     // ──────────────────────────────────────────────────────────
@@ -53,11 +57,20 @@ class SystemSetting extends Model
      */
     public static function get(string $key, $default = null): mixed
     {
-        // Query the database for the first row where key matches
-        $setting = static::where('key', $key)->first();
+        if (array_key_exists($key, self::$memo)) {
+            $value = self::$memo[$key];
 
-        // If a matching row was found, return its value; otherwise return the default
-        return $setting ? $setting->value : $default;
+            return $value !== null ? $value : $default;
+        }
+
+        $value = Cache::remember('system_setting:'.$key, 60, function () use ($key) {
+            $setting = static::where('key', $key)->first();
+
+            return $setting ? $setting->value : null;
+        });
+        self::$memo[$key] = $value;
+
+        return $value !== null ? $value : $default;
     }
 
     /**
@@ -71,14 +84,20 @@ class SystemSetting extends Model
      */
     public static function set(string $key, $value): self
     {
-        // updateOrCreate: find by 'key', update 'value' or create new if not found
-        return static::updateOrCreate(
-            // Search condition: find the row with this key
+        $setting = static::updateOrCreate(
             ['key' => $key],
-
-            // Update or insert this value
             ['value' => $value]
         );
+        unset(self::$memo[$key]);
+        Cache::forget('system_setting:'.$key);
+
+        return $setting;
+    }
+
+    /** Drop the in-memory settings cache (tests / long-running workers after bulk writes). */
+    public static function clearMemo(): void
+    {
+        self::$memo = [];
     }
 
     /**
@@ -112,7 +131,19 @@ class SystemSetting extends Model
             'settings.precheckin_required'     => $flag,
             'settings.precheckin_days'         => 'nullable|integer|min:0|max:30',
             'settings.access_instructions'     => 'nullable|string|max:2000',
+            'settings.request_urgent_min'      => 'nullable|integer|min:1|max:10080',
+            'settings.request_high_min'        => 'nullable|integer|min:1|max:10080',
+            'settings.request_medium_min'      => 'nullable|integer|min:1|max:10080',
+            'settings.request_low_min'         => 'nullable|integer|min:1|max:10080',
             'settings.hold_minutes'            => 'nullable|integer|min:0|max:10080',
+            'settings.auto_expiration_enabled' => $flag,
+            'settings.booking_payment_deadline_minutes' => 'nullable|integer|min:0|max:10080',
+            'settings.extension_payment_deadline_minutes' => 'nullable|integer|min:0|max:10080',
+            'settings.extension_approval_deadline_minutes' => 'nullable|integer|min:0|max:10080',
+            'settings.temporary_hold_minutes'  => 'nullable|integer|min:0|max:10080',
+            'settings.expiration_reminder_minutes' => 'nullable|integer|min:0|max:1440',
+            'settings.expiration_final_reminder_minutes' => 'nullable|integer|min:0|max:1440',
+            'settings.expiration_grace_minutes'=> 'nullable|integer|min:0|max:120',
             'settings.noshow_grace_minutes'    => 'nullable|integer|min:0|max:1440',
             'settings.hourly_stays_enabled'    => $flag,
             'settings.min_nights'              => 'nullable|integer|min:1|max:30',
@@ -122,6 +153,38 @@ class SystemSetting extends Model
             'settings.notify_new_booking'      => $flag,
             'settings.notify_payment_proof'    => $flag,
             'settings.daily_visitor_cap'       => 'nullable|integer|min:1|max:10000',
+            'settings.opening_time'            => 'nullable|date_format:H:i',
+            'settings.closing_time'            => 'nullable|date_format:H:i',
+            'settings.public_hotline'          => ['nullable', 'string', 'max:30', 'regex:/^[0-9+()\-\s]{7,30}$/'],
+            'settings.full_refund_hours'       => 'nullable|integer|min:1|max:720',
+            'settings.late_refund_hours'       => 'nullable|integer|min:0|max:719',
+            'settings.late_cancellation_refund_percent' => 'nullable|integer|min:0|max:100',
+            'settings.same_day_cancellation_refund'     => 'nullable|integer|min:0|max:100',
+            'settings.cancellation_policy_note' => 'nullable|string|max:2000',
+            'settings.resort_policies'         => 'nullable|string|max:5000',
+            'settings.terms_extra'             => 'nullable|string|max:5000',
+            'settings.extension_enabled'       => $flag,
+            'settings.min_extension_nights'    => 'nullable|integer|min:1|max:30',
+            'settings.max_extension_nights'    => 'nullable|integer|min:1|max:30',
+            'settings.extension_deadline_hours'=> 'nullable|integer|min:0|max:720',
+            'settings.extension_requires_approval' => $flag,
+            'settings.extension_allow_same_day'=> $flag,
+            'settings.extension_allow_pending_payment' => $flag,
+            'settings.extension_allow_partial' => $flag,
+            'settings.schedule_requests_enabled' => $flag,
+            'settings.earliest_check_in_time'  => 'nullable|date_format:H:i',
+            'settings.latest_check_out_time'   => 'nullable|date_format:H:i',
+            'settings.early_check_in_hourly_rate' => 'nullable|numeric|min:0|max:100000',
+            'settings.late_check_out_hourly_rate' => 'nullable|numeric|min:0|max:100000',
+            'settings.schedule_min_chargeable_hours' => 'nullable|numeric|min:0.5|max:12',
+            'settings.schedule_max_extra_hours' => 'nullable|numeric|min:1|max:16',
+            'settings.schedule_prep_hours'     => 'nullable|numeric|min:0|max:12',
+            'settings.schedule_deadline_hours' => 'nullable|integer|min:0|max:720',
+            'settings.schedule_requires_approval' => $flag,
+            'settings.schedule_allow_pending_payment' => $flag,
+            'settings.about_story'             => 'nullable|string|max:3000',
+            'settings.about_vision'            => 'nullable|string|max:3000',
+            'settings.about_mission'           => 'nullable|string|max:3000',
             'settings.exclusive_title'         => 'nullable|string|max:120',
             'settings.exclusive_description'   => 'nullable|string|max:3000',
             'settings.exclusive_information'   => 'nullable|string|max:3000',
@@ -137,9 +200,12 @@ class SystemSetting extends Model
     {
         return [
             'settings.contact_phone.regex'         => 'Enter a valid contact number.',
-            'settings.check_in_time.date_format'   => 'Check-in time must look like 14:00.',
-            'settings.check_out_time.date_format'  => 'Check-out time must look like 12:00.',
+            'settings.check_in_time.date_format'   => 'Enter check-in time in 24-hour format (HH:MM).',
+            'settings.check_out_time.date_format'  => 'Enter check-out time in 24-hour format (HH:MM).',
             'settings.down_payment_percent.max'    => 'Down payment can be at most 100%.',
+            'settings.opening_time.date_format'    => 'Enter opening time in 24-hour format (HH:MM).',
+            'settings.closing_time.date_format'    => 'Enter closing time in 24-hour format (HH:MM).',
+            'settings.public_hotline.regex'        => 'Enter a valid hotline number.',
         ];
     }
 }

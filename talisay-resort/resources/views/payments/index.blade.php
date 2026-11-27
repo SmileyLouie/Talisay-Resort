@@ -12,7 +12,8 @@
     $methodIcons = $paymentMethods->pluck('icon', 'code')->all();
     $allCount = $statusCounts->sum();
     $canVerify = auth()->user()->isAdmin() || auth()->user()->hasPermission('payments', 'verify');
-    $methodLabel = fn ($code) => $methodNames[$code] ?? \Illuminate\Support\Str::headline((string) $code);
+    $allMethodNames = \App\Models\PaymentMethod::labels();
+    $methodLabel = fn ($code) => $methodNames[$code] ?? ($allMethodNames[$code] ?? \Illuminate\Support\Str::headline((string) $code));
 @endphp
 
 <div class="res-head">
@@ -196,6 +197,8 @@
                             @if($proof)
                             <a href="{{ $proof }}" target="_blank" rel="noopener" class="pay-proof"><i class="bi bi-image"></i> View receipt</a>
                             @endif
+                        @elseif(\App\Models\PaymentMethod::isGateway($payment->gateway))
+                            <span class="res-note m-0">{{ $payment->status === 'pending' ? 'Waiting on Xendit' : 'Xendit' }}</span>
                         @else
                             <span class="res-note m-0">No receipt yet</span>
                         @endif
@@ -216,7 +219,7 @@
                         @endswitch
                     </td>
                     <td>
-                        {{ $payment->created_at->format('M j, Y') }}
+                        {{ $payment->created_at->format('M/j/y') }}
                         <div class="res-note">{{ $payment->created_at->format('g:i A') }}</div>
                     </td>
                     <td class="text-end">

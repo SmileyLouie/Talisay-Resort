@@ -8,26 +8,157 @@ use App\Http\Controllers\Controller;
 use App\Models\AccommodationUnit;
 use App\Models\AuditLog;
 use App\Models\Booking;
+use App\Models\BookingExtension;
+use App\Models\BookingScheduleRequest;
 use App\Models\CapacitySchedule;
 use App\Models\NotificationModel;
 use App\Models\PaymentMethod;
+use App\Services\BookingExtensionService;
+use App\Services\BookingScheduleRequestService;
 use App\Services\BookingService;
+use App\Services\PaymentProofService;
+use App\Services\XenditService;
+use App\Support\PortalSites;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 
 class BookingController extends Controller
 {
-    public function __construct(private BookingService $bookings) {}
+    public function __construct(
+        private BookingService $bookings,
+        private BookingExtensionService $extensions,
+        private BookingScheduleRequestService $scheduleRequests,
+    ) {}
 
     public function myBookings(Request $request)
     {
-        $bookings = Booking::with(['accommodationUnit', 'payment', 'review'])
+        $bookings = Booking::with([
+            'accommodationUnit',
+            'payment',
+            'review',
+            'activities',
+            'extensions.payment',
+            'extensions.requestedUnit',
+            'scheduleRequests.payment',
+            'housekeepingRequests' => fn ($q) => $q->latest()->limit(8),
+        ])
             ->where('user_id', $request->user()->id)
             ->orderBy('created_at', 'desc')
             ->paginate(10);
 
+        $expiration = app(\App\Services\ExpirationService::class);
+        $bookings->getCollection()->each(function (Booking $booking) use ($expiration) {
+            $this->withPaymentState($booking);
+            $booking->setAttribute('hold_countdown', $expiration->countdownPayload($booking->hold_expires_at, $booking->status));
+            $booking->setAttribute('eligible_extend', $this->extensions->isEligible($booking));
+            $booking->setAttribute(
+                'eligible_early_check_in',
+                $this->scheduleRequests->isEligible($booking, BookingScheduleRequest::TYPE_EARLY_CHECK_IN)
+            );
+            $booking->setAttribute(
+                'eligible_late_check_out',
+                $this->scheduleRequests->isEligible($booking, BookingScheduleRequest::TYPE_LATE_CHECK_OUT)
+            );
+            $booking->setAttribute(
+                'extensions_countdown',
+                $booking->extensions->map(fn ($ext) => [
+                    'id' => $ext->id,
+                    'status' => $ext->status,
+                    'countdown' => $expiration->countdownPayload($ext->hold_expires_at, $ext->status),
+                ])->values()
+            );
+
+            $booking->extensions->each(function (BookingExtension $ext) {
+                $ext->setAttribute('status_label', $ext->statusLabel());
+                $ext->setAttribute('is_open', $ext->isOpen());
+                $ext->setAttribute('is_transfer', $ext->isTransfer());
+            });
+            $booking->scheduleRequests->each(function (BookingScheduleRequest $sched) {
+                $sched->setAttribute('status_label', $sched->statusLabel());
+                $sched->setAttribute('type_label', $sched->typeLabel());
+                $sched->setAttribute('is_open', $sched->isOpen());
+            });
+            $this->attachHousekeepingAttributes($booking);
+            $booking->setAttribute(
+                'can_review',
+                in_array($booking->status, [Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED], true) && ! $booking->review
+            );
+        });
+
         return response()->json($bookings);
+    }
+
+    private function withPaymentState(Booking $booking): Booking
+    {
+        if ($booking->payment) {
+            $booking->payment->setRelation('booking', $booking);
+            $booking->setAttribute('payment_state', app(PaymentProofService::class)->state($booking->payment));
+        }
+
+        return $booking;
+    }
+
+    private function attachHousekeepingAttributes(Booking $booking): Booking
+    {
+        $booking->housekeepingRequests->each(function ($req) {
+            $req->setAttribute('service_label', $req->serviceLabel());
+            $req->setAttribute('is_open', $req->isOpen());
+        });
+
+        $booking->setAttribute(
+            'eligible_housekeeping',
+            (bool) ($booking->accommodation_unit_id && (
+                in_array($booking->status, [Booking::STATUS_CHECKED_IN, 'check_in'], true)
+                || $booking->listStage() === 'check_in'
+                || (in_array($booking->status, [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)
+                    && optional($booking->checkInDate())->lte(now()->endOfDay())
+                    && ! $booking->stayHasEnded())
+            ))
+        );
+
+        return $booking;
+    }
+
+    private function validateReferenceBeforeBooking(Request $request): ?string
+    {
+        $rawRef = trim((string) $request->input('reference_number', ''));
+        if ($rawRef === '') {
+            return null;
+        }
+        $method = (string) $request->input('payment_method', 'gcash');
+        if ($err = PaymentMethod::referenceError($method, $rawRef)) {
+            return $err;
+        }
+        $normalised = PaymentMethod::normaliseReference($method, $rawRef);
+        $used = \App\Models\Payment::query()
+            ->where(fn ($q) => $q->where('transaction_id', $normalised)->orWhere('metadata->guest_proof->reference', $normalised))
+            ->exists();
+        if ($used) {
+            return 'This reference number was already used for another payment. Check your receipt and enter the reference for this payment.';
+        }
+
+        return null;
+    }
+
+    /** The Xendit page link for a booking paid online, so the app can open it right away. */
+    private function checkoutUrlFor(Booking $booking): ?string
+    {
+        $payment = $booking->payment;
+        $xendit = app(XenditService::class);
+        if (! $payment || ! $xendit->isXenditPayment($payment) || ! $xendit->configured()) {
+            return null;
+        }
+
+        $back = fn (string $result) => PortalSites::clientUrl(route('mobile.payment-return', ['result' => $result], false));
+
+        try {
+            return $xendit->checkoutUrl($payment, $back('paid'), $back('cancelled'));
+        } catch (\Throwable $e) {
+            report($e);
+
+            return null;
+        }
     }
 
     public function store(Request $request)
@@ -40,15 +171,23 @@ class BookingController extends Controller
             'hours_count'           => 'required_if:stay_type,hour|nullable|integer|min:1|max:12',
             'hour_start'            => ['required_if:stay_type,hour', 'nullable', 'regex:/^(?:[01]\d|2[0-3]):[0-5]\d$/'],
             'guests_count'          => 'required|integer|min:1|max:50',
+            'adults'                => 'nullable|integer|min:1|max:50',
+            'children'              => 'nullable|integer|min:0|max:50',
             'special_requests'      => 'nullable|string|max:1000',
             'activity_ids'          => 'nullable|array|max:12',
             'activity_ids.*'        => 'bail|integer|exists:resort_activities,id',
+            'activity_people'       => 'nullable|array|max:12',
+            'activity_people.*'     => 'nullable|integer|min:1|max:500',
             'payment_method'        => PaymentMethod::methodRule(false),
-        ] + PaymentMethod::extraRules($request->input('payment_method')));
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
 
         $user = $request->user();
         if (!$user->isTourist()) {
             return response()->json(['error' => 'Only guest accounts can create online reservations.'], 403);
+        }
+
+        if ($refError = $this->validateReferenceBeforeBooking($request)) {
+            return response()->json(['error' => $refError, 'message' => $refError], 422);
         }
 
         $unit = AccommodationUnit::findOrFail($request->accommodation_unit_id);
@@ -62,9 +201,12 @@ class BookingController extends Controller
                 'hours_count'      => $request->input('hours_count'),
                 'hour_start'       => $request->input('hour_start'),
                 'guests_count'     => $request->guests_count,
+                'adults'           => $request->input('adults'),
+                'children'         => $request->input('children'),
                 'user_id'          => $user->id,
                 'special_requests' => $request->special_requests,
                 'activity_ids'     => $request->input('activity_ids', []),
+                'activity_people'  => $request->input('activity_people', []),
                 'payment_method'   => $request->input('payment_method', 'gcash'),
                 'payment_plan'     => $request->input('payment_plan', 'full'),
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
@@ -94,8 +236,11 @@ class BookingController extends Controller
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
+        $booking->load(['accommodationUnit', 'payment', 'activities']);
+
         return response()->json([
-            'booking' => $booking->load(['accommodationUnit', 'payment']),
+            'booking' => $this->withPaymentState($booking),
+            'checkout_url' => $this->checkoutUrlFor($booking),
             'message' => 'Booking created successfully. Please proceed to payment.',
         ], 201);
     }
@@ -109,12 +254,18 @@ class BookingController extends Controller
             'special_requests' => 'nullable|string|max:1000',
             'activity_ids'     => 'nullable|array|max:12',
             'activity_ids.*'   => 'bail|integer|exists:resort_activities,id',
+            'activity_people'  => 'nullable|array|max:12',
+            'activity_people.*' => 'nullable|integer|min:1|max:500',
             'payment_method'   => PaymentMethod::methodRule(),
-        ] + PaymentMethod::extraRules($request->input('payment_method')));
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
 
         $user = $request->user();
         if (!$user->isTourist()) {
             return response()->json(['error' => 'Only guest accounts can create online reservations.'], 403);
+        }
+
+        if ($refError = $this->validateReferenceBeforeBooking($request)) {
+            return response()->json(['error' => $refError, 'message' => $refError], 422);
         }
 
         try {
@@ -124,7 +275,6 @@ class BookingController extends Controller
                 'guests_count'     => $request->guests_count,
                 'user_id'          => $user->id,
                 'special_requests' => $request->special_requests,
-                'activity_ids'     => $request->input('activity_ids', []),
                 'payment_method'   => $request->payment_method,
                 'payment_plan'     => $request->input('payment_plan', 'full'),
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
@@ -150,8 +300,11 @@ class BookingController extends Controller
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
+        $booking->load(['accommodationUnit', 'payment', 'activities']);
+
         return response()->json([
-            'booking' => $booking->load(['accommodationUnit', 'payment']),
+            'booking' => $this->withPaymentState($booking),
+            'checkout_url' => $this->checkoutUrlFor($booking),
             'message' => 'Exclusive full-resort request submitted. Management will review it.',
         ], 201);
     }
@@ -211,13 +364,15 @@ class BookingController extends Controller
     {
         Gate::authorize('view', $booking);
 
-        $booking->load(['accommodationUnit', 'payment', 'review']);
+        $booking->load(['accommodationUnit', 'payment', 'review', 'activities', 'housekeepingRequests']);
 
         if ($request->user()->isAdmin() || $request->user()->isStaff()) {
             $booking->load('user');
         }
 
-        return response()->json($booking);
+        $this->attachHousekeepingAttributes($booking);
+
+        return response()->json($this->withPaymentState($booking));
     }
 
     public function update(Request $request, Booking $booking)
@@ -268,6 +423,218 @@ class BookingController extends Controller
         $refundNote = $this->bookings->describeCancellation($booking);
 
         return response()->json(['message' => 'Booking cancelled. ' . $refundNote, 'booking' => $booking]);
+    }
+
+    public function previewExtension(Request $request, Booking $booking)
+    {
+        Gate::authorize('extend', $booking);
+
+        $data = $request->validate([
+            'new_check_out' => 'required|date',
+            'requested_unit_id' => 'nullable|integer|exists:accommodation_units,id',
+        ]);
+
+        try {
+            $preview = $this->extensions->preview(
+                $booking,
+                $data['new_check_out'],
+                isset($data['requested_unit_id']) ? (int) $data['requested_unit_id'] : null
+            );
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        } catch (BookingConflictException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 409);
+        }
+
+        return response()->json(['ok' => true] + $preview);
+    }
+
+    public function storeExtension(Request $request, Booking $booking)
+    {
+        Gate::authorize('extend', $booking);
+
+        $data = $request->validate([
+            'new_check_out' => 'required|date',
+            'requested_unit_id' => 'nullable|integer|exists:accommodation_units,id',
+            'payment_method' => PaymentMethod::methodRule(false),
+            'notes' => 'nullable|string|max:500',
+            'confirm_transfer' => 'nullable|boolean',
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
+
+        try {
+            $preview = $this->extensions->preview(
+                $booking,
+                $data['new_check_out'],
+                isset($data['requested_unit_id']) ? (int) $data['requested_unit_id'] : null
+            );
+            if ($preview['is_transfer'] && ! $request->boolean('confirm_transfer')) {
+                return response()->json([
+                    'ok' => false,
+                    'error' => 'Confirm the accommodation transfer before submitting.',
+                    'preview' => $preview,
+                ], 422);
+            }
+
+            $extension = $this->extensions->submit(
+                $booking,
+                $data['new_check_out'],
+                isset($data['requested_unit_id']) ? (int) $data['requested_unit_id'] : null,
+                $data['payment_method'] ?? null,
+                $data['notes'] ?? null,
+                $request->user()
+            );
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        } catch (BookingConflictException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 409);
+        }
+
+        if ($extension->payment && PaymentMethod::needsProof($request->input('payment_method', $extension->payment->gateway))) {
+            $updates = [];
+            if ($request->hasFile('proof_image')) {
+                $updates['proof_path'] = $request->file('proof_image')->store('payments', 'public');
+            }
+            $reference = trim((string) $request->input('reference_number'));
+            if ($reference !== '') {
+                $updates['transaction_id'] = PaymentMethod::normaliseReference(
+                    (string) ($request->input('payment_method') ?: $extension->payment->gateway),
+                    $reference
+                );
+            }
+            if ($updates !== []) {
+                $extension->payment->update($updates);
+                if ($extension->status === BookingExtension::STATUS_AWAITING_PAYMENT) {
+                    $extension->update(['status' => BookingExtension::STATUS_UNDER_REVIEW]);
+                }
+            }
+        }
+
+        return response()->json([
+            'ok' => true,
+            'extension' => $extension->fresh(['payment', 'requestedUnit', 'originalUnit']),
+            'message' => 'Extension request submitted.',
+        ], 201);
+    }
+
+    public function listExtensions(Request $request, Booking $booking)
+    {
+        Gate::authorize('view', $booking);
+
+        $extensions = $booking->extensions()
+            ->with(['payment', 'requestedUnit', 'originalUnit'])
+            ->latest('id')
+            ->get();
+
+        return response()->json([
+            'booking_id' => $booking->id,
+            'eligible' => $this->extensions->isEligible($booking),
+            'extensions' => $extensions,
+        ]);
+    }
+
+    public function cancelExtension(Request $request, BookingExtension $extension)
+    {
+        $extension->loadMissing('booking');
+        if ($extension->booking) {
+            Gate::authorize('extend', $extension->booking);
+        }
+
+        try {
+            $extension = $this->extensions->cancelByGuest($extension, $request->user());
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'extension' => $extension,
+            'message' => 'Extension request cancelled.',
+        ]);
+    }
+
+    public function previewScheduleRequest(Request $request, Booking $booking)
+    {
+        Gate::authorize('adjustSchedule', $booking);
+
+        $data = $request->validate([
+            'request_type' => 'required|in:early_check_in,late_check_out',
+            'requested_time' => 'required|string|max:20',
+        ]);
+
+        try {
+            $preview = $this->scheduleRequests->preview($booking, $data['request_type'], $data['requested_time']);
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        } catch (BookingConflictException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 409);
+        }
+
+        return response()->json(['ok' => true] + $preview);
+    }
+
+    public function storeScheduleRequest(Request $request, Booking $booking)
+    {
+        Gate::authorize('adjustSchedule', $booking);
+
+        $data = $request->validate([
+            'request_type' => 'required|in:early_check_in,late_check_out',
+            'requested_time' => 'required|string|max:20',
+            'payment_method' => PaymentMethod::methodRule(false),
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        try {
+            $schedule = $this->scheduleRequests->submit(
+                $booking,
+                $data['request_type'],
+                $data['requested_time'],
+                $data['payment_method'] ?? null,
+                $data['notes'] ?? null,
+                $request->user()
+            );
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        } catch (BookingConflictException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 409);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'schedule_request' => $schedule->load(['payment', 'unit']),
+            'message' => 'Schedule request submitted.',
+        ], 201);
+    }
+
+    public function listScheduleRequests(Request $request, Booking $booking)
+    {
+        Gate::authorize('view', $booking);
+
+        return response()->json([
+            'booking_id' => $booking->id,
+            'eligible_early_check_in' => $this->scheduleRequests->isEligible($booking, BookingScheduleRequest::TYPE_EARLY_CHECK_IN),
+            'eligible_late_check_out' => $this->scheduleRequests->isEligible($booking, BookingScheduleRequest::TYPE_LATE_CHECK_OUT),
+            'schedule_requests' => $booking->scheduleRequests()->with(['payment', 'unit'])->latest('id')->get(),
+        ]);
+    }
+
+    public function cancelScheduleRequest(Request $request, BookingScheduleRequest $scheduleRequest)
+    {
+        $scheduleRequest->loadMissing('booking');
+        if ($scheduleRequest->booking) {
+            Gate::authorize('adjustSchedule', $scheduleRequest->booking);
+        }
+
+        try {
+            $scheduleRequest = $this->scheduleRequests->cancelByGuest($scheduleRequest, $request->user());
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'schedule_request' => $scheduleRequest,
+            'message' => 'Schedule request cancelled.',
+        ]);
     }
 
     /**

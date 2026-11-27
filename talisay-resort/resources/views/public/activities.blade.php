@@ -29,20 +29,21 @@
     @else
         <div class="lp-unit-grid">
             @foreach($activities as $activity)
+                @php $detailUrl = route('public.activity', $activity); @endphp
                 <article class="lp-unit-card">
-                    <div class="lp-unit-media">
+                    <a class="lp-unit-media" href="{{ $detailUrl }}">
                         @if($activity->imageUrl())
                             <img src="{{ $activity->imageUrl() }}" alt="{{ $activity->title }}" loading="lazy">
                         @else
                             <div class="lp-ph"><i class="bi {{ $activity->icon ?: 'bi-water' }}"></i></div>
                         @endif
                         <span class="lp-unit-tag {{ $activity->is_bookable ? '' : 'is-premium' }}">{{ $activity->is_bookable ? 'Bookable' : 'Info' }}</span>
-                    </div>
+                    </a>
                     <div class="lp-unit-body">
                         <div class="lp-unit-top">
                             <div>
                                 <small>Activity</small>
-                                <h3>{{ $activity->title }}</h3>
+                                <h3><a href="{{ $detailUrl }}">{{ $activity->title }}</a></h3>
                             </div>
                             <div class="lp-unit-price">
                                 @if($activity->price !== null)
@@ -62,11 +63,11 @@
                         @endif
                         <div class="lp-unit-actions">
                             @if($activity->is_bookable)
-                                <a class="lp-btn lp-btn-outline" href="{{ route('public.booking') }}" data-book>View booking</a>
+                                <a class="lp-btn lp-btn-outline" href="{{ $detailUrl }}"><i class="bi bi-info-circle"></i> View details</a>
                                 <a class="lp-btn lp-btn-navy" href="{{ route('public.booking', ['activity' => $activity->id]) }}" data-book><i class="bi bi-plus-lg"></i> Add</a>
                             @else
-                                <a class="lp-btn lp-btn-outline" href="{{ route('public.contact') }}">Ask resort</a>
-                                <a class="lp-btn lp-btn-navy" href="{{ route('public.booking') }}" data-book><i class="bi bi-calendar-check"></i> Book stay</a>
+                                <a class="lp-btn lp-btn-outline" href="{{ $detailUrl }}"><i class="bi bi-info-circle"></i> View details</a>
+                                <a class="lp-btn lp-btn-navy" href="{{ route('public.contact') }}">Ask resort</a>
                             @endif
                         </div>
                     </div>

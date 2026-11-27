@@ -14,16 +14,26 @@ use App\Events\CapacityUpdated;
 use App\Exceptions\BookingConflictException;
 use App\Exceptions\InvalidBookingTransitionException;
 use App\Models\AuditLog;
+use App\Services\AccountChangeVerifier;
+use App\Services\BookingExtensionService;
+use App\Services\BookingScheduleRequestService;
 use App\Services\BookingService;
+use App\Services\ExpirationService;
 use App\Models\Booking;
+use App\Models\BookingExtension;
+use App\Models\BookingScheduleRequest;
+use App\Models\ExpirationEvent;
+use App\Models\ReservationHold;
 use App\Models\CapacitySchedule;
 use App\Models\ChatbotConfig;
+use App\Models\ChatbotConversation;
 use App\Models\ChatbotIntent;
 use App\Models\ChatbotLog;
+use App\Models\ChatbotMessage;
 use App\Models\AccommodationUnit;
-use App\Models\GalleryPhoto;
 use App\Models\PaymentMethod;
 use App\Support\PortalSites;
+use App\Support\SignupChecks;
 use App\Models\Payment;
 use App\Models\Review;
 use App\Models\SystemSetting;
@@ -33,6 +43,7 @@ use App\Services\ChatbotAIService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -111,7 +122,8 @@ class WebControllers extends Controller
 
         $recentBookings = Booking::with(['user', 'accommodationUnit', 'payment'])
             ->orderByDesc('created_at')
-            ->take(8)
+            ->orderByDesc('id')
+            ->take(5)
             ->get();
         $paymentMethodNames = PaymentMethod::labels();
         $paymentMethodIcons = PaymentMethod::ready()
@@ -265,8 +277,11 @@ class WebControllers extends Controller
 
         // Port 8000 is the client site. Port 8001 is the admin and staff site.
         // Other ports (automated tests) still honor the portal field.
+        // Prefer an explicit portal=admin from the staff login form so staff are not
+        // rejected when APP_URL points at a public tunnel (HTTPS/443).
         $site = PortalSites::current($request);
-        if ($site === 'staff') {
+        $postedPortal = $request->input('portal');
+        if ($site === 'staff' || $postedPortal === 'admin') {
             $request->merge(['portal' => 'admin']);
         } elseif ($site === 'client') {
             $request->merge(['portal' => 'client']);
@@ -284,7 +299,7 @@ class WebControllers extends Controller
 
         // Staff may sign in with their Staff ID; everyone else with e-mail.
         $user = User::where(function ($q) use ($loginInput) {
-            $q->where('email', mb_strtolower($loginInput))
+            $q->whereRaw('lower(email) = ?', [mb_strtolower($loginInput)])
                 ->orWhereRaw('upper(staff_id) = ?', [mb_strtoupper($loginInput)]);
         })->first();
 
@@ -299,14 +314,9 @@ class WebControllers extends Controller
             default  => true,
         };
 
+        // Same generic message as a bad password so the page never reveals which portal an account belongs to.
         if (!$allowedOnPortal) {
-            $message = match (true) {
-                $portal === 'client' && ($user->isAdmin() || $user->isStaff()) => 'This account signs in on the Admin & Staff site: '.PortalSites::staffBase().'/login',
-                $portal === 'admin' && $user->isTourist() => 'This account signs in on the Client site: '.PortalSites::clientBase().'/login',
-                default => 'This account cannot sign in on this page.',
-            };
-
-            return $reject($message);
+            return $reject('Invalid email or password. Please try again.');
         }
 
         if (!Auth::attempt(['email' => $user->email, 'password' => $request->input('password')], $request->boolean('remember'))) {
@@ -380,18 +390,7 @@ class WebControllers extends Controller
 
     public function register(Request $request)
     {
-        // Support both first_name + last_name or single name
-        if (!$request->filled('name') && ($request->filled('first_name') || $request->filled('last_name'))) {
-            $request->merge([
-                'name' => trim($request->input('first_name', '') . ' ' . $request->input('last_name', ''))
-            ]);
-        }
-
-        $request->validate([
-            'name'     => 'required|string|max:255',
-            'email'    => ['required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email')],
-            'phone'    => ['nullable', 'string', 'max:20', new \App\Rules\PhoneNumber],
-            'password' => 'required|string|min:8|confirmed',
+        $request->validate(SignupChecks::registrationRules(true) + [
             'avatar'   => 'nullable|image|max:2048',
         ]);
 
@@ -401,9 +400,9 @@ class WebControllers extends Controller
         }
 
         $user = User::create([
-            'name'     => $request->name,
-            'email'    => $request->email,
-            'phone'    => $request->phone,
+            'name'     => SignupChecks::joinName($request->first_name, $request->middle_name, $request->last_name),
+            'email'    => strtolower(trim($request->email)),
+            'phone'    => SignupChecks::normalizePhone($request->phone),
             'password' => Hash::make($request->password),
             'role'     => 'tourist',
             'avatar'   => $avatarPath,
@@ -442,7 +441,7 @@ class WebControllers extends Controller
         $request->validate([
             'token'    => 'required',
             'email'    => 'required|email',
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', 'confirmed', SignupChecks::password()],
         ]);
 
         $status = Password::reset(
@@ -460,7 +459,32 @@ class WebControllers extends Controller
     // ─── Booking Logic ────────────────────────────────────────
     public function bookingsIndex(Request $request)
     {
-        $query = Booking::with(['user', 'accommodationUnit', 'payment']);
+        // Extensions / Early-Late / Expirations are merged into All bookings.
+        $legacySection = (string) $request->query('section', 'all');
+        if (in_array($legacySection, ['extensions', 'schedule', 'expirations'], true)) {
+            return redirect()->route('bookings.index', array_filter([
+                'search' => $request->query('search'),
+                'status' => $request->query('status'),
+                'type' => $request->query('type'),
+                'focus' => $legacySection,
+            ]));
+        }
+
+        $section = 'all';
+        $tabCounts = $this->bookingTabCounts();
+        $focus = (string) $request->query('focus', '');
+        if (! in_array($focus, ['extensions', 'schedule', 'expirations'], true)) {
+            $focus = '';
+        }
+
+        $query = Booking::with([
+            'user' => fn ($q) => $q->withTrashed(),
+            'accommodationUnit',
+            'payment',
+            'extensions' => fn ($q) => $q->open()->latest('id'),
+            'scheduleRequests' => fn ($q) => $q->open()->latest('id'),
+            'holds' => fn ($q) => $q->where('status', ReservationHold::STATUS_ACTIVE)->orderBy('hold_expiration'),
+        ]);
 
         if ($request->filled('status')) {
             $stage = (string) $request->status;
@@ -477,7 +501,7 @@ class WebControllers extends Controller
                 $q->where('reference_no', 'like', "%{$search}%")
                   ->orWhere('guest_name_manual', 'like', "%{$search}%")
                   ->orWhere('guest_contact_manual', 'like', "%{$search}%")
-                  ->orWhereHas('user', fn($uq) => $uq->where('name', 'like', "%{$search}%")->orWhere('email', 'like', "%{$search}%"));
+                  ->orWhereHas('user', fn ($uq) => $uq->where('name', 'like', "%{$search}%")->orWhere('email', 'like', "%{$search}%"));
             });
         }
 
@@ -494,20 +518,141 @@ class WebControllers extends Controller
 
         $bookings = $query->orderBy('booking_date', 'desc')->paginate(15)->withQueryString();
         $tourists = User::where('role', 'tourist')->where('is_active', true)->orderBy('name')->get(['id', 'name', 'email', 'phone']);
-        $accommodationUnits = AccommodationUnit::where('is_available', true)->orderBy('unit_number')->get();
-        $exclusiveNightlyRate = app(BookingService::class)->exclusiveNightlyRate();
+        $accommodationUnits = AccommodationUnit::where('is_available', true)->orderBy('unit_number')->get(['id', 'unit_number', 'unit_type', 'variant', 'price_per_night', 'max_occupancy', 'is_available']);
+        $exclusiveNightlyRate = Cache::remember('exclusive_nightly_rate', 60, fn () => app(BookingService::class)->exclusiveNightlyRate());
+        $exclusiveBlockedRanges = Booking::exclusiveBlockedRanges();
+        $fullResortRanges = Booking::fullResortRanges();
+        $unitBookedRanges = [];
+        foreach ($accommodationUnits as $unit) {
+            $unitBookedRanges[(string) $unit->id] = Booking::getBookedDateRangesForUnit($unit->id);
+        }
 
-        return view('bookings.index', compact('bookings', 'tourists', 'accommodationUnits', 'exclusiveNightlyRate'));
+        $openExtensions = BookingExtension::query()
+            ->open()
+            ->with(['booking.user' => fn ($q) => $q->withTrashed(), 'originalUnit', 'requestedUnit', 'payment'])
+            ->latest('id')
+            ->limit(12)
+            ->get();
+        $openSchedule = BookingScheduleRequest::query()
+            ->open()
+            ->with(['booking.user' => fn ($q) => $q->withTrashed(), 'unit', 'payment'])
+            ->latest('id')
+            ->limit(12)
+            ->get();
+        $activeHolds = ReservationHold::query()
+            ->where('status', ReservationHold::STATUS_ACTIVE)
+            ->with(['booking.user' => fn ($q) => $q->withTrashed(), 'booking.payment', 'extension.payment', 'unit'])
+            ->orderBy('hold_expiration')
+            ->limit(12)
+            ->get();
+
+        return view('bookings.index', compact(
+            'bookings',
+            'tourists',
+            'accommodationUnits',
+            'exclusiveNightlyRate',
+            'exclusiveBlockedRanges',
+            'fullResortRanges',
+            'unitBookedRanges',
+            'section',
+            'tabCounts',
+            'focus',
+            'openExtensions',
+            'openSchedule',
+            'activeHolds'
+        ));
+    }
+
+    /** Open-queue badges for Bookings tabs (short cache so tab switches stay snappy). */
+    private function bookingTabCounts(): array
+    {
+        return Cache::remember('bookings.tab_counts', 20, function () {
+            $near = now()->addMinutes(max(5, \App\Support\BookingRules::expirationReminderMinutes()));
+
+            return [
+                'extensions' => BookingExtension::query()->open()->count(),
+                'schedule' => BookingScheduleRequest::query()->open()->count(),
+                'expirations' => ReservationHold::query()
+                    ->where('status', ReservationHold::STATUS_ACTIVE)
+                    ->whereBetween('hold_expiration', [now(), $near])
+                    ->count(),
+            ];
+        });
+    }
+
+    private function bookingsSectionExtensions(Request $request, string $section, array $tabCounts)
+    {
+        $status = $request->string('status')->toString();
+        $query = BookingExtension::query()
+            ->with(['booking.user' => fn ($q) => $q->withTrashed(), 'originalUnit', 'requestedUnit', 'payment', 'approver'])
+            ->latest('id');
+
+        if ($status !== '' && $status !== 'all') {
+            $query->where('status', $status);
+        }
+
+        $extensions = $query->paginate(20)->withQueryString();
+        $statusCounts = Cache::remember('bookings.extension_status_counts', 20, fn () => BookingExtension::query()
+            ->selectRaw('status, count(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status'));
+
+        return view('bookings.index', compact('extensions', 'status', 'statusCounts', 'section', 'tabCounts'));
+    }
+
+    private function bookingsSectionSchedule(Request $request, string $section, array $tabCounts)
+    {
+        $status = $request->string('status')->toString();
+        $type = $request->string('type')->toString();
+        $query = BookingScheduleRequest::query()
+            ->with(['booking.user' => fn ($q) => $q->withTrashed(), 'unit', 'payment', 'approver'])
+            ->latest('id');
+
+        if ($status !== '' && $status !== 'all') {
+            $query->where('status', $status);
+        }
+        if (in_array($type, [BookingScheduleRequest::TYPE_EARLY_CHECK_IN, BookingScheduleRequest::TYPE_LATE_CHECK_OUT], true)) {
+            $query->where('request_type', $type);
+        }
+
+        $requests = $query->paginate(20)->withQueryString();
+        $statusCounts = Cache::remember('bookings.schedule_status_counts', 20, fn () => BookingScheduleRequest::query()
+            ->selectRaw('status, count(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status'));
+
+        return view('bookings.index', compact('requests', 'status', 'type', 'statusCounts', 'section', 'tabCounts'));
+    }
+
+    private function bookingsSectionExpirations(Request $request, string $section, array $tabCounts)
+    {
+        $holds = ReservationHold::query()
+            ->with(['booking.user' => fn ($q) => $q->withTrashed(), 'booking.payment', 'extension.payment', 'unit'])
+            ->where(function ($q) {
+                $q->where('status', ReservationHold::STATUS_ACTIVE)
+                    ->orWhere('updated_at', '>=', now()->subDays(7));
+            })
+            ->latest('id')
+            ->limit(40)
+            ->get();
+
+        $events = ExpirationEvent::query()
+            ->with(['booking', 'extension'])
+            ->latest('id')
+            ->paginate(20)
+            ->withQueryString();
+
+        return view('bookings.index', compact('holds', 'events', 'section', 'tabCounts'));
     }
 
     private function walkInGuestRules(): array
     {
         return [
-            'first_name'  => 'exclude_unless:guest_type,walk_in|required|string|max:60',
-            'middle_name' => 'exclude_unless:guest_type,walk_in|nullable|string|max:60',
-            'last_name'   => 'exclude_unless:guest_type,walk_in|required|string|max:60',
-            'guest_phone' => ['exclude_unless:guest_type,walk_in', 'nullable', 'required_without:guest_email', 'regex:/^[0-9+()\-\s]{7,20}$/'],
-            'guest_email' => 'exclude_unless:guest_type,walk_in|nullable|required_without:guest_phone|email|max:120',
+            'first_name'  => ['exclude_unless:guest_type,walk_in', ...SignupChecks::namePartRules('first name', true, true)],
+            'middle_name' => ['exclude_unless:guest_type,walk_in', ...SignupChecks::namePartRules('middle name', false, true)],
+            'last_name'   => ['exclude_unless:guest_type,walk_in', ...SignupChecks::namePartRules('last name', true, true)],
+            'guest_phone' => ['exclude_unless:guest_type,walk_in', 'bail', 'nullable', 'required_without:guest_email', 'regex:/^[0-9+()\-\s]{7,20}$/', new \App\Rules\PhoneNumber],
+            'guest_email' => ['exclude_unless:guest_type,walk_in', 'bail', 'nullable', 'required_without:guest_phone', 'email', 'max:120', SignupChecks::emailCheck(null, true)],
         ];
     }
 
@@ -561,7 +706,12 @@ class WebControllers extends Controller
         }
 
         $unavailable = [];
-        foreach (AccommodationUnit::where('is_available', true)->get(['id']) as $unit) {
+        $holds = [];
+        foreach (AccommodationUnit::where('is_available', true)->get(['id', 'unit_type']) as $unit) {
+            if ($hourly && ! $unit->allowsHourly()) {
+                $unavailable[$unit->id] = 'Nights only';
+                continue;
+            }
             $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, null, $hourly ? $data['hour_start'] : null, $hours);
             if ($conflict) {
                 $unavailable[$unit->id] = $conflict->booking_type === 'special_resort'
@@ -569,10 +719,19 @@ class WebControllers extends Controller
                     : ($conflict->isHourly() && $conflict->time_slot
                         ? 'Booked ' . trim(preg_replace('/\s*\(.*\)$/', '', $conflict->time_slot))
                         : 'Booked');
+                continue;
+            }
+
+            if (! $hourly && BookingExtension::holdingUnit((int) $unit->id, $checkIn, $checkOut)->exists()) {
+                $unavailable[$unit->id] = 'Extension hold';
+                $holds[$unit->id] = 'extension_hold';
             }
         }
 
-        return response()->json(['unavailable' => (object) $unavailable]);
+        return response()->json([
+            'unavailable' => (object) $unavailable,
+            'holds' => (object) $holds,
+        ]);
     }
 
     public function manualBookingStore(Request $request)
@@ -589,12 +748,15 @@ class WebControllers extends Controller
             'check_out_date'        => 'nullable|date|after:booking_date',
             'hour_start'            => 'required_if:stay_type,hour|nullable|date_format:H:i',
             'hours_count'           => 'required_if:stay_type,hour|nullable|integer|min:1|max:12',
-            'guests_count'          => 'required|integer|min:1|max:200',
-            'payment_method'        => PaymentMethod::methodRule(),
-            'initial_status'        => 'required|in:pending,paid,checked_in',
+            'adults'                => 'nullable|integer|min:1|max:200',
+            'children'              => 'nullable|integer|min:0|max:200',
+            'guests_count'          => 'nullable|integer|min:1|max:200',
+            'payment_method'        => PaymentMethod::methodRule(true, true),
             'special_requests'      => 'nullable|string|max:1000',
             'activity_ids'          => 'nullable|array|max:12',
             'activity_ids.*'        => 'bail|integer|exists:resort_activities,id',
+            'activity_people'       => 'nullable|array|max:12',
+            'activity_people.*'     => 'nullable|integer|min:1|max:500',
         ], $this->walkInGuestMessages() + [
             'accommodation_unit_ids.required_without' => 'Choose at least one room or cottage.',
             'accommodation_unit_ids.*.distinct'       => 'The same room or cottage was chosen twice.',
@@ -605,50 +767,45 @@ class WebControllers extends Controller
             ->map(fn ($id) => (int) $id)->unique()->values();
         $units = AccommodationUnit::whereIn('id', $unitIds)->get()->sortBy(fn ($u) => $unitIds->search($u->id))->values();
 
-        $guestTotal = (int) $request->guests_count;
-        $capacityTotal = (int) $units->sum('max_occupancy');
-        if ($guestTotal < $units->count()) {
-            return back()->with('error', 'Enter at least one guest for each room or cottage.')->withInput();
+        // Prefer explicit adults/children; fall back to guests_count for older desk clients/tests.
+        $adults = (int) ($request->input('adults') ?: $request->input('guests_count') ?: 1);
+        $children = (int) ($request->input('children') ?: 0);
+        if ($adults < 1) {
+            return back()->withErrors(['adults' => 'Enter how many adults.'])->withInput();
         }
-        if ($guestTotal > $capacityTotal) {
-            return back()->with('error', "The selected rooms and cottages hold up to {$capacityTotal} guests in total.")->withInput();
-        }
-
-        // One guest per unit first, then fill each unit up to its capacity.
-        $remaining = $guestTotal - $units->count();
-        $guestSplit = $units->map(function ($unit) use (&$remaining) {
-            $extra = min($remaining, max(0, (int) $unit->max_occupancy - 1));
-            $remaining -= $extra;
-            return 1 + $extra;
-        });
+        $guestTotal = max(1, $adults + $children);
+        $request->merge(['guests_count' => $guestTotal, 'adults' => $adults, 'children' => $children]);
 
         $isRegistered = $request->guest_type === 'registered';
         $hourly = $request->input('stay_type') === 'hour';
         [$walkInName, $walkInContact] = $this->walkInGuestDetails($request);
 
         try {
-            $bookings = DB::transaction(fn () => $units->map(fn ($unit, $i) => app(BookingService::class)->createRegular([
-                'unit'                => $unit,
+            $bookings = app(BookingService::class)->createGroup($units->all(), [
                 'check_in'            => $request->booking_date,
                 'check_out'           => $hourly ? null : $request->check_out_date,
                 'stay_type'           => $hourly ? 'hour' : 'night',
                 'hour_start'          => $hourly ? $request->hour_start : null,
                 'hours_count'         => $hourly ? (int) $request->hours_count : null,
-                'guests_count'        => $guestSplit[$i],
+                'guests_count'        => $guestTotal,
+                'adults'              => $adults,
+                'children'            => $children,
                 'user_id'             => $isRegistered ? $request->user_id : null,
                 'guest_name_manual'   => $isRegistered ? null : $walkInName,
                 'guest_contact_manual'=> $isRegistered ? null : $walkInContact,
                 'special_requests'    => $request->special_requests,
-                'activity_ids'        => $i === 0 ? $request->input('activity_ids', []) : [],
-                'status'              => $request->initial_status,
+                'activity_ids'        => $request->input('activity_ids', []),
+                'activity_people'     => $request->input('activity_people', []),
+                'status'              => 'paid',
                 'booking_source'      => 'manual',
                 'payment_method'      => $request->payment_method,
                 'created_by'          => Auth::id(),
-            ])));
+            ]);
         } catch (BookingConflictException $e) {
             return back()->with('error', $e->getMessage())->withInput();
         }
 
+        $bookings = collect($bookings);
         foreach ($bookings as $i => $booking) {
             AuditLog::log('manual_booking_created', $booking, null, [
                 'created_by' => Auth::id(),
@@ -760,15 +917,12 @@ class WebControllers extends Controller
             'check_in'       => 'required|date',
             'check_out'      => 'required|date|after:check_in',
             'guests_count'   => 'required|integer|min:1|max:'.\App\Models\CapacitySchedule::visitorCap(),
-            'payment_method' => PaymentMethod::methodRule(),
-            'initial_status' => 'required|in:pending,paid,checked_in',
+            'payment_method' => PaymentMethod::methodRule(true, true),
             'occasion'       => ['required', 'string', 'max:120', function ($attribute, $value, $fail) {
                 if (! in_array($value, Booking::occasions(), true)) {
                     $fail('Choose an occasion from the list.');
                 }
             }],
-            'activity_ids'   => 'nullable|array|max:12',
-            'activity_ids.*' => 'bail|integer|exists:resort_activities,id',
             'special_requests' => 'nullable|string|max:1000',
         ], $this->walkInGuestMessages());
 
@@ -786,18 +940,13 @@ class WebControllers extends Controller
                 'guest_name_manual'   => $isRegistered ? null : $walkInName,
                 'guest_contact_manual'=> $isRegistered ? null : $walkInContact,
                 'special_requests'    => $notes,
-                'activity_ids'        => $request->input('activity_ids', []),
                 'payment_method'      => $request->payment_method,
                 'booking_source'      => 'manual',
                 'created_by'          => Auth::id(),
             ]);
 
-            if ($request->initial_status !== 'pending') {
-                $booking = app(BookingService::class)->approveSpecial($booking, Auth::id());
-                if ($request->initial_status === 'checked_in') {
-                    $booking = app(BookingService::class)->changeStatus($booking, Booking::STATUS_CHECKED_IN);
-                }
-            }
+            // Manual exclusive bookings are always approved on create.
+            $booking = app(BookingService::class)->approveSpecial($booking, Auth::id());
         } catch (BookingConflictException|InvalidBookingTransitionException $e) {
             return back()->with('error', $e->getMessage())->withInput();
         }
@@ -828,7 +977,7 @@ class WebControllers extends Controller
             'check_out'         => 'required|date|after:check_in',
             'guests_count'      => 'required|integer|min:1|max:'.\App\Models\CapacitySchedule::visitorCap(),
             'special_requests'  => 'nullable|string|max:1000',
-            'guest_name'        => 'nullable|string|max:150',
+            'guest_name'        => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
             'guest_contact'     => 'nullable|string|max:100',
         ]);
 
@@ -867,7 +1016,7 @@ class WebControllers extends Controller
             'check_out'        => 'nullable|required_with:check_in|date|after:check_in',
             'guests_count'     => 'required|integer|min:1|max:200',
             'special_requests' => 'nullable|string|max:1000',
-            'guest_name'       => 'nullable|string|max:150',
+            'guest_name'       => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
             'guest_contact'    => 'nullable|string|max:100',
         ], [
             'check_out.after' => 'Check-out must be after check-in.',
@@ -928,6 +1077,143 @@ class WebControllers extends Controller
         return back()->with('success', "Booking {$reference} was removed from the list.");
     }
 
+    public function bookingExtensionsIndex(Request $request)
+    {
+        return redirect()->route('bookings.index', array_merge(
+            $request->query(),
+            ['focus' => 'extensions']
+        ));
+    }
+
+    public function approveBookingExtension(Request $request, BookingExtension $extension)
+    {
+        try {
+            app(BookingExtensionService::class)->approve($extension, $request->user());
+        } catch (InvalidBookingTransitionException|BookingConflictException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        $this->forgetBookingTabCaches();
+
+        return back()->with('success', "Extension #{$extension->id} approved and applied.");
+    }
+
+    public function rejectBookingExtension(Request $request, BookingExtension $extension)
+    {
+        $data = $request->validate([
+            'rejection_reason' => 'nullable|string|max:500',
+        ]);
+
+        try {
+            app(BookingExtensionService::class)->reject(
+                $extension,
+                $request->user(),
+                $data['rejection_reason'] ?? null
+            );
+        } catch (InvalidBookingTransitionException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        $this->forgetBookingTabCaches();
+
+        return back()->with('success', "Extension #{$extension->id} was rejected. The original booking is unchanged.");
+    }
+
+    private function forgetBookingTabCaches(): void
+    {
+        Cache::forget('bookings.tab_counts');
+        Cache::forget('bookings.extension_status_counts');
+        Cache::forget('bookings.schedule_status_counts');
+        \App\Support\Realtime::bumpBookings();
+    }
+
+    public function bookingScheduleRequestsIndex(Request $request)
+    {
+        return redirect()->route('bookings.index', array_merge(
+            $request->query(),
+            ['focus' => 'schedule']
+        ));
+    }
+
+    public function approveBookingScheduleRequest(Request $request, BookingScheduleRequest $scheduleRequest)
+    {
+        $data = $request->validate([
+            'suggested_time' => 'nullable|string|max:20',
+        ]);
+
+        try {
+            app(BookingScheduleRequestService::class)->approve(
+                $scheduleRequest,
+                $request->user(),
+                $data['suggested_time'] ?? null
+            );
+        } catch (InvalidBookingTransitionException|BookingConflictException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        $this->forgetBookingTabCaches();
+
+        return back()->with('success', "{$scheduleRequest->typeLabel()} #{$scheduleRequest->id} approved and applied.");
+    }
+
+    public function rejectBookingScheduleRequest(Request $request, BookingScheduleRequest $scheduleRequest)
+    {
+        $data = $request->validate([
+            'rejection_reason' => 'nullable|string|max:500',
+        ]);
+
+        try {
+            app(BookingScheduleRequestService::class)->reject(
+                $scheduleRequest,
+                $request->user(),
+                $data['rejection_reason'] ?? null
+            );
+        } catch (InvalidBookingTransitionException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        $this->forgetBookingTabCaches();
+
+        return back()->with('success', "{$scheduleRequest->typeLabel()} #{$scheduleRequest->id} was rejected. The original schedule is unchanged.");
+    }
+
+    public function bookingExpirationsIndex(Request $request)
+    {
+        return redirect()->route('bookings.index', array_merge(
+            $request->query(),
+            ['focus' => 'expirations']
+        ));
+    }
+
+    public function runBookingExpirations(Request $request)
+    {
+        $result = app(ExpirationService::class)->processDue();
+
+        $this->forgetBookingTabCaches();
+
+        return back()->with('success', sprintf(
+            'Expiration run finished: %d booking(s), %d extension(s), %d reminder(s), %d hold(s) swept.',
+            $result['bookings'],
+            $result['extensions'],
+            $result['reminders'],
+            $result['holds_released']
+        ));
+    }
+
+    public function releaseReservationHold(Request $request, ReservationHold $hold)
+    {
+        $data = $request->validate(['reason' => 'nullable|string|max:255']);
+        try {
+            app(ExpirationService::class)->manualReleaseHold($hold, $request->user(), $data['reason'] ?? null);
+        } catch (\Throwable $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        $this->forgetBookingTabCaches();
+
+        return back()->with('success', "Hold #{$hold->id} released.");
+    }
+
     // ─── Payment Logic ────────────────────────────────────────
     public function paymentsIndex(Request $request)
     {
@@ -964,7 +1250,7 @@ class WebControllers extends Controller
         $totalSuccess = round((float) $base()->where('status', 'success')->sum('amount'), 2);
         $statusCounts = $base()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
         $gatewayCounts = $base()->selectRaw('gateway, count(*) as total')->groupBy('gateway')->pluck('total', 'gateway');
-        $paymentMethods = PaymentMethod::catalog();
+        $paymentMethods = PaymentMethod::withGateways();
 
         $pending = $base()->where('status', 'pending')->get(['id', 'amount', 'proof_path', 'transaction_id']);
         $toReview = $pending->filter(fn (Payment $payment) => $payment->proof_path || $payment->guestReference());
@@ -987,12 +1273,17 @@ class WebControllers extends Controller
 
     public function paymentShow(Payment $payment)
     {
+        $payment = app(\App\Services\XenditService::class)->syncQuietly($payment);
         $payment->load(['booking.user', 'booking.accommodationUnit']);
         return view('payments.show', compact('payment'));
     }
 
     public function approvePayment(Payment $payment)
     {
+        if ($payment->isCashStyle()) {
+            return back()->with('error', 'Cash on Arrival must be recorded with “Record cash payment” after the money is received.');
+        }
+
         try {
             $payment = app(BookingService::class)->approvePayment($payment);
         } catch (InvalidBookingTransitionException $e) {
@@ -1009,30 +1300,84 @@ class WebControllers extends Controller
             );
         }
 
+        broadcast(new \App\Events\PaymentReceived($payment->fresh('booking')));
+
         return back()->with('success', 'Payment approved successfully.');
     }
 
-    public function rejectPayment(Payment $payment)
+    public function collectCash(Request $request, Payment $payment)
     {
-        $payment = app(BookingService::class)->rejectPayment($payment);
+        $data = $request->validate([
+            'cash_amount' => 'required|numeric|min:0.01',
+            'cash_reference' => 'nullable|string|max:100',
+            'cash_remarks' => 'nullable|string|max:500',
+            'cash_received_confirm' => 'accepted',
+        ], [
+            'cash_amount.required' => 'Enter how much cash was received.',
+            'cash_amount.min' => 'The amount must be more than ₱0.',
+            'cash_received_confirm.accepted' => 'Confirm that the cash was physically received before saving.',
+        ]);
+
+        try {
+            $payment = app(BookingService::class)->collectCashPayment(
+                $payment->loadMissing('booking'),
+                (float) $data['cash_amount'],
+                $data['cash_reference'] ?? null,
+                $data['cash_remarks'] ?? null,
+                $request->user(),
+                true
+            );
+        } catch (InvalidBookingTransitionException $e) {
+            return back()->withErrors(['cash_amount' => $e->getMessage()])->withInput();
+        }
+
+        $collected = $payment->amountCollected();
+        $stayTotal = round((float) (($payment->metadata['stay_total'] ?? null) ?: ($payment->booking->total_amount ?? $collected)), 2);
+        $left = max(0, round($stayTotal - $collected, 2));
+
+        broadcast(new \App\Events\PaymentReceived($payment->fresh('booking')));
+
+        return back()->with('success', '₱' . number_format((float) $data['cash_amount'], 2) . ' cash recorded for ' . ($payment->booking->reference_no ?? 'this booking') . '.'
+            . ($left > 0 ? ' ₱' . number_format($left, 2) . ' remaining balance.' : ' Payment is fully paid.'));
+    }
+
+    public function rejectPayment(Request $request, Payment $payment)
+    {
+        $data = $request->validate([
+            'ask_again' => 'nullable|boolean',
+            'reason' => 'nullable|string|max:300',
+        ]);
+        $reason = trim((string) ($data['reason'] ?? ''));
+        $payment = app(BookingService::class)->rejectPayment($payment, $request->boolean('ask_again'), $reason);
         $booking = $payment->booking;
         $cancelled = $booking?->status === Booking::STATUS_CANCELLED;
+        $askedAgain = ($payment->metadata['proof_status'] ?? '') === 'rejected' && ! $cancelled;
 
         if ($booking?->user_id) {
             \App\Models\NotificationModel::notifyUser(
                 $booking->user_id,
                 'payment',
-                $cancelled ? 'Payment declined, booking cancelled' : 'Payment Proof Verification Issue',
-                $cancelled
-                    ? "Your payment for booking {$booking->reference_no} could not be verified, so the booking was cancelled. If you already sent money, the resort will contact you about a refund. You can book again anytime."
-                    : "Your payment proof for booking {$booking->reference_no} could not be verified. Please re-upload a clear receipt or contact the front desk.",
+                match (true) {
+                    $cancelled => 'Payment declined, booking cancelled',
+                    $askedAgain => 'Please send your payment proof again',
+                    default => 'Payment Proof Verification Issue',
+                },
+                match (true) {
+                    $cancelled => "Your payment for booking {$booking->reference_no} could not be verified, so the booking was cancelled. If you already sent money, the resort will contact you about a refund. You can book again anytime.",
+                    $askedAgain => "We could not verify the payment for booking {$booking->reference_no}."
+                        .($reason !== '' ? " Reason: {$reason}." : '')
+                        .' Open My Bookings and send the correct reference number and receipt again.',
+                    default => "Your payment proof for booking {$booking->reference_no} could not be verified. Please re-upload a clear receipt or contact the front desk.",
+                },
                 ['booking_id' => $payment->booking_id, 'payment_id' => $payment->id]
             );
         }
 
-        return back()->with('success', $cancelled
-            ? "Payment declined. Booking {$booking->reference_no} was cancelled and its room or cottage is free again."
-            : 'Payment declined.');
+        return back()->with('success', match (true) {
+            $cancelled => "Payment declined. Booking {$booking->reference_no} was cancelled and its room or cottage is free again.",
+            $askedAgain => "Payment proof sent back. The guest was asked to send the correct reference number and receipt for {$booking->reference_no}.",
+            default => 'Payment declined.',
+        });
     }
 
     public function refundPayment(Request $request, Payment $payment)
@@ -1045,6 +1390,15 @@ class WebControllers extends Controller
             'refund_amount.required' => 'Enter how much you refunded.',
             'refund_amount.min' => 'The refund must be more than ₱0.',
         ]);
+
+        $eligibility = app(\App\Services\RefundEligibilityService::class)->evaluate(
+            $payment,
+            (float) $data['refund_amount'],
+            $request->user()
+        );
+        if (! $eligibility['eligible']) {
+            return back()->withErrors(['refund_amount' => $eligibility['reason']])->withInput();
+        }
 
         try {
             $payment = app(BookingService::class)->refundPayment(
@@ -1098,9 +1452,52 @@ class WebControllers extends Controller
     // ─── AI Chatbot Operations & Knowledge Base ───────────────
     public function chatbotIndex()
     {
-        $logs              = ChatbotLog::with('user')->latest()->paginate(15);
-        $totalInteractions = ChatbotLog::count();
-        $todayInteractions = ChatbotLog::whereDate('created_at', today())->count();
+        $user = auth()->user();
+        $canManageBot = $user->isAdmin() || $user->hasPermission('chatbot', 'manage');
+        $tab = in_array(request('tab'), ['replies', 'assistant', 'knowledge', 'history'], true) ? request('tab') : 'chats';
+        if ($tab === 'knowledge') {
+            $tab = 'assistant';
+        }
+        if ($tab === 'history' && ! $user->isAdmin()) {
+            $tab = 'chats';
+        }
+        if ($tab === 'assistant' && ! $user->isAdmin() && ! $canManageBot) {
+            $tab = 'chats';
+        }
+
+        $historyGroup = in_array(request('group'), ['clients', 'staff'], true) ? request('group') : 'clients';
+        $clientCount = 0;
+        $staffCount = 0;
+        $conversations = ChatbotConversation::query()->whereRaw('0 = 1')->paginate(15);
+        $logs = $conversations; // blade/compat alias while UI migrates to conversation list
+        if ($tab === 'history' && $user->isAdmin()) {
+            $clientCount = ChatbotConversation::fromClients()->count();
+            $staffCount = ChatbotConversation::fromStaff()->count();
+            $conversations = ($historyGroup === 'staff'
+                ? ChatbotConversation::fromStaff()
+                : ChatbotConversation::fromClients()
+            )->with('user')
+                ->withCount('messages')
+                ->orderByDesc('last_message_at')
+                ->orderByDesc('id')
+                ->paginate(15)
+                ->withQueryString();
+            $logs = $conversations;
+        } elseif ($tab === 'chats') {
+            // Own conversations for the signed-in tester (admin/staff).
+            $conversations = ChatbotConversation::query()
+                ->where('user_id', $user->id)
+                ->with('user')
+                ->withCount('messages')
+                ->orderByDesc('last_message_at')
+                ->orderByDesc('id')
+                ->paginate(15);
+            $logs = $conversations;
+        }
+
+        $totalInteractions = ChatbotConversation::count();
+        $historyTotal = ChatbotConversation::fromClients()->count() + ChatbotConversation::fromStaff()->count();
+        $todayInteractions = ChatbotMessage::whereDate('created_at', today())->where('sender', 'user')->count();
         $geminiConfigured  = app(\App\Services\GeminiAIService::class)->isConfigured();
         $geminiModel       = config('services.gemini.model', 'gemini-3.6-flash');
 
@@ -1122,9 +1519,25 @@ class WebControllers extends Controller
         $currCap        = $cap ? $cap->current_count : 0;
         $remainingSlots = max(0, $maxCap - $currCap);
 
+        $replyCount = ChatbotIntent::count();
+        $replies = $tab === 'replies' ? ChatbotIntent::orderBy('category')->orderBy('keyword')->get() : collect();
+        $chatbotConfig = $tab === 'assistant' ? ChatbotConfig::current() : null;
+        $aiProviders = ($tab === 'assistant' && $user->isAdmin()) ? app(ChatbotAIService::class)->getProviders() : [];
+
         return view('chatbot.index', compact(
+            'tab',
+            'historyGroup',
+            'clientCount',
+            'staffCount',
+            'canManageBot',
+            'replyCount',
+            'replies',
+            'chatbotConfig',
+            'aiProviders',
             'logs',
+            'conversations',
             'totalInteractions',
+            'historyTotal',
             'todayInteractions',
             'geminiConfigured',
             'geminiModel',
@@ -1158,20 +1571,49 @@ class WebControllers extends Controller
         SystemSetting::set('chatbot_announcement', trim($request->input('chatbot_announcement', '')));
         SystemSetting::set('chatbot_chips', trim($request->input('chatbot_chips', '')));
 
-        return redirect()->route('chatbot.index')->with('success', 'AI Chatbot knowledge base and instructions updated successfully.');
+        return redirect()->route('chatbot.index', ['tab' => 'assistant'])
+            ->with('success', 'AI Chatbot knowledge base and instructions updated successfully.');
     }
 
     public function chatbotClearLogs()
     {
-        ChatbotLog::truncate();
-        return redirect()->route('chatbot.index')->with('success', 'Chatbot conversation logs cleared successfully.');
+        ChatbotMessage::query()->delete();
+        ChatbotConversation::query()->delete();
+        if (\Illuminate\Support\Facades\Schema::hasTable('chatbot_logs')) {
+            ChatbotLog::query()->delete();
+        }
+        $tab = auth()->user()?->isAdmin() && request('tab') === 'history' ? 'history' : null;
+
+        return redirect()->route('chatbot.index', array_filter(['tab' => $tab]))
+            ->with('success', 'Chatbot conversations cleared successfully.');
     }
 
     public function chatbotDeleteLog(ChatbotLog $log)
     {
         $log->delete();
+        $params = [];
+        if (auth()->user()?->isAdmin() && request('tab') === 'history') {
+            $params['tab'] = 'history';
+            if (in_array(request('group'), ['clients', 'staff'], true)) {
+                $params['group'] = request('group');
+            }
+        }
 
-        return redirect()->route('chatbot.index')->with('success', 'That chat was deleted.');
+        return redirect()->route('chatbot.index', $params)->with('success', 'That chat was deleted.');
+    }
+
+    public function chatbotDestroyConversation(ChatbotConversation $conversation)
+    {
+        $conversation->delete();
+        $params = [];
+        if (auth()->user()?->isAdmin() && request('tab') === 'history') {
+            $params['tab'] = 'history';
+            if (in_array(request('group'), ['clients', 'staff'], true)) {
+                $params['group'] = request('group');
+            }
+        }
+
+        return redirect()->route('chatbot.index', $params)->with('success', 'That conversation was deleted.');
     }
 
     public function chatbotStore(Request $request)
@@ -1180,18 +1622,19 @@ class WebControllers extends Controller
             'keyword'  => 'required|string|max:255',
             'category' => 'required|in:' . implode(',', ChatbotIntent::CATEGORIES),
             'response' => 'required|string|max:2000',
+            'is_active' => 'nullable|boolean',
         ]);
 
         $intent = ChatbotIntent::create([
             'keyword'   => $request->keyword,
             'category'  => $request->category,
             'response'  => $request->response,
-            'is_active' => true,
+            'is_active' => $request->boolean('is_active', true),
         ]);
 
         AuditLog::log('chatbot_intent_created', $intent, null, $intent->toArray());
 
-        return redirect()->route('chatbot.index')->with('success', 'Intent created successfully.');
+        return redirect()->route('chatbot.index', ['tab' => 'replies'])->with('success', 'Chat reply added.');
     }
 
     public function chatbotUpdate(Request $request, ChatbotIntent $intent)
@@ -1213,7 +1656,7 @@ class WebControllers extends Controller
 
         AuditLog::log('chatbot_intent_updated', $intent, $oldValues, $intent->toArray());
 
-        return redirect()->route('chatbot.index')->with('success', 'Intent updated successfully.');
+        return redirect()->route('chatbot.index', ['tab' => 'replies'])->with('success', 'Chat reply updated.');
     }
 
     public function chatbotDestroy(ChatbotIntent $intent)
@@ -1222,7 +1665,7 @@ class WebControllers extends Controller
         $intent->delete();
         AuditLog::log('chatbot_intent_deleted', null, $oldValues, null);
 
-        return redirect()->route('chatbot.index')->with('success', 'Intent deleted successfully.');
+        return redirect()->route('chatbot.index', ['tab' => 'replies'])->with('success', 'Chat reply removed.');
     }
 
     // ─── Tour Logic ───────────────────────────────────────────
@@ -1708,8 +2151,8 @@ class WebControllers extends Controller
 
         $revenueRange = $from && $to
             ? ($from->isSameDay($to)
-                ? $from->format('M j, Y')
-                : $from->format('M j, Y').' – '.$to->format('M j, Y'))
+                ? $from->format('M/j/y')
+                : $from->format('M/j/y').' – '.$to->format('M/j/y'))
             : 'All recorded activity';
 
         $revenueChartTitle = match ($period) {
@@ -1810,7 +2253,7 @@ class WebControllers extends Controller
         if ($group === 'day' && $from && $to) {
             for ($cursor = $from->copy()->startOfDay(); $cursor->lte($to); $cursor->addDay()) {
                 $key = $cursor->format('Y-m-d');
-                $points[] = (object) ['month' => $cursor->format('M j'), 'total' => (float) ($rows[$key] ?? 0)];
+                $points[] = (object) ['month' => $cursor->format('M/j/y'), 'total' => (float) ($rows[$key] ?? 0)];
             }
         } elseif ($from && $to) {
             for ($cursor = $from->copy()->startOfMonth(); $cursor->lte($to); $cursor->addMonth()) {
@@ -2083,10 +2526,10 @@ class WebControllers extends Controller
     public function userStore(Request $request)
     {
         $request->validate([
-            'name'     => 'required|string|max:255',
-            'email'    => ['required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email')],
+            'name'     => SignupChecks::nameRules(true, null, true),
+            'email'    => ['bail', 'required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email'), SignupChecks::emailCheck(null, true)],
             'phone'    => ['nullable', 'string', 'max:20', new \App\Rules\PhoneNumber],
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', 'confirmed', SignupChecks::password()],
             'role'     => 'required|in:admin,staff,tourist',
         ]);
 
@@ -2146,12 +2589,12 @@ class WebControllers extends Controller
     public function userUpdate(Request $request, User $user)
     {
         $request->validate([
-            'name'      => 'required|string|max:255',
-            'email'     => ['required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email', $user->id)],
-            'phone'     => ['nullable', 'string', 'max:20', new \App\Rules\PhoneNumber],
+            'name'      => SignupChecks::nameRules(true, $user->name, true),
+            'email'     => ['bail', 'required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email', $user->id), SignupChecks::emailCheck($user->email, true)],
+            'phone'     => ['nullable', 'string', 'max:20', SignupChecks::ifChanged($user->phone, new \App\Rules\PhoneNumber)],
             'role'      => 'required|in:admin,staff,tourist',
             'is_active' => 'nullable|boolean',
-            'password'  => 'nullable|string|min:8|confirmed',
+            'password'  => ['nullable', 'string', 'confirmed', SignupChecks::password()],
         ]);
 
         if ($user->id === auth()->id() && !$request->boolean('is_active', false)) {
@@ -2181,7 +2624,7 @@ class WebControllers extends Controller
         ];
 
         if ($request->filled('password')) {
-            $request->validate(['password' => 'string|min:8|confirmed']);
+            $request->validate(['password' => ['string', 'confirmed', SignupChecks::password()]]);
             $updateData['password'] = Hash::make($request->password);
         }
 
@@ -2219,14 +2662,31 @@ class WebControllers extends Controller
         $userName = $user->name;
         try {
             AuditLog::log('user_deleted', $user, null, ['user_id' => $user->id, 'deleted_by' => auth()->id()]);
-            $user->eraseFromDatabase();
+            $user->retire();
         } catch (\Throwable $e) {
             report($e);
 
             return $returnTo->with('error', "Account for \"{$userName}\" could not be removed. Try again.");
         }
 
-        return $returnTo->with('success', "Account for \"{$userName}\" was deleted from the database.");
+        return $returnTo->with('success', "Account for \"{$userName}\" was deleted. Its bookings and payments stay in the records.");
+    }
+
+    /** Brings back a deleted account. It stays suspended until an admin activates it. */
+    public function userRestore(int $id)
+    {
+        $user = User::onlyTrashed()->findOrFail($id);
+
+        if (User::where('email', $user->email)->exists()) {
+            return redirect()->route('maintenance.section', ['section' => 'accounts', 'status' => 'deleted'])
+                ->with('error', "Another account already uses {$user->email}, so \"{$user->name}\" cannot be restored.");
+        }
+
+        $user->restore();
+        AuditLog::log('user_restored', $user, null, ['user_id' => $user->id, 'restored_by' => auth()->id()]);
+
+        return redirect()->route('maintenance.section', ['section' => 'accounts', 'search' => $user->email])
+            ->with('success', "Account for \"{$user->name}\" was restored. It stays suspended until you activate it.");
     }
 
     public function userToggleStatus(User $user)
@@ -2253,7 +2713,7 @@ class WebControllers extends Controller
     public function userResetPassword(Request $request, User $user)
     {
         $request->validate([
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', 'confirmed', SignupChecks::password()],
         ]);
 
         $user->update([
@@ -2270,13 +2730,19 @@ class WebControllers extends Controller
     public function profileShow()
     {
         $user = auth()->user();
+        $verifier = app(AccountChangeVerifier::class);
+        $pending = [
+            'pendingContact'  => $verifier->describe($user, 'contact'),
+            'pendingPassword' => $verifier->describe($user, 'password'),
+        ];
+
         if ($user && $user->isTourist()) {
-            return view('profile.client', [
+            return view('profile.client', $pending + [
                 'resortInfo' => $this->clientResortInfo(),
             ]);
         }
 
-        return view('profile.show');
+        return view('profile.show', $pending);
     }
 
     /** Contact details the public client layout needs in the nav, footer, and chatbot. */
@@ -2294,6 +2760,7 @@ class WebControllers extends Controller
             'name'        => setting('resort_name', 'Talisay Beach Resort'),
             'email'       => setting('contact_email', 'info@talisayresort.com'),
             'phone'       => setting('contact_phone', ''),
+            'hotline'     => \App\Support\ResortPolicy::hotline(),
             'address'     => setting('resort_address', 'Barangay Maslug, Baybay City, Leyte'),
             'opens'       => $clock(setting('opening_time', '06:00'), '6:00 AM'),
             'closes'      => $clock(setting('closing_time', '22:00'), '10:00 PM'),
@@ -2308,13 +2775,13 @@ class WebControllers extends Controller
         $user = $request->user();
 
         $request->validate([
-            'name'   => 'required|string|max:255',
-            'email'  => ['required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email', $user->id)],
-            'phone'  => ['nullable', 'string', 'max:20', new \App\Rules\PhoneNumber],
+            'name'   => SignupChecks::nameRules(true, $user->name),
+            'email'  => ['bail', 'required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email', $user->id), SignupChecks::emailCheck($user->email)],
+            'phone'  => ['nullable', 'string', 'max:20', SignupChecks::ifChanged($user->phone, new \App\Rules\PhoneNumber)],
             'avatar' => 'nullable|image|max:2048',
         ]);
 
-        $data = $request->only('name', 'email', 'phone');
+        $data = $request->only('name');
 
         if ($request->hasFile('avatar')) {
             if ($user->avatar) {
@@ -2325,7 +2792,42 @@ class WebControllers extends Controller
 
         $user->update($data);
 
+        $verifier = app(AccountChangeVerifier::class);
+        $pending = $verifier->startContact($user, $request->only('email', 'phone'));
+        if ($pending) {
+            return back()->with('code_for', 'contact')->with('success', 'Profile saved. To finish changing your '.$verifier->what('contact', $pending->payload)
+                .', enter the 6-digit code we emailed to '.AccountChangeVerifier::mask($pending->sent_to).'.');
+        }
+
         return back()->with('success', 'Profile updated successfully.');
+    }
+
+    public function profileVerifyChange(Request $request)
+    {
+        $data = $request->validate([
+            'purpose' => 'required|in:'.implode(',', AccountChangeVerifier::PURPOSES),
+            'code'    => 'required|string|max:12',
+        ], ['code.required' => 'Enter the 6-digit code from the email.']);
+
+        $what = app(AccountChangeVerifier::class)->confirm($request->user(), $data['purpose'], $data['code']);
+
+        return redirect()->route('profile.show')->with('success', 'Your '.$what.' '.(str_contains($what, ' and ') ? 'were' : 'was').' changed.');
+    }
+
+    public function profileResendCode(Request $request)
+    {
+        $data = $request->validate(['purpose' => 'required|in:'.implode(',', AccountChangeVerifier::PURPOSES)]);
+        $row = app(AccountChangeVerifier::class)->resend($request->user(), $data['purpose']);
+
+        return back()->with('code_for', $data['purpose'])->with('success', 'A new code was sent to '.AccountChangeVerifier::mask($row->sent_to).'.');
+    }
+
+    public function profileCancelChange(Request $request)
+    {
+        $data = $request->validate(['purpose' => 'required|in:'.implode(',', AccountChangeVerifier::PURPOSES)]);
+        app(AccountChangeVerifier::class)->cancel($request->user(), $data['purpose']);
+
+        return back()->with('success', $data['purpose'] === 'password' ? 'The password change was cancelled.' : 'The email and phone change was cancelled.');
     }
 
     public function profileDestroyAvatar(Request $request)
@@ -2346,16 +2848,12 @@ class WebControllers extends Controller
 
         $request->validate([
             'current_password' => 'bail|required|string|current_password',
-            'password'         => 'required|string|min:8|confirmed',
+            'password'         => ['required', 'string', 'confirmed', SignupChecks::password()],
         ]);
 
-        $user->update([
-            'password' => Hash::make($request->password),
-        ]);
+        $pending = app(AccountChangeVerifier::class)->startPassword($user, $request->password);
 
-        AuditLog::log('password_changed', $user);
-
-        return back()->with('success', 'Password updated successfully.');
+        return back()->with('code_for', 'password')->with('success', 'To finish changing your password, enter the 6-digit code we emailed to '.AccountChangeVerifier::mask($pending->sent_to).'.');
     }
 
     // ─── Settings Logic ───────────────────────────────────────
@@ -2369,7 +2867,7 @@ class WebControllers extends Controller
         $request = $request ?? request();
         $settings = SystemSetting::all()->pluck('value', 'key');
 
-        $query = User::query();
+        $query = $request->input('status') === 'deleted' ? User::onlyTrashed() : User::query();
 
         if ($request->filled('search')) {
             $search = $request->search;
@@ -2384,7 +2882,7 @@ class WebControllers extends Controller
             $query->where('role', $request->role);
         }
 
-        if ($request->filled('status')) {
+        if ($request->filled('status') && $request->status !== 'deleted') {
             $query->where('is_active', $request->status === 'active');
         }
 
@@ -2396,13 +2894,13 @@ class WebControllers extends Controller
         $touristCount  = User::where('role', 'tourist')->count();
         $activeCount   = User::where('is_active', true)->count();
         $inactiveCount = User::where('is_active', false)->count();
+        $deletedCount  = User::onlyTrashed()->count();
 
         $chatbotConfig = ChatbotConfig::current();
         /** @var ChatbotAIService $aiService */
         $aiService = app(ChatbotAIService::class);
         $aiProviders = $aiService->getProviders();
-
-        $galleryPhotos = GalleryPhoto::query()->orderBy('sort_order')->orderBy('id')->get();
+        $taxConfig = app(\App\Services\Tax\TaxConfigurationService::class)->current();
 
         return compact(
             'settings',
@@ -2413,9 +2911,10 @@ class WebControllers extends Controller
             'touristCount',
             'activeCount',
             'inactiveCount',
+            'deletedCount',
             'chatbotConfig',
             'aiProviders',
-            'galleryPhotos'
+            'taxConfig'
         );
     }
 
@@ -2423,10 +2922,26 @@ class WebControllers extends Controller
     {
         $request->validate(SystemSetting::validationRules(), SystemSetting::validationMessages());
 
+        $incoming = $request->input('settings', []);
+        $opens = $incoming['opening_time'] ?? SystemSetting::get('opening_time', '06:00');
+        $closes = $incoming['closing_time'] ?? SystemSetting::get('closing_time', '22:00');
+        if ((isset($incoming['opening_time']) || isset($incoming['closing_time'])) && (string) $closes <= (string) $opens) {
+            return back()->withErrors(['settings.closing_time' => 'Closing time must be later than opening time.'])->withInput();
+        }
+        $fullHours = (int) ($incoming['full_refund_hours'] ?? SystemSetting::get('full_refund_hours', 48));
+        $lateHours = (int) ($incoming['late_refund_hours'] ?? SystemSetting::get('late_refund_hours', 24));
+        if ((isset($incoming['full_refund_hours']) || isset($incoming['late_refund_hours'])) && $lateHours >= $fullHours) {
+            return back()->withErrors(['settings.late_refund_hours' => 'The partial refund window must be shorter than the full refund cutoff.'])->withInput();
+        }
+
         $secretKeys = ['stripe_secret', 'stripe_webhook_secret'];
+        $clearable  = ['public_hotline', 'cancellation_policy_note', 'resort_policies', 'terms_extra', 'about_story', 'about_vision', 'about_mission', 'access_instructions'];
         $saved      = [];
 
-        foreach ($request->input('settings', []) as $key => $value) {
+        foreach ($incoming as $key => $value) {
+            if ($value === null && in_array($key, $clearable, true)) {
+                $value = '';
+            }
             if ($value === null) {
                 continue;
             }
@@ -2448,7 +2963,13 @@ class WebControllers extends Controller
 
         AuditLog::log('settings_updated', null, null, $saved);
 
-        return back()->with('success', __('Settings updated successfully.'));
+        $tab = (string) $request->input('tab', '');
+        $allowedTabs = ['appearance', 'resort', 'property', 'hours', 'arrivals', 'holds', 'requests', 'engine', 'policies', 'privacy', 'notices'];
+        if (! in_array($tab, $allowedTabs, true)) {
+            $tab = 'property';
+        }
+
+        return redirect()->route('settings.index', ['tab' => $tab])->with('success', __('Settings updated successfully.'));
     }
 
     public function settingsUpdateChatbot(Request $request)
@@ -2465,57 +2986,70 @@ class WebControllers extends Controller
             'system_prompt'     => 'nullable|string|max:5000',
             'welcome_message'   => 'nullable|string|max:1000',
             'fallback_message'  => 'nullable|string|max:1000',
+            'chatbot_persona'      => 'nullable|string|max:1000',
+            'chatbot_custom_rules' => 'nullable|string|max:3000',
+            'chatbot_announcement' => 'nullable|string|max:1000',
+            'chatbot_chips'        => 'nullable|string|max:500',
         ]);
+
+        $user = auth()->user();
+        $isAdmin = $user?->isAdmin() ?? false;
+        $canManage = $isAdmin || ($user?->hasPermission('chatbot', 'manage') ?? false);
+        if (! $canManage) {
+            abort(403);
+        }
 
         $config = ChatbotConfig::current();
 
-        $data = [
-            'provider'          => $request->provider,
-            'model'             => trim($request->model),
-            'api_endpoint'      => $request->api_endpoint ? trim($request->api_endpoint) : null,
-            'temperature'       => (float) $request->temperature,
-            'max_tokens'        => (int) $request->max_tokens,
-            'is_enabled'        => $request->boolean('is_enabled', false),
-            'response_language' => $request->response_language,
-            'personality'       => $request->personality,
-            'system_prompt'     => $request->system_prompt,
-            'welcome_message'   => $request->welcome_message,
-            'fallback_message'  => $request->fallback_message,
-        ];
+        if ($isAdmin) {
+            $data = [
+                'provider'          => $request->provider,
+                'model'             => trim($request->model),
+                'api_endpoint'      => $request->api_endpoint ? trim($request->api_endpoint) : null,
+                'temperature'       => (float) $request->temperature,
+                'max_tokens'        => (int) $request->max_tokens,
+                'is_enabled'        => $request->boolean('is_enabled', false),
+                'response_language' => $request->response_language,
+                'personality'       => $request->personality,
+                'system_prompt'     => $request->system_prompt,
+                'welcome_message'   => $request->welcome_message,
+                'fallback_message'  => $request->fallback_message,
+            ];
 
-        \App\Models\SystemSetting::set('ai_hide_contacts', $request->boolean('hide_contacts') ? '1' : '0');
+            \App\Models\SystemSetting::set('ai_hide_contacts', $request->boolean('hide_contacts') ? '1' : '0');
 
-        // API Key logic:
-        if ($request->boolean('remove_api_key')) {
-            $data['api_key'] = null;
-        } elseif ($request->filled('api_key')) {
-            $newKey = trim($request->api_key);
-            // Ignore placeholder bullet mask
-            if (!str_contains($newKey, '••••')) {
-                $data['api_key'] = $newKey;
+            if ($request->boolean('remove_api_key')) {
+                $data['api_key'] = null;
+            } elseif ($request->filled('api_key')) {
+                $newKey = trim($request->api_key);
+                if (! str_contains($newKey, '••••')) {
+                    $data['api_key'] = $newKey;
+                }
+            }
+
+            $config->update($data);
+
+            if ($request->filled('welcome_message')) {
+                SystemSetting::set('chatbot_welcome', $request->welcome_message);
+            }
+            if ($request->filled('fallback_message')) {
+                SystemSetting::set('chatbot_fallback', $request->fallback_message);
             }
         }
 
-        $config->update($data);
-
-        // Keep SystemSetting in sync for quick fallback lookups
-        if ($request->filled('welcome_message')) {
-            SystemSetting::set('chatbot_welcome', $request->welcome_message);
-        }
-        if ($request->filled('fallback_message')) {
-            SystemSetting::set('chatbot_fallback', $request->fallback_message);
-        }
-        if ($request->filled('system_prompt')) {
-            SystemSetting::set('chatbot_persona', $request->system_prompt);
-        }
+        SystemSetting::set('chatbot_persona', trim((string) $request->input('chatbot_persona', '')));
+        SystemSetting::set('chatbot_custom_rules', trim((string) $request->input('chatbot_custom_rules', '')));
+        SystemSetting::set('chatbot_announcement', trim((string) $request->input('chatbot_announcement', '')));
+        SystemSetting::set('chatbot_chips', trim((string) $request->input('chatbot_chips', '')));
 
         AuditLog::log('chatbot_settings_updated', null, null, [
             'provider'   => $config->provider,
             'model'      => $config->model,
             'is_enabled' => $config->is_enabled,
+            'knowledge'  => true,
         ]);
 
-        return redirect()->route('maintenance.section', 'assistant')->with('success', 'AI Chatbot settings updated successfully.');
+        return redirect()->route('chatbot.index', ['tab' => 'assistant'])->with('success', 'AI assistant settings saved.');
     }
 
     public function settingsTestAiConnection(Request $request)

@@ -28,9 +28,12 @@ class PortalSites
             return 'client';
         }
 
+        // Local split: 8001 = staff/admin, 8000 = guest site.
+        // Do NOT treat HTTPS/443 as "client" by default — APP_URL may be a
+        // Cloudflare tunnel for the staff site, and that would reject staff logins.
         return match ((int) $request->getPort()) {
             8001 => 'staff',
-            8000, 443 => 'client',
+            8000 => 'client',
             default => null,
         };
     }

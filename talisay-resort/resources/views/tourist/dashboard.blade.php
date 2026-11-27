@@ -35,7 +35,7 @@
 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
 
     {{-- ── Quick Stats Grid ─────────────────────────────────────────────── --}}
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4" data-live-region="guest-stats">
         <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 flex items-center gap-4">
             <div class="w-12 h-12 rounded-xl bg-ocean-50 text-ocean-600 flex items-center justify-center text-xl font-bold">
                 <i class="bi bi-calendar2-check-fill"></i>
@@ -78,6 +78,7 @@
     </div>
 
     {{-- ── Active Reservations Card ─────────────────────────────────────── --}}
+    <div data-live-region="guest-active">
     @if($activeBookings->count() > 0)
     <div class="bg-white rounded-3xl p-6 shadow-md border border-sky-100">
         <div class="flex items-center justify-between mb-6 pb-4 border-b border-slate-100">
@@ -161,6 +162,7 @@
         </div>
     </div>
     @endif
+    </div>
 
     {{-- ── Featured Accommodations Showcase ───────────────────────────── --}}
     <div id="accommodations" class="scroll-mt-24">
@@ -380,7 +382,7 @@
 
             <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Special Requests (optional)</label>
-                <textarea name="special_requests" rows="2" class="w-full form-control rounded-xl text-sm" placeholder="e.g. Extra pillows, early arrival..."></textarea>
+                <textarea name="special_requests" rows="2" class="w-full form-control rounded-xl text-sm" placeholder="Special requests (optional)"></textarea>
             </div>
 
             <div @change="syncActivities($event)">

@@ -94,11 +94,11 @@ class AutomationTest extends TestCase
         Carbon::setTestNow('2026-12-01 09:00');
         $this->assertSame(1, $this->automation()->releaseUnpaidHolds());
 
-        $this->assertSame('cancelled', $noReceipt->fresh()->status);
+        $this->assertSame('expired', $noReceipt->fresh()->status);
         foreach ([$withReceipt, $cash, $card, $desk, $fresh] as $kept) {
             $this->assertSame('pending', $kept->fresh()->status, $kept->reference_no);
         }
-        $this->assertDatabaseHas('notifications_table', ['user_id' => $this->guest->id, 'title' => 'Reservation Released']);
+        $this->assertDatabaseHas('notifications_table', ['user_id' => $this->guest->id, 'title' => 'Reservation expired']);
     }
 
     public function test_hold_release_can_be_turned_off(): void
@@ -129,6 +129,20 @@ class AutomationTest extends TestCase
 
         $this->automation()->handleNoShows();
         $this->assertSame(1, NotificationModel::where('user_id', $this->admin->id)->where('title', 'Guest Has Not Checked In')->count());
+    }
+
+    public function test_same_day_booking_made_after_check_in_time_gets_the_full_grace_period(): void
+    {
+        Carbon::setTestNow('2026-12-01 17:38');
+        $late = $this->booking(['check_in_date' => '2026-12-01', 'booking_date' => '2026-12-01', 'check_out_date' => '2026-12-02'], ['gateway' => 'xendit_qrph', 'payment_channel' => 'xendit_qrph']);
+
+        Carbon::setTestNow('2026-12-01 17:40');
+        $this->assertSame(0, $this->automation()->handleNoShows());
+        $this->assertSame('pending', $late->fresh()->status);
+
+        Carbon::setTestNow('2026-12-01 18:40');
+        $this->assertSame(1, $this->automation()->handleNoShows());
+        $this->assertSame('cancelled', $late->fresh()->status);
     }
 
     public function test_stay_is_checked_out_then_completed_automatically(): void
@@ -265,7 +279,10 @@ class AutomationTest extends TestCase
             'booking_date' => '2026-12-05',
             'check_out_date' => '2026-12-06',
             'guests_count' => 2,
-            'payment_method' => 'cash',
+            'payment_method' => 'card',
+            'reference_number' => 'CARDREF4242',
+            'proof_image' => \Illuminate\Http\UploadedFile::fake()->image('receipt.jpg'),
+            'agree_terms' => '1',
         ]);
 
         $this->assertDatabaseHas('bookings', ['user_id' => $this->guest->id]);

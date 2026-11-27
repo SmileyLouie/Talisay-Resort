@@ -30,12 +30,12 @@
     </div>
 </div>
 
-<div x-show="stayType === 'hour'" class="grid grid-cols-2 gap-3">
+<div x-show="stayType === 'hour'" class="grid grid-cols-2 gap-3" data-hour-guard>
     <div>
         <label class="block text-xs font-bold text-slate-700 mb-1">Start time</label>
         <select name="hour_start_choice" x-model="hourStart" @change="recalculate()" class="w-full form-select rounded-xl text-sm">
-            @foreach (range(8, 20) as $hour)
-            <option value="{{ sprintf('%02d:00', $hour) }}">{{ \Carbon\Carbon::createFromTime($hour)->format('g:i A') }}</option>
+            @foreach (\App\Support\BookingRules::hourlyStartTimes() as $value => $label)
+            <option value="{{ $value }}">{{ $label }}</option>
             @endforeach
         </select>
     </div>
@@ -44,3 +44,4 @@
         <input type="number" min="1" max="12" x-model.number="hours" @input="recalculate()" class="w-full form-control rounded-xl text-sm">
     </div>
 </div>
+@include('partials.hour-guard')

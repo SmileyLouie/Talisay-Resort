@@ -46,7 +46,7 @@
 
         <div class="flex flex-col sm:flex-row md:flex-col items-start sm:items-center md:items-end justify-between gap-4 border-t md:border-t-0 pt-4 md:pt-0 border-slate-100">
             <div class="text-left md:text-right">
-                <span class="text-xs text-slate-400 font-semibold block">Nightly Rate</span>
+                <span class="text-xs text-slate-400 font-semibold block">{{ $unit->isCottage() ? 'Day Rate' : 'Nightly Rate' }}</span>
                 <span class="text-3xl font-black text-ocean-900">₱{{ number_format($unit->price_per_night, 2) }}</span>
                 <span class="text-[11px] text-slate-400 block">tax & resort access included</span>
             </div>
@@ -375,7 +375,7 @@
 
             <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Special Requests (optional)</label>
-                <textarea name="special_requests" rows="2" class="w-full form-control rounded-xl text-sm" placeholder="e.g. Extra pillows, early arrival..."></textarea>
+                <textarea name="special_requests" rows="2" class="w-full form-control rounded-xl text-sm" placeholder="Special requests (optional)"></textarea>
             </div>
 
             <div @change="syncActivities($event)">

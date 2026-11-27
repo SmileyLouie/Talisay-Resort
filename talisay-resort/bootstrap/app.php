@@ -36,10 +36,11 @@ return Application::configure(basePath: dirname(__DIR__))
             'integration' => \App\Http\Middleware\VerifyIntegrationToken::class,
         ]);
 
-        // Stripe is signed. The mobile integration routes are server-to-server
-        // and are authenticated by the integration token, not a browser session.
+        // Stripe is signed and Xendit sends a callback token. The mobile integration routes are
+        // server-to-server and are authenticated by the integration token, not a browser session.
         $middleware->validateCsrfTokens(except: [
             'api/stripe/webhook',
+            'xendit/webhook',
             'api/integration/*',
         ]);
 

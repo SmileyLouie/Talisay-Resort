@@ -667,7 +667,7 @@ document.addEventListener('keydown', function(e) {
 @endphp
 
 {{-- Floating Chatbot FAB Button --}}
-<button type="button" class="landing-chatbot-fab" id="landingChatbotFab" onclick="toggleLandingChatbot()" title="Open Resort Assistant" aria-label="Open Resort Assistant" aria-expanded="false" aria-controls="landingChatbotCard">
+<button type="button" class="landing-chatbot-fab" id="landingChatbotFab" onclick="toggleLandingChatbot()" title="Open Bobords" aria-label="Open Bobords" aria-expanded="false" aria-controls="landingChatbotCard">
     <i class="bi bi-chat-dots-fill" id="landingChatbotIcon" aria-hidden="true"></i>
 </button>
 
@@ -679,7 +679,7 @@ document.addEventListener('keydown', function(e) {
                 <i class="bi bi-robot" aria-hidden="true"></i>
             </div>
             <div>
-                <div class="lcb-title" id="lcbTitle">Talisay Assistant</div>
+                <div class="lcb-title" id="lcbTitle">Bobords</div>
                 <div class="lcb-subtitle" id="lcbModeLabel">{{ $landModeLabel }}</div>
             </div>
         </div>
@@ -696,7 +696,7 @@ document.addEventListener('keydown', function(e) {
 
     <form class="lcb-footer" id="lcbForm" onsubmit="handleLandingChatSubmit(event)">
         <label for="lcbInput" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;">Type your message</label>
-        <input type="text" class="lcb-input" id="lcbInput" placeholder="Ask about rates, hours, 360° tour..." autocomplete="off">
+        <input type="text" class="lcb-input" id="lcbInput" placeholder="Type your message..." autocomplete="off">
         <button type="submit" class="lcb-send-btn" id="lcbSendBtn" aria-label="Send message">
             <i class="bi bi-send-fill" aria-hidden="true"></i>
         </button>
@@ -748,7 +748,7 @@ function toggleLandingChatbot(forceState) {
     card.setAttribute('aria-hidden', lcbOpen ? 'false' : 'true');
     if (fab) {
         fab.setAttribute('aria-expanded', lcbOpen ? 'true' : 'false');
-        fab.setAttribute('aria-label', lcbOpen ? 'Close Resort Assistant' : 'Open Resort Assistant');
+        fab.setAttribute('aria-label', lcbOpen ? 'Close Bobords' : 'Open Bobords');
     }
 
     if (lcbOpen) {

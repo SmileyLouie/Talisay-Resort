@@ -34,68 +34,113 @@
 
         /* Portal tour chrome under the public nav */
         body.resort-page.vt-page {
-            background: #f7fbfd;
+            background: #f4f8fb;
             color: #0f172a;
             overflow-x: hidden;
         }
-        .vt-toolbar {
+        .vt-hero {
+            position: relative;
+            padding: 108px 24px 56px;
+            background:
+                linear-gradient(135deg, rgba(8, 47, 73, 0.90) 0%, rgba(12, 74, 110, 0.80) 55%, rgba(2, 132, 199, 0.72) 100%),
+                url('/images/hero-landing.jpg') center/cover no-repeat;
+            color: #fff;
+        }
+        .vt-hero-inner {
             max-width: 1280px;
             margin: 0 auto;
-            padding: 100px 24px 0;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 20px;
+        }
+        .vt-toolbar-copy { min-width: 0; }
+        .vt-hero-eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.16em;
+            text-transform: uppercase;
+            color: #fcd34d;
+            margin-bottom: 8px;
+        }
+        .vt-hero-eyebrow::before {
+            content: "";
+            width: 24px;
+            height: 2px;
+            border-radius: 999px;
+            background: #fcd34d;
+        }
+        .vt-toolbar-copy h1 {
+            margin: 0;
+            font-family: 'Playfair Display', Georgia, serif;
+            font-size: clamp(28px, 3.6vw, 40px);
+            font-weight: 700;
+            color: #fff;
+            line-height: 1.12;
+        }
+        .vt-toolbar-copy p {
+            margin: 10px 0 0;
+            color: rgba(241, 245, 249, 0.88);
+            font-size: 14.5px;
+            line-height: 1.55;
+            max-width: 52ch;
+        }
+        .vt-dock-wrap {
+            max-width: 1280px;
+            margin: -28px auto 0;
+            padding: 0 24px;
+            position: relative;
+            z-index: 25;
+        }
+        .vt-dock {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
             gap: 12px;
-        }
-        .vt-toolbar-copy { min-width: 0; }
-        .vt-toolbar-copy .lp-label { margin-bottom: 4px; }
-        .vt-toolbar-copy h1 {
-            margin: 0;
-            font-family: 'Playfair Display', Georgia, serif;
-            font-size: clamp(26px, 3vw, 34px);
-            color: #082f49;
-            line-height: 1.15;
-        }
-        .vt-toolbar-copy p {
-            margin: 6px 0 0;
-            color: #64748b;
-            font-size: 14px;
-            max-width: 46ch;
+            padding: 10px 14px;
+            background: #fff;
+            border: 1px solid #dbe7f0;
+            border-radius: 18px;
+            box-shadow: 0 16px 36px rgba(8, 47, 73, 0.10);
         }
         .vt-tabs {
             display: inline-flex;
-            gap: 2px;
+            flex-wrap: wrap;
+            gap: 4px;
             padding: 4px;
-            border: 1px solid #d7e6f0;
-            border-radius: 12px;
-            background: #fff;
-            box-shadow: 0 8px 20px rgba(8, 47, 73, .06);
+            border: 1px solid #e2edf5;
+            border-radius: 13px;
+            background: #f8fbfd;
         }
         .vt-tab {
             display: inline-flex;
             align-items: center;
             gap: 7px;
-            height: 36px;
-            padding: 0 14px;
+            height: 38px;
+            padding: 0 15px;
             border: 0;
-            border-radius: 9px;
+            border-radius: 10px;
             background: transparent;
-            color: #64748b;
+            color: #475569;
             font-size: 13px;
             font-weight: 700;
             white-space: nowrap;
-            transition: background .15s, color .15s;
+            transition: background .15s, color .15s, box-shadow .15s;
         }
-        .vt-tab:hover { color: #082f49; background: #f0f9ff; }
-        .vt-tab.is-active { background: #0284c7; color: #fff; box-shadow: 0 4px 12px rgba(2, 132, 199, .28); }
+        .vt-tab:hover { color: #082f49; background: #e0f2fe; }
+        .vt-tab.is-active { background: #0284c7; color: #fff; box-shadow: 0 6px 14px rgba(2, 132, 199, .28); }
         .vt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .vt-btn {
             display: inline-flex;
             align-items: center;
             gap: 7px;
-            height: 38px;
-            padding: 0 14px;
+            height: 40px;
+            padding: 0 16px;
             border: 1px solid #d7e6f0;
             border-radius: 999px;
             background: #fff;
@@ -103,25 +148,55 @@
             font-size: 13px;
             font-weight: 700;
             white-space: nowrap;
-            transition: background .15s, border-color .15s, color .15s;
+            transition: background .15s, border-color .15s, color .15s, transform .15s;
         }
-        .vt-btn:hover { background: #f0f9ff; border-color: #bae6fd; color: #0284c7; }
-        .vt-btn.is-primary { border-color: #082f49; background: #082f49; color: #fff; }
-        .vt-btn.is-primary:hover { background: #0c4a6e; }
+        .vt-btn:hover { background: #f0f9ff; border-color: #7dd3fc; color: #0284c7; transform: translateY(-1px); }
+        .vt-btn.is-hero-ghost {
+            background: rgba(255, 255, 255, 0.14);
+            border-color: rgba(255, 255, 255, 0.30);
+            color: #fff;
+            backdrop-filter: blur(8px);
+        }
+        .vt-btn.is-hero-ghost:hover { background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.55); color: #fff; }
+        .vt-btn.is-primary { border-color: #f59e0b; background: #f59e0b; color: #082f49; box-shadow: 0 8px 18px rgba(245, 158, 11, 0.28); }
+        .vt-btn.is-primary:hover { background: #fbbf24; border-color: #fbbf24; color: #082f49; }
+        .vt-btn.is-navy { border-color: #082f49; background: #082f49; color: #fff; }
+        .vt-btn.is-navy:hover { background: #0c4a6e; border-color: #0c4a6e; color: #fff; }
         .vt-btn i { font-size: 14px; }
+        .vt-dock-meta {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #64748b;
+            padding: 0 6px;
+        }
+        .vt-dock-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: #e0f2fe;
+            color: #0369a1;
+            font-size: 12px;
+            font-weight: 800;
+        }
 
         /* Stage */
-        .vt-main { width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 24px 40px; }
+        .vt-main { width: 100%; max-width: 1280px; margin: 0 auto; padding: 18px 24px 56px; }
         .viewport-wrapper {
             position: relative;
             width: 100%;
-            height: calc(100vh - 230px);
-            min-height: 460px;
-            max-height: 780px;
+            height: calc(100vh - 240px);
+            min-height: 480px;
+            max-height: 760px;
             overflow: hidden;
-            border-radius: 18px;
-            background: #020b17;
-            box-shadow: 0 24px 48px -20px rgba(0, 0, 0, .8), 0 0 0 1px var(--vt-line);
+            border-radius: 22px;
+            background: #061322;
+            border: 1px solid #d7e6f0;
+            box-shadow: 0 24px 54px -22px rgba(8, 47, 73, .38);
         }
         #panoramaCol, #mapCol, #videoCol { position: relative; width: 100%; height: 100%; }
         #panoramaContainer, #mapContainer { position: relative; width: 100%; height: 100%; background: #030d1a; }
@@ -326,18 +401,61 @@
         .vt-pop button { width: 100%; padding: 7px 12px; border: 0; border-radius: 8px; background: var(--vt-blue-deep); color: #fff; font-size: 12px; font-weight: 600; }
 
         /* Video */
-        #videoCol { display: flex; align-items: center; justify-content: center; padding: 20px; background: #030b16; }
-        .vt-video { width: 100%; max-width: 960px; overflow: hidden; border: 1px solid var(--vt-line); border-radius: 16px; background: #000; }
-        #resortTourVideo { display: block; width: 100%; max-height: calc(100vh - 380px); min-height: 240px; object-fit: contain; background: #000; }
+        #videoCol {
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            justify-content: stretch;
+            padding: 0;
+            background: radial-gradient(circle at top, #0f2942 0%, #061322 70%);
+        }
+        .vt-video {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            background: transparent;
+        }
+        .vt-video-stage {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000;
+            padding: 0;
+            overflow: hidden;
+        }
+        #resortTourVideo {
+            display: block;
+            width: 100%;
+            height: 100%;
+            max-height: 100%;
+            border-radius: 0;
+            object-fit: cover;
+            background: #000;
+        }
         #tourVideoEmpty { padding: 64px 24px; text-align: center; font-size: 14px; color: #cbd5e1; }
-        .vt-video-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; background: var(--vt-card); border-top: 1px solid var(--vt-line); }
-        .vt-video-foot h4 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: #fff; }
+        .vt-video-foot {
+            flex-shrink: 0;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 16px 22px;
+            background: rgba(11, 29, 51, 0.94);
+            border-top: 1px solid rgba(255, 255, 255, 0.10);
+        }
+        .vt-video-foot h4 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: #fff; margin: 0; }
         .vt-video-foot h4 i { color: #38bdf8; }
         .vt-video-foot > div { flex: 1 1 260px; min-width: 0; }
         .vt-video-foot p {
-            margin-top: 2px;
-            font-size: 12.5px;
-            color: var(--vt-muted);
+            margin: 4px 0 0;
+            font-size: 13px;
+            line-height: 1.5;
+            color: #cbd5e1;
             display: -webkit-box;
             -webkit-line-clamp: 2;
             -webkit-box-orient: vertical;
@@ -517,40 +635,51 @@
         $directionsUrl = 'https://www.google.com/maps/dir/?api=1&destination=10.5807,124.7656';
     @endphp
 
-    <div class="vt-toolbar">
-        <div class="vt-toolbar-copy">
-            <div class="lp-label">360° Virtual Tour</div>
-            <h1>Explore the resort</h1>
-            <p>Walk the grounds in 360°, open the resort map, or play the video tour — all on the client site.</p>
+    <section class="vt-hero">
+        <div class="vt-hero-inner">
+            <div class="vt-toolbar-copy">
+                <div class="vt-hero-eyebrow">360° Virtual Tour</div>
+                <h1>Explore Talisay Beach Resort</h1>
+                <p>Walk the beachfront in 360°, explore the interactive satellite map, or watch the resort walkthrough video.</p>
+            </div>
+            <div class="vt-actions">
+                <a href="{{ $directionsUrl }}" target="_blank" rel="noopener" class="vt-btn is-hero-ghost" title="Get directions in Google Maps">
+                    <i class="bi bi-signpost-2"></i><span class="vt-btn-label">Directions</span>
+                </a>
+                <a href="{{ route('public.booking') }}" class="vt-btn is-primary" data-book>
+                    <i class="bi bi-calendar-check"></i><span class="vt-btn-label">Book a stay</span>
+                </a>
+            </div>
         </div>
-        <nav class="vt-tabs" aria-label="Tour view">
-            <button type="button" id="tabBtnPano" class="vt-tab is-active" onclick="switchViewMode('pano')">
-                <i class="bi bi-badge-vr"></i><span>360° <span class="vt-tab-long">view</span></span>
-            </button>
-            <button type="button" id="tabBtnSplit" class="vt-tab" onclick="switchViewMode('split')">
-                <i class="bi bi-layout-split"></i><span>Split<span class="vt-tab-long"> view</span></span>
-            </button>
-            <button type="button" id="tabBtnMap" class="vt-tab" onclick="switchViewMode('map')">
-                <i class="bi bi-map"></i><span><span class="vt-tab-long">Resort map</span><span class="vt-tab-short">Map</span></span>
-            </button>
-            <button type="button" id="tabBtnVideo" class="vt-tab" onclick="switchViewMode('video')">
-                <i class="bi bi-play-circle"></i><span>Video<span class="vt-tab-long"> tour</span></span>
-            </button>
-        </nav>
-        <div class="vt-actions">
-            <a href="{{ $directionsUrl }}" target="_blank" rel="noopener" class="vt-btn" title="Get directions in Google Maps">
-                <i class="bi bi-signpost-2"></i><span class="vt-btn-label">Directions</span>
-            </a>
-            <a href="{{ route('public.booking') }}" class="vt-btn is-primary" data-book>
-                <i class="bi bi-calendar-check"></i><span class="vt-btn-label">Book a stay</span>
-            </a>
+    </section>
+
+    <div class="vt-dock-wrap">
+        <div class="vt-dock">
+            <nav class="vt-tabs" aria-label="Tour view">
+                <button type="button" id="tabBtnPano" class="vt-tab is-active" onclick="switchViewMode('pano')">
+                    <i class="bi bi-badge-vr"></i><span>360° <span class="vt-tab-long">view</span></span>
+                </button>
+                <button type="button" id="tabBtnSplit" class="vt-tab" onclick="switchViewMode('split')">
+                    <i class="bi bi-layout-split"></i><span>Split<span class="vt-tab-long"> view</span></span>
+                </button>
+                <button type="button" id="tabBtnMap" class="vt-tab" onclick="switchViewMode('map')">
+                    <i class="bi bi-map"></i><span><span class="vt-tab-long">Resort map</span><span class="vt-tab-short">Map</span></span>
+                </button>
+                <button type="button" id="tabBtnVideo" class="vt-tab" onclick="switchViewMode('video')">
+                    <i class="bi bi-play-circle"></i><span>Video<span class="vt-tab-long"> tour</span></span>
+                </button>
+            </nav>
+            <div class="vt-dock-meta">
+                <span class="vt-dock-pill"><i class="bi bi-geo-alt-fill"></i> {{ $assets->count() }} {{ $assets->count() === 1 ? 'stop' : 'stops' }}</span>
+                <span class="vt-tab-long">Brgy. Maslug, Baybay City, Leyte</span>
+            </div>
         </div>
     </div>
 
 <main class="vt-main">
         <div class="viewport-wrapper" id="tourViewport">
 
-            {{-- 360Â° view --}}
+            {{-- 360° view --}}
             <div id="panoramaCol">
                 <div id="panoramaContainer">
                     <div id="panoramaViewer"></div>
@@ -640,17 +769,19 @@
             {{-- Video tour --}}
             <div id="videoCol" class="hidden">
                 <div class="vt-video">
-                    <video id="resortTourVideo" controls playsinline preload="metadata"></video>
-                    <div id="tourVideoEmpty" class="hidden">
-                        No tour video yet. Please check back later.
+                    <div class="vt-video-stage">
+                        <video id="resortTourVideo" controls playsinline preload="metadata"></video>
+                        <div id="tourVideoEmpty" class="hidden">
+                            No tour video yet. Please check back later.
+                        </div>
                     </div>
                     <div class="vt-video-foot">
                         <div>
                             <h4><i class="bi bi-film"></i> <span id="tourVideoTitle">Tour video</span></h4>
                             <p id="tourVideoDesc">A walkthrough of Talisay Beach Resort.</p>
                         </div>
-                        <button type="button" class="vt-btn is-primary" onclick="switchViewMode('pano')">
-                            <i class="bi bi-badge-vr"></i><span>Back to 360Â° view</span>
+                        <button type="button" class="vt-btn is-navy" onclick="switchViewMode('pano')">
+                            <i class="bi bi-badge-vr"></i><span>Back to 360° view</span>
                         </button>
                     </div>
                 </div>
@@ -681,7 +812,7 @@
                         <span class="vt-scene-now"><i class="bi bi-eye-fill"></i> Viewing</span>
                         <span class="vt-scene-kind">
                             <i class="bi bi-{{ $kind === 'video' ? 'play-fill' : ($kind === 'pano' ? 'badge-vr' : 'image') }}"></i>
-                            {{ $kind === 'video' ? 'Video' : ($kind === 'pano' ? '360Â°' : 'Photo') }}
+                            {{ $kind === 'video' ? 'Video' : ($kind === 'pano' ? '360°' : 'Photo') }}
                         </span>
                     </span>
                     <span class="vt-scene-body">

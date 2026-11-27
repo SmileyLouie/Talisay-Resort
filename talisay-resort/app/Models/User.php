@@ -80,23 +80,17 @@ class User extends Authenticatable
         return $candidate;
     }
 
-    public function eraseFromDatabase(): void
+    /**
+     * Removes the account from every list and blocks its logins. Bookings,
+     * payments, reviews and the audit trail stay on record.
+     */
+    public function retire(): void
     {
         \Illuminate\Support\Facades\DB::transaction(function () {
-            $dates = \App\Models\Booking::withTrashed()
-                ->where('user_id', $this->id)
-                ->get()
-                ->flatMap(fn ($booking) => $booking->occupiedDates())
-                ->unique()
-                ->values();
-
             $this->tokens()->delete();
             \Illuminate\Support\Facades\DB::table('sessions')->where('user_id', $this->id)->delete();
-            $this->forceDelete();
-
-            foreach ($dates as $date) {
-                \App\Models\CapacitySchedule::recalculateForDate($date);
-            }
+            $this->forceFill(['is_active' => false, 'fcm_token' => null, 'remember_token' => null])->save();
+            $this->delete();
         });
     }
 

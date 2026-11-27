@@ -59,6 +59,35 @@ class RoleBasedChatbotTest extends TestCase
             ->assertJsonPath('intent', 'rates');
         
         $this->assertStringContainsString('Talisay Beach Resort Accommodation Rates', $response->json('response'));
+        $this->assertStringContainsString('1,200', $response->json('response'));
+    }
+
+    public function test_guest_hours_use_booking_rules_settings(): void
+    {
+        \App\Models\SystemSetting::set('opening_time', '06:00');
+        \App\Models\SystemSetting::set('closing_time', '22:00');
+        \App\Models\SystemSetting::set('check_in_time', '14:00');
+        \App\Models\SystemSetting::set('check_out_time', '12:00');
+
+        $response = $this->postJson('/api/chatbot/message', [
+            'message' => 'What are your check-in hours?',
+        ]);
+
+        $response->assertOk()->assertJsonPath('intent', 'hours');
+        $text = $response->json('response');
+        $this->assertStringContainsString('2:00 PM', $text);
+        $this->assertStringContainsString('12:00 PM', $text);
+        $this->assertStringNotContainsString('4:30 PM', $text);
+    }
+
+    public function test_guest_knows_assistant_name_is_bobords(): void
+    {
+        $response = $this->postJson('/api/chatbot/message', [
+            'message' => 'Who are you?',
+        ]);
+
+        $response->assertOk()->assertJsonPath('intent', 'identity');
+        $this->assertStringContainsString('Bobords', $response->json('response'));
     }
 
     public function test_guest_asking_for_personal_booking_is_prompted_to_login(): void
@@ -170,6 +199,22 @@ class RoleBasedChatbotTest extends TestCase
 
     // ── ADMIN TESTS ──────────────────────────────────────────────────────────
 
+    public function test_admin_knows_assistant_name_is_bobords(): void
+    {
+        $admin = User::factory()->create(['name' => 'Admin User', 'role' => 'admin']);
+
+        $response = $this->actingAs($admin)->postJson('/api/chatbot/message', [
+            'message' => 'what is your name',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('role', 'admin')
+            ->assertJsonPath('intent', 'identity');
+
+        $this->assertStringContainsString('Bobords', $response->json('response'));
+        $this->assertStringNotContainsString("didn't quite understand", $response->json('response'));
+    }
+
     public function test_admin_can_access_management_summary(): void
     {
         $admin = User::factory()->create(['name' => 'Admin Boss', 'role' => 'admin']);
@@ -193,7 +238,7 @@ class RoleBasedChatbotTest extends TestCase
         $response->assertOk()
             ->assertSee('landingChatbotFab')
             ->assertSee('landingChatbotCard')
-            ->assertSee('Talisay Assistant')
+            ->assertSee('Bobords')
             ->assertDontSee('landing-chatbot-dot');
     }
 
@@ -203,7 +248,7 @@ class RoleBasedChatbotTest extends TestCase
         $response->assertOk()
             ->assertSee('guestChatbotFab')
             ->assertSee('guestChatbotCard')
-            ->assertSee('Talisay Assistant');
+            ->assertSee('Bobords');
     }
 
     public function test_register_page_renders_chatbot_widget(): void
@@ -212,16 +257,16 @@ class RoleBasedChatbotTest extends TestCase
         $response->assertOk()
             ->assertSee('guestChatbotFab')
             ->assertSee('guestChatbotCard')
-            ->assertSee('Talisay Assistant');
+            ->assertSee('Bobords');
     }
 
     public function test_tourist_portal_renders_chatbot_widget(): void
     {
         $tourist = User::factory()->create(['role' => 'tourist']);
-        $response = $this->actingAs($tourist)->get('/tourist/dashboard');
+        $response = $this->actingAs($tourist)->get(route('tourist.accommodations'));
         $response->assertOk()
             ->assertSee('touristChatbot()')
-            ->assertSee('Talisay AI Assistant');
+            ->assertSee('Bobords');
     }
 
     public function test_staff_portal_renders_chatbot_widget(): void
@@ -231,7 +276,7 @@ class RoleBasedChatbotTest extends TestCase
         $response->assertOk()
             ->assertSee('chatbot-bubble')
             ->assertSee('chatbot-panel')
-            ->assertSee('Talisay Assistant')
+            ->assertSee('Bobords')
             ->assertDontSee('chatbot-notif-dot');
     }
 
@@ -242,7 +287,7 @@ class RoleBasedChatbotTest extends TestCase
         $response->assertOk()
             ->assertSee('chatbot-bubble')
             ->assertSee('chatbot-panel')
-            ->assertSee('Talisay Assistant')
+            ->assertSee('Bobords')
             ->assertDontSee('chatbot-notif-dot');
     }
 }

@@ -1,4 +1,4 @@
-@extends('layouts.app')
+﻿@extends('layouts.app')
 
 @section('title', 'Reports & Analytics — Talisay Smart Tourism')
 
@@ -47,21 +47,37 @@
 
         return ['type' => $type, 'name' => $unit->unit_number];
     };
-    $activeTab = in_array(request('tab'), ['overview', 'sales', 'bookings', 'payments'], true)
-        ? request('tab')
-        : 'overview';
+    $activeTab = 'overview';
     $exportQuery = array_filter([
         'period' => $period,
         'date_type' => $dateType,
         'date_from' => $dateFrom,
         'date_to' => $dateTo,
     ]);
+    $paymentsLossesChart = [
+        'labels' => [__('Paid'), __('Pending'), __('Failed'), __('Refunded')],
+        'amounts' => [
+            round((float) $totalRevenue, 2),
+            round((float) $pendingAmount, 2),
+            round((float) $failedAmount, 2),
+            round((float) $lossAmount, 2),
+        ],
+        'counts' => [
+            (int) ($paymentStatusCounts['success'] ?? 0),
+            (int) ($paymentStatusCounts['pending'] ?? 0),
+            (int) ($paymentStatusCounts['failed'] ?? 0),
+            (int) ($paymentStatusCounts['refunded'] ?? 0),
+        ],
+        'colors' => ['#10b981', '#f59e0b', '#f43f5e', '#64748b'],
+    ];
+    $paymentsLossesHasData = collect($paymentsLossesChart['amounts'])->sum() > 0
+        || collect($paymentsLossesChart['counts'])->sum() > 0;
 @endphp
 
 <div class="res-head no-print">
     <div>
         <h1>{{ __('Reports & Analytics') }}</h1>
-        <p>{{ $revenueRange }} · {{ strtolower(__($dateTypeLabel)) }}. {{ __('Open a tab to export that report as PDF or CSV.') }}</p>
+        <p>{{ $revenueRange }} · {{ strtolower(__($dateTypeLabel)) }}. {{ __('Export the full overview as PDF or CSV.') }}</p>
     </div>
     <div class="res-head-actions" id="rptExportBar">
         <a href="{{ route('reports.export-pdf', $exportQuery + ['section' => 'full']) }}" class="btn-secondary-clean" id="rptPdfLink" data-base="{{ route('reports.export-pdf') }}">
@@ -112,7 +128,7 @@
     <span class="unit-count rpt-date-hint">{{ $dateTypeLabel }}</span>
 </form>
 
-<div class="unit-stats rpt-stats no-print">
+<div class="unit-stats rpt-stats no-print" data-live-region="rpt-stats">
     <div>
         <span>{{ __('Revenue received') }}</span>
         <strong class="{{ $totalRevenue > 0 ? 'is-good' : '' }}">₱{{ number_format($totalRevenue, 2) }}</strong>
@@ -159,32 +175,10 @@
     </div>
 </div>
 
-<div class="staff-tabs rpt-tabs no-print" role="tablist">
-    <button type="button" class="staff-tab {{ $activeTab === 'overview' ? 'active' : '' }}" data-rpt-tab="overview" onclick="switchReportTab('overview')">
-        <i class="bi bi-graph-up"></i>
-        <span>{{ __('Overview') }}</span>
-    </button>
-    <button type="button" class="staff-tab {{ $activeTab === 'sales' ? 'active' : '' }}" data-rpt-tab="sales" onclick="switchReportTab('sales')">
-        <i class="bi bi-cash-stack"></i>
-        <span>{{ __('Sales') }}</span>
-        <span class="unit-filter-count">{{ $salesPayments->count() }}</span>
-    </button>
-    <button type="button" class="staff-tab {{ $activeTab === 'bookings' ? 'active' : '' }}" data-rpt-tab="bookings" onclick="switchReportTab('bookings')">
-        <i class="bi bi-calendar2-check"></i>
-        <span>{{ __('Reservations') }}</span>
-        <span class="unit-filter-count">{{ $reservationRows->count() }}</span>
-    </button>
-    <button type="button" class="staff-tab {{ $activeTab === 'payments' ? 'active' : '' }}" data-rpt-tab="payments" onclick="switchReportTab('payments')">
-        <i class="bi bi-wallet2"></i>
-        <span>{{ __('Payments & losses') }}</span>
-        <span class="unit-filter-count">{{ $paymentDetails->count() }}</span>
-    </button>
-</div>
-
 {{-- Overview charts --}}
-<div class="rpt-tab-panel {{ $activeTab === 'overview' ? 'is-active' : '' }}" data-rpt-panel="overview" id="rpt-overview">
+<div class="rpt-tab-panel is-active" data-rpt-panel="overview" id="rpt-overview">
     <div class="rpt-grid">
-        <section class="rpt-panel">
+        <section class="rpt-panel rpt-panel-wide">
             <div class="rpt-panel-head">
                 <div>
                     <h2>{{ $revenueChartTitle }}</h2>
@@ -193,40 +187,36 @@
                 <span class="rpt-chip">PHP</span>
             </div>
             <div class="rpt-chart">
-                @if(empty($revenueHasData))
-                    <div class="rpt-empty">
-                        <i class="bi bi-graph-up-arrow"></i>
-                        <p>{{ __('No confirmed payments in this period.') }}</p>
-                        @if(! in_array($period, ['six_months', 'all', 'year'], true))
-                            <p>{{ __('Confirmed sales are in an earlier month. Choose Last 6 months to match the dashboard.') }}</p>
-                        @endif
-                    </div>
-                @else
-                    <canvas id="revenueChart" aria-label="Revenue chart"></canvas>
-                @endif
-            </div>
-        </section>
-
-        <section class="rpt-panel">
-            <div class="rpt-panel-head">
-                <div>
-                    <h2>{{ __('Rating breakdown') }}</h2>
-                    <p>{{ __('How many reviews for each star score') }}</p>
+                <div class="rpt-empty" id="revenueEmpty" @if(! empty($revenueHasData)) hidden @endif>
+                    <i class="bi bi-graph-up-arrow"></i>
+                    <p>{{ __('No confirmed payments in this period.') }}</p>
+                    @if(! in_array($period, ['six_months', 'all', 'year'], true))
+                        <p>{{ __('Confirmed sales are in an earlier month. Choose Last 6 months to match the dashboard.') }}</p>
+                    @endif
                 </div>
-            </div>
-            <div class="rpt-chart">
-                @if(count($ratingDist) === 0)
-                    <div class="rpt-empty">
-                        <i class="bi bi-star"></i>
-                        <p>{{ __('No reviews submitted yet.') }}</p>
-                    </div>
-                @else
-                    <canvas id="satisfactionChart" aria-label="Rating breakdown chart"></canvas>
-                @endif
+                <canvas id="revenueChart" aria-label="Revenue chart" @if(empty($revenueHasData)) hidden @endif></canvas>
             </div>
         </section>
 
         <section class="rpt-panel rpt-panel-wide">
+            <div class="rpt-panel-head">
+                <div>
+                    <h2>{{ __('Payments & losses') }}</h2>
+                    <p>{{ __('Paid, pending, failed, and refunded amounts for') }} {{ $revenueRange }}</p>
+                </div>
+                <span class="rpt-chip">PHP</span>
+            </div>
+            <div class="rpt-chart">
+                <div class="rpt-empty" id="paymentsLossesEmpty" @if($paymentsLossesHasData) hidden @endif>
+                    <i class="bi bi-wallet2"></i>
+                    <p>{{ __('No payment records in this period.') }}</p>
+                </div>
+                <canvas id="paymentsLossesChart" aria-label="{{ __('Payments & losses chart') }}" @if(! $paymentsLossesHasData) hidden @endif></canvas>
+            </div>
+            <ul class="rpt-legend" id="paymentsLossesLegend"></ul>
+        </section>
+
+        <section class="rpt-panel">
             <div class="rpt-panel-head">
                 <div>
                     <h2>{{ __('Popular rooms & cottages') }}</h2>
@@ -246,218 +236,41 @@
             </div>
             <ul class="rpt-legend" id="popularUnitsLegend"></ul>
         </section>
+
+        <section class="rpt-panel">
+            <div class="rpt-panel-head">
+                <div>
+                    <h2>{{ __('Rating breakdown') }}</h2>
+                    <p>{{ __('How many reviews for each star score') }}</p>
+                </div>
+            </div>
+            <div class="rpt-chart rpt-chart-ring">
+                <div class="rpt-empty" id="satisfactionEmpty" @if(count($ratingDist) > 0) hidden @endif>
+                    <i class="bi bi-star"></i>
+                    <p>{{ __('No reviews submitted yet.') }}</p>
+                </div>
+                <canvas id="satisfactionChart" aria-label="Rating breakdown chart" @if(count($ratingDist) === 0) hidden @endif></canvas>
+            </div>
+            <ul class="rpt-legend" id="satisfactionLegend"></ul>
+        </section>
     </div>
+    <script type="application/json" id="rptChartData" data-live-region="rpt-charts">{!! json_encode([
+        'revenue' => [
+            'has_data' => ! empty($revenueHasData),
+            'labels' => collect($monthlyRevenue)->pluck('month')->values(),
+            'totals' => collect($monthlyRevenue)->pluck('total')->map(fn ($v) => (float) $v)->values(),
+        ],
+        'ratings' => collect(range(1, 5))->map(fn ($star) => (int) $ratingDist->get($star, 0))->values(),
+        'popular' => ['room' => $popularRooms, 'cottage' => $popularCottages],
+        'payments_losses' => [
+            'has_data' => $paymentsLossesHasData,
+            'labels' => $paymentsLossesChart['labels'],
+            'amounts' => $paymentsLossesChart['amounts'],
+            'counts' => $paymentsLossesChart['counts'],
+            'colors' => $paymentsLossesChart['colors'],
+        ],
+    ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) !!}</script>
 </div>
-
-{{-- Sales --}}
-<section class="rpt-tab-panel rpt-section {{ $activeTab === 'sales' ? 'is-active' : '' }}" data-rpt-panel="sales" data-section="sales" id="rpt-sales">
-    <div class="rpt-section-head">
-        <div>
-            <h2>{{ __('Sales report') }}</h2>
-            <p>{{ __('Confirmed payments') }} · {{ $revenueRange }}</p>
-        </div>
-    </div>
-    <div class="rpt-mini-stats">
-        <div><span>{{ __('Confirmed sales') }}</span><strong class="is-good">₱{{ number_format($totalRevenue, 2) }}</strong></div>
-        <div><span>Paid transactions</span><strong>{{ $salesPayments->count() }}</strong></div>
-        <div><span>{{ __('Still pending') }}</span><strong class="{{ $pendingAmount > 0 ? 'is-warn' : '' }}">₱{{ number_format($pendingAmount, 2) }}</strong></div>
-    </div>
-    <div class="table-responsive">
-        <table class="table-clean">
-            <thead>
-                <tr>
-                    <th>{{ __('Date') }}</th>
-                    <th>{{ __('Reference') }}</th>
-                    <th>{{ __('Guest') }}</th>
-                    <th>{{ __('Type') }}</th>
-                    <th>{{ __('Room') }} / {{ __('Cottage') }}</th>
-                    <th>{{ __('Method') }}</th>
-                    <th>{{ __('Amount') }}</th>
-                    <th>{{ __('Status') }}</th>
-                </tr>
-            </thead>
-            <tbody>
-                @forelse($salesPayments as $payment)
-                    @php $info = $unitInfo($payment->booking); @endphp
-                    <tr>
-                        <td>{{ ($payment->paid_at ?? $payment->created_at)?->format('M j, Y g:i A') }}</td>
-                        <td>{{ $payment->booking?->reference_no ?? '—' }}</td>
-                        <td>
-                            <strong>{{ $payment->booking?->user?->name ?? 'Guest' }}</strong>
-                            @if($payment->booking?->user?->email)
-                                <div class="rpt-sub">{{ $payment->booking->user->email }}</div>
-                            @endif
-                        </td>
-                        <td>{{ $info['type'] }}</td>
-                        <td>{{ $info['name'] }}</td>
-                        <td>{{ $methodLabel($payment->gateway ?: $payment->payment_channel) }}</td>
-                        <td><strong>₱{{ number_format((float) $payment->amount, 2) }}</strong></td>
-                        <td><span class="res-status pay-status-success">Paid</span></td>
-                    </tr>
-                @empty
-                    <tr>
-                        <td colspan="8">
-                            <div class="rpt-table-empty">
-                                <i class="bi bi-cash-stack"></i>
-                                <p>No confirmed sales in this period.</p>
-                            </div>
-                        </td>
-                    </tr>
-                @endforelse
-            </tbody>
-        </table>
-    </div>
-</section>
-
-{{-- Reservations --}}
-<section class="rpt-tab-panel rpt-section {{ $activeTab === 'bookings' ? 'is-active' : '' }}" data-rpt-panel="bookings" data-section="bookings" id="rpt-bookings">
-    <div class="rpt-section-head">
-        <div>
-            <h2>{{ __('Reservations report') }}</h2>
-            <p>Booking records · {{ $revenueRange }}</p>
-        </div>
-    </div>
-    <div class="rpt-mini-stats">
-        <div><span>Reservations</span><strong>{{ $totalBookings }}</strong></div>
-        <div><span>Cancelled</span><strong class="{{ $cancelledCount ? 'is-bad' : '' }}">{{ $cancelledCount }}</strong></div>
-        <div><span>Cancelled value</span><strong class="{{ $cancelledAmount > 0 ? 'is-bad' : '' }}">₱{{ number_format($cancelledAmount, 2) }}</strong></div>
-        <div><span>Pending</span><strong>{{ (int) ($bookingStatusCounts['pending'] ?? 0) }}</strong></div>
-        <div><span>Paid / active</span><strong>{{ (int) (($bookingStatusCounts['paid'] ?? 0) + ($bookingStatusCounts['checked_in'] ?? 0)) }}</strong></div>
-    </div>
-    <div class="table-responsive">
-        <table class="table-clean">
-            <thead>
-                <tr>
-                    <th>{{ __('Booked') }}</th>
-                    <th>{{ __('Reference') }}</th>
-                    <th>{{ __('Guest') }}</th>
-                    <th>{{ __('Type') }}</th>
-                    <th>{{ __('Room') }} / {{ __('Cottage') }}</th>
-                    <th>{{ __('Stay') }}</th>
-                    <th>{{ __('Guests') }}</th>
-                    <th>{{ __('Total') }}</th>
-                    <th>{{ __('Status') }}</th>
-                    <th>{{ __('Payment') }}</th>
-                </tr>
-            </thead>
-            <tbody>
-                @forelse($reservationRows as $booking)
-                    @php $info = $unitInfo($booking); @endphp
-                    <tr>
-                        <td>{{ $booking->created_at?->format('M j, Y') }}</td>
-                        <td>{{ $booking->reference_no }}</td>
-                        <td>
-                            <strong>{{ $booking->user?->name ?? 'Guest' }}</strong>
-                            @if($booking->user?->email)
-                                <div class="rpt-sub">{{ $booking->user->email }}</div>
-                            @endif
-                        </td>
-                        <td>{{ $info['type'] }}</td>
-                        <td>{{ $info['name'] }}</td>
-                        <td>
-                            {{ optional($booking->check_in_date)->format('M j') }}
-                            –
-                            {{ optional($booking->check_out_date)->format('M j, Y') }}
-                        </td>
-                        <td>{{ $booking->guests_count }}</td>
-                        <td><strong>₱{{ number_format((float) $booking->total_amount, 2) }}</strong></td>
-                        <td><span class="res-status res-status-{{ $booking->listStage() }}">{{ $booking->listStageLabel() }}</span></td>
-                        <td>
-                            @if($booking->payment)
-                                <span class="res-status pay-status-{{ $booking->payment->status }}">{{ $payStatusLabels[$booking->payment->status] ?? ucfirst($booking->payment->status) }}</span>
-                            @else
-                                <span class="text-slate-400">No payment</span>
-                            @endif
-                        </td>
-                    </tr>
-                @empty
-                    <tr>
-                        <td colspan="10">
-                            <div class="rpt-table-empty">
-                                <i class="bi bi-calendar2-x"></i>
-                                <p>No reservations in this period.</p>
-                            </div>
-                        </td>
-                    </tr>
-                @endforelse
-            </tbody>
-        </table>
-    </div>
-</section>
-
-{{-- Payments & losses --}}
-<section class="rpt-tab-panel rpt-section {{ $activeTab === 'payments' ? 'is-active' : '' }}" data-rpt-panel="payments" data-section="payments" id="rpt-payments">
-    <div class="rpt-section-head">
-        <div>
-            <h2>{{ __('Payments & losses') }}</h2>
-            <p>Pending, failed, refunded, and cancelled payment trail · {{ $revenueRange }}</p>
-        </div>
-    </div>
-    <div class="rpt-mini-stats">
-        <div><span>Pending</span><strong class="{{ $pendingAmount > 0 ? 'is-warn' : '' }}">₱{{ number_format($pendingAmount, 2) }}</strong></div>
-        <div><span>Failed (never received)</span><strong>₱{{ number_format($failedAmount, 2) }}</strong></div>
-        <div><span>Refunded to guests</span><strong class="{{ $lossAmount > 0 ? 'is-bad' : '' }}">₱{{ number_format($lossAmount, 2) }}</strong></div>
-        <div><span>Cancellation rate</span><strong class="{{ $stayStats['cancel_rate'] > 0 ? 'is-warn' : '' }}">{{ rtrim(rtrim(number_format($stayStats['cancel_rate'], 1), '0'), '.') }}%</strong></div>
-        <div><span>Cancelled bookings</span><strong class="{{ $cancelledCount ? 'is-bad' : '' }}">{{ $cancelledCount }} · ₱{{ number_format($cancelledAmount, 2) }}</strong></div>
-    </div>
-    <div class="table-responsive">
-        <table class="table-clean">
-            <thead>
-                <tr>
-                    <th>{{ __('Date') }}</th>
-                    <th>{{ __('Reference') }}</th>
-                    <th>{{ __('Guest') }}</th>
-                    <th>{{ __('Type') }}</th>
-                    <th>{{ __('Room') }} / {{ __('Cottage') }}</th>
-                    <th>{{ __('Method') }}</th>
-                    <th>{{ __('Amount') }}</th>
-                    <th>{{ __('Status') }}</th>
-                    <th>{{ __('Notes') }}</th>
-                </tr>
-            </thead>
-            <tbody>
-                @forelse($paymentDetails as $payment)
-                    @php
-                        $info = $unitInfo($payment->booking);
-                        $refund = $payment->refundSent();
-                        $refundAmt = (float) ($payment->metadata['refund_amount'] ?? 0);
-                        $note = $refund['note']
-                            ?? ($refundAmt > 0 ? 'Refund ₱'.number_format($refundAmt, 2) : null)
-                            ?? ($payment->status === 'failed' ? 'Payment failed / declined' : null)
-                            ?? ($payment->status === 'pending' ? 'Awaiting confirmation' : null)
-                            ?? ($payment->booking?->status === 'cancelled' ? 'Booking cancelled' : '—');
-                    @endphp
-                    <tr class="{{ in_array($payment->status, ['failed', 'refunded'], true) || $refundAmt > 0 ? 'rpt-row-loss' : '' }}">
-                        <td>{{ $payment->created_at?->format('M j, Y g:i A') }}</td>
-                        <td>{{ $payment->booking?->reference_no ?? '—' }}</td>
-                        <td>
-                            <strong>{{ $payment->booking?->user?->name ?? 'Guest' }}</strong>
-                            @if($payment->booking?->user?->email)
-                                <div class="rpt-sub">{{ $payment->booking->user->email }}</div>
-                            @endif
-                        </td>
-                        <td>{{ $info['type'] }}</td>
-                        <td>{{ $info['name'] }}</td>
-                        <td>{{ $methodLabel($payment->gateway ?: $payment->payment_channel) }}</td>
-                        <td><strong>₱{{ number_format((float) $payment->amount, 2) }}</strong></td>
-                        <td><span class="res-status pay-status-{{ $payment->status }}">{{ $payStatusLabels[$payment->status] ?? ucfirst($payment->status) }}</span></td>
-                        <td>{{ $note }}</td>
-                    </tr>
-                @empty
-                    <tr>
-                        <td colspan="9">
-                            <div class="rpt-table-empty">
-                                <i class="bi bi-wallet2"></i>
-                                <p>No payment records in this period.</p>
-                            </div>
-                        </td>
-                    </tr>
-                @endforelse
-            </tbody>
-        </table>
-    </div>
-</section>
-
 @endsection
 
 @push('scripts')
@@ -466,12 +279,6 @@ const rptPeriod = @json($period);
 const rptDateType = @json($dateType);
 const rptDateFrom = @json($dateFrom);
 const rptDateTo = @json($dateTo);
-let rptActiveTab = @json($activeTab);
-
-function reportExportSection(tab) {
-    if (tab === 'overview') return 'full';
-    return tab;
-}
 
 function reportQuery(extra) {
     const params = new URLSearchParams();
@@ -486,8 +293,7 @@ function reportQuery(extra) {
 }
 
 function syncReportExports() {
-    const section = reportExportSection(rptActiveTab);
-    const qs = reportQuery({ section: section, tab: rptActiveTab });
+    const qs = reportQuery({ section: 'full', tab: 'overview' });
     const pdf = document.getElementById('rptPdfLink');
     const csv = document.getElementById('rptCsvLink');
     if (pdf) pdf.href = pdf.dataset.base + '?' + qs;
@@ -502,156 +308,121 @@ function onReportPeriodChange(select) {
     }
 }
 
-function switchReportTab(tab) {
-    rptActiveTab = tab;
-    document.querySelectorAll('[data-rpt-tab]').forEach((btn) => {
-        btn.classList.toggle('active', btn.getAttribute('data-rpt-tab') === tab);
-    });
-    document.querySelectorAll('[data-rpt-panel]').forEach((panel) => {
-        panel.classList.toggle('is-active', panel.getAttribute('data-rpt-panel') === tab);
-    });
-    const tabInput = document.querySelector('#rptDateForm input[name="tab"]');
-    if (tabInput) tabInput.value = tab;
-    syncReportExports();
-    const url = new URL(window.location.href);
-    url.search = reportQuery({ tab: tab });
-    window.history.replaceState({}, '', url);
-}
-
 document.addEventListener('DOMContentLoaded', function () {
     syncReportExports();
     const chartDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const chartGrid = chartDark ? '#2c3440' : '#eef2f7';
     const chartTick = chartDark ? '#a3adba' : '#64748b';
     const chartEdge = chartDark ? '#1c232d' : '#ffffff';
+    const chartData = () => JSON.parse(document.getElementById('rptChartData').textContent);
+    let charts = chartData();
 
-    @if(! empty($revenueHasData))
     const revEl = document.getElementById('revenueChart');
-    if (revEl) {
-        const revenueCtx = revEl.getContext('2d');
-        const revGradient = revenueCtx.createLinearGradient(0, 0, 0, 200);
-        revGradient.addColorStop(0, 'rgba(14, 165, 233, 0.35)');
-        revGradient.addColorStop(1, 'rgba(14, 165, 233, 0.0)');
-        new Chart(revenueCtx, {
-            type: 'line',
-            data: {
-                labels: {{ Js::from(collect($monthlyRevenue)->pluck('month')) }},
-                datasets: [{
-                    label: 'Revenue (₱)',
-                    data: {{ Js::from(collect($monthlyRevenue)->pluck('total')->map(fn ($v) => (float) $v)) }},
-                    borderColor: '#0284c7',
-                    backgroundColor: revGradient,
-                    borderWidth: 2.5,
-                    tension: 0.35,
-                    fill: true,
-                    pointBackgroundColor: '#0ea5e9',
-                    pointBorderColor: chartEdge,
-                    pointBorderWidth: 2,
-                    pointRadius: 4,
-                    pointHoverRadius: 6,
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: { legend: { display: false } },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        grid: { color: chartGrid },
-                        ticks: {
-                            color: chartTick,
-                            callback: function (v) { return '₱' + Number(v).toLocaleString(); }
-                        }
-                    },
-                    x: {
-                        grid: { display: false },
-                        ticks: { color: chartTick }
-                    }
-                }
-            }
-        });
-    }
-    @endif
-
-    function columnOptions(maxValue) {
-        const ceiling = Math.max(1, Number(maxValue) || 0);
-        return {
+    const revenueCtx = revEl.getContext('2d');
+    const revGradient = revenueCtx.createLinearGradient(0, 0, 0, 200);
+    revGradient.addColorStop(0, 'rgba(14, 165, 233, 0.35)');
+    revGradient.addColorStop(1, 'rgba(14, 165, 233, 0.0)');
+    const revenueChart = new Chart(revenueCtx, {
+        type: 'line',
+        data: {
+            labels: charts.revenue.labels,
+            datasets: [{
+                label: 'Revenue (₱)',
+                data: charts.revenue.totals,
+                borderColor: '#0284c7',
+                backgroundColor: revGradient,
+                borderWidth: 2.5,
+                tension: 0.35,
+                fill: true,
+                pointBackgroundColor: '#0ea5e9',
+                pointBorderColor: chartEdge,
+                pointBorderWidth: 2,
+                pointRadius: 4,
+                pointHoverRadius: 6,
+            }]
+        },
+        options: {
             responsive: true,
             maintainAspectRatio: false,
-            layout: { padding: { top: 8, right: 4 } },
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    backgroundColor: '#0f172a',
-                    titleFont: { family: 'Plus Jakarta Sans', size: 12 },
-                    bodyFont: { family: 'Plus Jakarta Sans', size: 12 },
-                    padding: 10,
-                    cornerRadius: 8,
-                    displayColors: false
-                }
-            },
+            plugins: { legend: { display: false } },
             scales: {
                 y: {
                     beginAtZero: true,
-                    suggestedMax: ceiling + (ceiling < 5 ? 1 : Math.ceil(ceiling * 0.15)),
+                    grid: { color: chartGrid },
                     ticks: {
                         color: chartTick,
-                        precision: 0,
-                        stepSize: ceiling <= 5 ? 1 : undefined,
-                        font: { family: 'Plus Jakarta Sans', size: 11 }
-                    },
-                    grid: { color: chartGrid, drawBorder: false }
+                        callback: function (v) { return '₱' + Number(v).toLocaleString(); }
+                    }
                 },
                 x: {
-                    ticks: {
-                        color: chartTick,
-                        maxRotation: 0,
-                        autoSkip: true,
-                        font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' }
-                    },
                     grid: { display: false },
-                    border: { display: false }
+                    ticks: { color: chartTick }
                 }
             }
-        };
+        }
+    });
+
+    function renderRevenue() {
+        revenueChart.data.labels = charts.revenue.labels;
+        revenueChart.data.datasets[0].data = charts.revenue.totals;
+        revEl.hidden = !charts.revenue.has_data;
+        document.getElementById('revenueEmpty').hidden = charts.revenue.has_data;
+        revenueChart.update();
+        if (charts.revenue.has_data) revenueChart.resize();
     }
 
-    @if(count($ratingDist) > 0)
+    const ratingColors = { 5: '#10b981', 4: '#0ea5e9', 3: '#f59e0b', 2: '#f97316', 1: '#f43f5e' };
+    const starsLabel = stars => stars + (stars === 1 ? ' star' : ' stars');
     const satEl = document.getElementById('satisfactionChart');
-    if (satEl) {
-        const ratingData = [
-            {{ (int) ($ratingDist->get(1, 0)) }},
-            {{ (int) ($ratingDist->get(2, 0)) }},
-            {{ (int) ($ratingDist->get(3, 0)) }},
-            {{ (int) ($ratingDist->get(4, 0)) }},
-            {{ (int) ($ratingDist->get(5, 0)) }}
-        ];
-        new Chart(satEl.getContext('2d'), {
-            type: 'bar',
-            data: {
-                labels: ['1★', '2★', '3★', '4★', '5★'],
-                datasets: [{
-                    label: 'Reviews',
-                    data: ratingData,
-                    backgroundColor: ['#be123c', '#c2410c', '#b45309', '#1d6fbf', '#15803d'],
-                    borderRadius: 8,
-                    borderSkipped: false,
-                    maxBarThickness: 48,
-                    categoryPercentage: 0.7,
-                    barPercentage: 0.85
-                }]
-            },
-            options: columnOptions(Math.max(...ratingData))
-        });
+    const satisfactionChart = new Chart(satEl.getContext('2d'), {
+        type: 'pie',
+        data: { labels: [], datasets: [{ data: [], backgroundColor: [], borderColor: chartEdge }] },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    callbacks: {
+                        label: context => context.parsed + (context.parsed === 1 ? ' review' : ' reviews')
+                    }
+                }
+            }
+        }
+    });
+
+    function renderRatings() {
+        const ratings = [5, 4, 3, 2, 1].map(stars => ({ stars, total: Number(charts.ratings[stars - 1] || 0) }));
+        const rated = ratings.filter(r => r.total > 0);
+        const hasReviews = rated.length > 0;
+
+        const dataset = satisfactionChart.data.datasets[0];
+        satisfactionChart.data.labels = rated.map(r => starsLabel(r.stars));
+        dataset.data = rated.map(r => r.total);
+        dataset.backgroundColor = rated.map(r => ratingColors[r.stars]);
+        dataset.borderWidth = rated.length > 1 ? 2 : 0;
+        satEl.hidden = !hasReviews;
+        document.getElementById('satisfactionEmpty').hidden = hasReviews;
+        satisfactionChart.update();
+        if (hasReviews) satisfactionChart.resize();
+
+        const legend = document.getElementById('satisfactionLegend');
+        legend.hidden = !hasReviews;
+        legend.replaceChildren(...ratings.map(r => {
+            const li = document.createElement('li');
+            const swatch = document.createElement('i');
+            const text = document.createElement('span');
+            swatch.style.background = ratingColors[r.stars];
+            text.textContent = starsLabel(r.stars) + ' (' + r.total + ')';
+            li.append(swatch, text);
+            return li;
+        }));
     }
-    @endif
 
     const unitPalette = ['#0284c7', '#f97316', '#10b981', '#8b5cf6', '#ec4899', '#06b6d4', '#eab308', '#ef4444',
         '#84cc16', '#6366f1', '#f59e0b', '#14b8a6', '#f43f5e', '#a855f7', '#22c55e', '#3b82f6'];
     const unitColor = i => unitPalette[i] || 'hsl(' + ((i * 47) % 360) + ', 65%, 52%)';
 
-    const popularUnits = { room: {{ Js::from($popularRooms) }}, cottage: {{ Js::from($popularCottages) }} };
     const popularEmptyText = { room: @json(__('No paid room stays in this period.')), cottage: @json(__('No paid cottage stays in this period.')) };
     const popularCanvas = document.getElementById('popularUnitsChart');
     const popularEmpty = document.getElementById('popularUnitsEmpty');
@@ -687,7 +458,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function renderPopular() {
         popularSwitch.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.unitType === popularType)));
-        const units = popularUnits[popularType].map((u, i) => ({ ...u, color: unitColor(i) }));
+        const units = (charts.popular[popularType] || []).map((u, i) => ({ ...u, color: unitColor(i) }));
         slices = units.filter(u => u.total > 0);
 
         const dataset = popularChart.data.datasets[0];
@@ -721,7 +492,90 @@ document.addEventListener('DOMContentLoaded', function () {
         localStorage.setItem('reportsUnitType', popularType);
         renderPopular();
     }));
+
+    const payEl = document.getElementById('paymentsLossesChart');
+    const paymentsLossesChart = new Chart(payEl.getContext('2d'), {
+        type: 'bar',
+        data: {
+            labels: [],
+            datasets: [{
+                label: 'Amount (₱)',
+                data: [],
+                backgroundColor: [],
+                borderRadius: 10,
+                maxBarThickness: 56,
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    callbacks: {
+                        label: (context) => {
+                            const amount = '₱' + Number(context.parsed.y || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                            const count = Number((charts.payments_losses?.counts || [])[context.dataIndex] || 0);
+                            return amount + ' · ' + count + (count === 1 ? ' payment' : ' payments');
+                        }
+                    }
+                }
+            },
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    grid: { color: chartGrid },
+                    ticks: {
+                        color: chartTick,
+                        callback: function (v) { return '₱' + Number(v).toLocaleString(); }
+                    }
+                },
+                x: {
+                    grid: { display: false },
+                    ticks: { color: chartTick }
+                }
+            }
+        }
+    });
+
+    function renderPaymentsLosses() {
+        const pack = charts.payments_losses || { has_data: false, labels: [], amounts: [], counts: [], colors: [] };
+        paymentsLossesChart.data.labels = pack.labels || [];
+        paymentsLossesChart.data.datasets[0].data = pack.amounts || [];
+        paymentsLossesChart.data.datasets[0].backgroundColor = pack.colors || [];
+        payEl.hidden = !pack.has_data;
+        document.getElementById('paymentsLossesEmpty').hidden = !!pack.has_data;
+        paymentsLossesChart.update();
+        if (pack.has_data) paymentsLossesChart.resize();
+
+        const legend = document.getElementById('paymentsLossesLegend');
+        legend.hidden = !pack.has_data;
+        legend.replaceChildren(...(pack.labels || []).map((label, i) => {
+            const li = document.createElement('li');
+            const swatch = document.createElement('i');
+            const text = document.createElement('span');
+            swatch.style.background = (pack.colors || [])[i] || '#94a3b8';
+            const amount = Number((pack.amounts || [])[i] || 0);
+            const count = Number((pack.counts || [])[i] || 0);
+            text.textContent = label + ' · ₱' + amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' (' + count + ')';
+            li.append(swatch, text);
+            return li;
+        }));
+    }
+
+    renderRevenue();
+    renderRatings();
+    renderPaymentsLosses();
     renderPopular();
+
+    document.addEventListener('live-region-updated', (event) => {
+        if (event.detail?.name !== 'rpt-charts') return;
+        charts = chartData();
+        renderRevenue();
+        renderRatings();
+        renderPaymentsLosses();
+        renderPopular();
+    });
 });
 </script>
 @endpush

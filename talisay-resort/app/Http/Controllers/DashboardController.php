@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Models\AccommodationUnit;
 use App\Models\Booking;
+use App\Models\HousekeepingTask;
 use App\Models\Payment;
 use App\Models\Review;
 use App\Models\StaffPermission;
+use App\Services\HousekeepingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -74,8 +76,8 @@ class DashboardController extends WebControllers
             ];
         }
 
-        // 3. Room & Cottage / Housekeeping Data (if assigned)
-        if ($staff->hasModuleAccess('accommodations') || $staff->hasModuleAccess('housekeeping')) {
+        // 3. Room & Cottage data (if assigned)
+        if ($staff->hasModuleAccess('accommodations')) {
             $data['units'] = AccommodationUnit::with(['bookings' => fn($q) => $q->whereIn('status', ['paid', 'checked_in'])])
                 ->orderBy('unit_number')
                 ->get();
@@ -87,6 +89,17 @@ class DashboardController extends WebControllers
             ];
         }
 
+
+        // 4. Housekeeping Data (if assigned)
+        if ($staff->hasModuleAccess('housekeeping')) {
+            $data['hkStats'] = app(HousekeepingService::class)->dashboardStats($staff);
+            $data['hkTasks'] = HousekeepingTask::with(['unit', 'assignee'])
+                ->where('assigned_to', $staff->id)
+                ->whereNotIn('status', ['approved', 'rejected'])
+                ->latest()
+                ->take(6)
+                ->get();
+        }
 
         // 5. Reviews Moderation Data (if assigned)
         if ($staff->hasModuleAccess('reviews')) {

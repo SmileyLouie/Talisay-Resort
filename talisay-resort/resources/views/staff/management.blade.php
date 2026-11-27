@@ -64,53 +64,93 @@
     color: #155a9c;
 }
 
-/* Custom Radio Tile */
-.duty-radio-tile {
-    display: flex;
+/* Card Inline Tab Pills (inside card toolbar) */
+.staff-tabs-inline {
+    display: inline-flex;
     align-items: center;
-    gap: 12px;
-    padding: 14px;
-    border-radius: 16px;
-    border: 2px solid #e2e8f0;
-    cursor: pointer;
-    transition: all 0.2s ease;
-    background: #ffffff;
-}
-.duty-radio-tile:hover {
-    border-color: #cbd5e1;
-    background: #f8fafc;
-}
-/* Generic checked state */
-.duty-radio-tile:has(:checked) {
-    border-color: #0284c7;
-    background: #f0f9ff;
-}
-/* On Duty — green when checked */
-.duty-radio-tile:has([value="available"]:checked) {
-    border-color: #86efac;
-    background: #f0fdf4;
-}
-/* Busy — amber when checked */
-.duty-radio-tile:has([value="busy"]:checked) {
-    border-color: #fcd34d;
-    background: #fffbeb;
-}
-/* On Leave — orange when checked */
-.duty-radio-tile:has([value="on_leave"]:checked) {
-    border-color: #fdba74;
-    background: #fff7ed;
-}
-/* Off Duty — slate when checked */
-.duty-radio-tile:has([value="off_duty"]:checked) {
-    border-color: #cbd5e1;
-    background: #f8fafc;
-}
-/* Hide the native radio but keep it focusable */
-.duty-radio-tile input[type="radio"] {
-    width: 16px;
-    height: 16px;
+    gap: 3px;
+    background: #f1f5f9;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--admin-line);
     flex-shrink: 0;
 }
+.staff-tab-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--admin-muted);
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    transition: all .15s ease;
+    text-decoration: none;
+    line-height: 1;
+    white-space: nowrap;
+}
+.staff-tab-pill:hover {
+    color: var(--admin-ink);
+}
+.staff-tab-pill.active {
+    background: #ffffff;
+    color: var(--admin-blue-deep);
+    font-weight: 700;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+.staff-tab-pill .unit-filter-count {
+    margin-left: 2px;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.staff-tab-pill.active .unit-filter-count {
+    background: var(--admin-blue-soft);
+    color: var(--admin-blue-deep);
+}
+.staff-add-btn {
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+html[data-theme="dark"] .staff-tabs-inline {
+    background: #11161f !important;
+    border-color: var(--admin-line) !important;
+}
+html[data-theme="dark"] .staff-tab-pill {
+    color: var(--admin-muted) !important;
+}
+html[data-theme="dark"] .staff-tab-pill:hover {
+    color: var(--admin-ink) !important;
+}
+html[data-theme="dark"] .staff-tab-pill.active {
+    background: #232c38 !important;
+    color: #9ecdf3 !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+}
+html[data-theme="dark"] .staff-tab-pill .unit-filter-count {
+    background: #232a34 !important;
+    color: #a3adba !important;
+}
+html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
+    background: var(--admin-blue-soft) !important;
+    color: #d7ecff !important;
+}
+
 </style>
 @endpush
 
@@ -118,10 +158,6 @@
 
 @php
     $totalStaff = $staffMembers->count();
-    $dutyCounts = $staffMembers->countBy(fn ($s) => $s->duty_status ?? 'available');
-    $awayCount = ($dutyCounts['on_leave'] ?? 0) + ($dutyCounts['off_duty'] ?? 0);
-    $accountIssues = $staffMembers->whereIn('account_status', ['inactive', 'suspended'])->count();
-    $dutyLabels = ['available' => 'On duty', 'busy' => 'Busy', 'on_leave' => 'On leave', 'off_duty' => 'Off duty'];
     $accountLabels = ['active' => 'Active', 'inactive' => 'Inactive', 'on_leave' => 'On leave', 'suspended' => 'Suspended'];
     $initials = fn ($name) => collect(preg_split('/\s+/', trim((string) $name)))->filter()->take(2)->map(fn ($w) => mb_strtoupper(mb_substr($w, 0, 1)))->implode('');
     $moduleNames = fn ($staff) => $staff->permissions->map(fn ($p) => $modules[$p->module]['name'] ?? ucfirst($p->module));
@@ -137,64 +173,32 @@
 <div class="res-head">
     <div>
         <h1>{{ __('Staff Role Management') }}</h1>
-        <p>Add staff accounts, choose what each person can open, and keep duty status current. Guest accounts are in File Maintenance and System Settings.</p>
+        <p>Add staff accounts, choose what each person can open, and manage account status. Guest accounts are in File Maintenance and System Settings.</p>
     </div>
     <div class="res-head-actions">
-        <button type="button" onclick="openAddStaffModal()" class="btn-ocean">
+        <button type="button" onclick="openAddStaffModal()" class="btn-ocean" id="staff-add-btn">
             <i class="bi bi-person-plus"></i>
             <span>{{ __('Add staff') }}</span>
         </button>
     </div>
 </div>
 
-<div class="unit-stats" data-live-region="staff-stats">
-    <div>
-        <span>{{ __('Staff') }}</span>
-        <strong>{{ $totalStaff }}</strong>
-        <em>No limit on accounts</em>
-    </div>
-    <div>
-        <span>{{ __('On duty') }}</span>
-        <strong class="{{ ($dutyCounts['available'] ?? 0) ? 'is-good' : '' }}">{{ $dutyCounts['available'] ?? 0 }}</strong>
-        <em>Available for tasks</em>
-    </div>
-    <div>
-        <span>{{ __('Busy') }}</span>
-        <strong class="{{ ($dutyCounts['busy'] ?? 0) ? 'is-warn' : '' }}">{{ $dutyCounts['busy'] ?? 0 }}</strong>
-        <em>Handling a task</em>
-    </div>
-    <div>
-        <span>{{ __('Away') }}</span>
-        <strong>{{ $awayCount }}</strong>
-        <em>{{ $dutyCounts['on_leave'] ?? 0 }} on leave · {{ $dutyCounts['off_duty'] ?? 0 }} off duty</em>
-    </div>
-    <div>
-        <span>{{ __('Account issues') }}</span>
-        <strong class="{{ $accountIssues ? 'is-bad' : '' }}">{{ $accountIssues }}</strong>
-        <em>Inactive or suspended</em>
-    </div>
-</div>
+<div class="staff-table-shell">
+    {{-- Staff directory --}}
+    <div class="smtab-panel" id="panel-roster">
+        <div class="res-toolbar staff-card-toolbar">
+            <div class="staff-tabs-inline" role="tablist" aria-label="Staff tabs">
+                <button type="button" class="staff-tab-pill smtab-btn btn-tab-roster active" id="btn-tab-roster" onclick="switchTab('roster')" aria-selected="true">
+                    <i class="bi bi-people"></i>
+                    <span>{{ __('Staff') }}</span>
+                    <span class="unit-filter-count">{{ $totalStaff }}</span>
+                </button>
+                <button type="button" class="staff-tab-pill smtab-btn btn-tab-activity" id="btn-tab-activity" onclick="gotoActivity()" aria-selected="false">
+                    <i class="bi bi-clock-history"></i>
+                    <span>{{ __('Activity') }}</span>
+                </button>
+            </div>
 
-<div class="staff-tabs" role="tablist">
-    <button type="button" class="staff-tab smtab-btn" id="btn-tab-roster" onclick="switchTab('roster')">
-        <i class="bi bi-people"></i>
-        <span>{{ __('Staff Directory') }}</span>
-        <span class="unit-filter-count">{{ $totalStaff }}</span>
-    </button>
-    <button type="button" class="staff-tab smtab-btn" id="btn-tab-rbac" onclick="switchTab('rbac')">
-        <i class="bi bi-shield-lock"></i>
-        <span>{{ __('Job & Role Assignments') }}</span>
-    </button>
-    <button type="button" class="staff-tab smtab-btn" id="btn-tab-activity" onclick="gotoActivity()">
-        <i class="bi bi-clock-history"></i>
-        <span>{{ __('Activity Log') }}</span>
-    </button>
-</div>
-
-{{-- Staff directory --}}
-<div class="smtab-panel" id="panel-roster">
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div class="res-toolbar">
             <div class="res-search unit-search">
                 <i class="bi bi-search"></i>
                 <input type="search" id="quickStaffSearch" class="form-control-clean" placeholder="Find staff by name, ID, or position..." aria-label="Find staff" data-live-pause-if-filled>
@@ -207,7 +211,6 @@
                     <tr>
                         <th>Staff</th>
                         <th>Position</th>
-                        <th>Duty</th>
                         <th>Account</th>
                         <th>Access</th>
                         <th></th>
@@ -216,7 +219,6 @@
                 <tbody>
                     @forelse($staffMembers as $staff)
                     @php
-                        $ds = $staff->duty_status ?? 'available';
                         $acct = $staff->account_status ?? 'active';
                         $names = $moduleNames($staff);
                     @endphp
@@ -240,12 +242,6 @@
                             {{ $staff->position ?? 'Resort staff' }}
                             <div class="res-note">{{ $staff->department ?? 'Operations' }}@if($staff->staff_id) · <span class="staff-id">{{ $staff->staff_id }}</span>@endif</div>
                         </td>
-                        <td>
-                            <span class="staff-duty is-{{ $ds }}">{{ $dutyLabels[$ds] ?? ucfirst(str_replace('_', ' ', $ds)) }}</span>
-                            @if($staff->duty_notes)
-                            <div class="res-note staff-note" title="{{ $staff->duty_notes }}">{{ \Illuminate\Support\Str::limit($staff->duty_notes, 32) }}</div>
-                            @endif
-                        </td>
                         <td><span class="res-status staff-account-{{ $acct }}">{{ $accountLabels[$acct] ?? ucfirst($acct) }}</span></td>
                         <td>
                             @if($names->isEmpty())
@@ -257,34 +253,16 @@
                         </td>
                         <td class="text-end">
                             <div class="unit-actions">
-                                <button type="button" class="res-icon-btn" title="Change duty status" aria-label="Change duty status for {{ $staff->name }}"
-                                        onclick="openDutyModal({{ $staff->id }}, {{ Js::from($staff->name) }}, {{ Js::from($ds) }}, {{ Js::from($staff->duty_notes ?? '') }})">
-                                    <i class="bi bi-arrow-repeat"></i>
-                                </button>
                                 <button type="button" class="res-icon-btn" title="Edit access" aria-label="Edit access for {{ $staff->name }}"
                                         onclick="openPermissionsModal({{ $staff->id }}, {{ Js::from($staff->name) }}, {{ Js::from($staff->permissions) }}, {{ Js::from($staff->staff_id ?? '') }}, {{ Js::from($staff->position ?? '') }}, {{ Js::from($staff->department ?? '') }}, {{ Js::from($acct) }})">
                                     <i class="bi bi-shield-lock"></i>
                                 </button>
-                                <div class="dropdown">
-                                    <button type="button" class="res-icon-btn" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false" aria-label="More actions for {{ $staff->name }}">
-                                        <i class="bi bi-three-dots"></i>
-                                    </button>
-                                    <ul class="dropdown-menu dropdown-menu-end manual-kind-menu staff-menu">
-                                        <li><button type="button" class="dropdown-item" onclick="quickStatus({{ $staff->id }}, 'active')"><i class="bi bi-check-circle"></i> Activate account</button></li>
-                                        <li><button type="button" class="dropdown-item" onclick="quickStatus({{ $staff->id }}, 'on_leave')"><i class="bi bi-calendar-x"></i> Set on leave</button></li>
-                                        <li><button type="button" class="dropdown-item" onclick="quickStatus({{ $staff->id }}, 'inactive')"><i class="bi bi-slash-circle"></i> Deactivate</button></li>
-                                        <li><button type="button" class="dropdown-item" onclick="openResetPasswordModal({{ $staff->id }}, {{ Js::from($staff->name) }})"><i class="bi bi-key"></i> Reset password</button></li>
-                                        <li><hr class="dropdown-divider my-1"></li>
-                                        <li><button type="button" class="dropdown-item is-danger" onclick="quickStatus({{ $staff->id }}, 'suspended')"><i class="bi bi-ban"></i> Suspend account</button></li>
-                                        <li><button type="button" class="dropdown-item is-danger" onclick="removeStaff({{ $staff->id }}, {{ Js::from($staff->name) }})"><i class="bi bi-trash"></i> Remove account</button></li>
-                                    </ul>
-                                </div>
                             </div>
                         </td>
                     </tr>
                     @empty
                     <tr>
-                        <td colspan="6" class="text-center py-12">
+                        <td colspan="5" class="text-center py-12">
                             <p class="text-sm text-slate-500 mb-3">No staff accounts yet. Add as many as you need.</p>
                             <button type="button" onclick="openAddStaffModal()" class="btn-ocean">
                                 <i class="bi bi-person-plus"></i>
@@ -295,7 +273,7 @@
                     @endforelse
                     @if($staffMembers->isNotEmpty())
                     <tr id="staffNoMatch" hidden>
-                        <td colspan="6" class="text-center py-10 text-slate-400">
+                        <td colspan="5" class="text-center py-10 text-slate-400">
                             <p class="text-sm mb-0">No staff match that search.</p>
                         </td>
                     </tr>
@@ -304,109 +282,22 @@
             </table>
         </div>
     </div>
-</div>
 
-{{-- Job & role assignments --}}
-<div class="smtab-panel" id="panel-rbac">
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden mb-4">
-        <form method="GET" action="{{ route('tasks.staff') }}" class="res-toolbar">
-            <input type="hidden" name="tab" value="rbac">
-            <div class="res-search">
-                <i class="bi bi-search"></i>
-                <input type="search" name="search" value="{{ request('search') }}" class="form-control-clean" placeholder="Name, email, or staff ID" aria-label="Search staff">
-            </div>
-            <div class="res-search">
-                <i class="bi bi-building"></i>
-                <input type="search" name="department" value="{{ request('department') }}" class="form-control-clean" placeholder="Department" aria-label="Department">
-            </div>
-            <button type="submit" class="btn-secondary-clean staff-filter-btn">Filter</button>
-            @if(request()->hasAny(['search', 'department']))
-            <a href="{{ route('tasks.staff', ['tab' => 'rbac']) }}" class="res-clear">Clear</a>
-            @endif
-            <span class="unit-count ms-auto">Admins always have full access</span>
-        </form>
-        <div class="table-responsive">
-            <table class="table-clean staff-table">
-                <thead>
-                    <tr>
-                        <th>Staff</th>
-                        <th>Staff ID</th>
-                        <th>Position</th>
-                        <th>Can open</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @forelse($staffMembers as $staff)
-                    @php $names = $moduleNames($staff); @endphp
-                    <tr>
-                        <td>
-                            <span class="res-guest">{{ $staff->name }}</span>
-                            <div class="res-note">{{ $staff->email }}</div>
-                        </td>
-                        <td><span class="staff-id">{{ $staff->staff_id ?? '—' }}</span></td>
-                        <td>
-                            {{ $staff->position ?? '—' }}
-                            <div class="res-note">{{ $staff->department ?? '—' }}</div>
-                        </td>
-                        <td class="staff-modules">
-                            @if($names->isEmpty())
-                                <span class="res-note m-0">No access yet</span>
-                            @else
-                                {{ $names->implode(', ') }}
-                            @endif
-                        </td>
-                        <td class="text-end">
-                            <button type="button" class="btn-secondary-clean staff-edit-btn"
-                                    onclick="openPermissionsModal({{ $staff->id }}, {{ Js::from($staff->name) }}, {{ Js::from($staff->permissions) }}, {{ Js::from($staff->staff_id ?? '') }}, {{ Js::from($staff->position ?? '') }}, {{ Js::from($staff->department ?? '') }}, {{ Js::from($staff->account_status ?? 'active') }})">
-                                <i class="bi bi-shield-lock"></i>
-                                <span>Edit access</span>
-                            </button>
-                        </td>
-                    </tr>
-                    @empty
-                    <tr>
-                        <td colspan="5" class="text-center py-12 text-slate-400">
-                            <p class="text-sm mb-0">{{ request()->hasAny(['search', 'department']) ? 'No staff match these filters.' : 'No staff accounts yet.' }}</p>
-                        </td>
-                    </tr>
-                    @endforelse
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm">
-        <div class="staff-card-head">
-            <h2>Role presets</h2>
-            <p>Pick one of these in the Add staff or Edit access window to fill in the usual access for that job.</p>
-        </div>
-        <div class="staff-presets">
-            @foreach($presets as $key => $preset)
-            <div class="staff-preset">
-                <strong>{{ $preset['name'] ?? $preset['label'] ?? ucfirst(str_replace('_', ' ', $key)) }}</strong>
-                <span>{{ $preset['position'] ?? '' }}{{ !empty($preset['department']) ? ' · '.$preset['department'] : '' }} · {{ count($preset['modules']) }} modules</span>
-                <p>{{ collect(array_keys($preset['modules']))->map(fn ($m) => $modules[$m]['name'] ?? ucfirst($m))->implode(', ') }}</p>
-                @if(isset($takenPresets[$key]))
-                    <em class="staff-preset-status is-taken">Filled by {{ $takenPresets[$key]['name'] }}</em>
-                @else
-                    <em class="staff-preset-status is-open">Open</em>
-                @endif
-            </div>
-            @endforeach
-        </div>
-    </div>
-</div>
-
-{{-- Activity log --}}
-<div class="smtab-panel" id="panel-activity">
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div class="staff-card-head">
-            <h2>Staff Activity Log</h2>
-            <p>Every account, access, duty, and password change, plus blocked attempts to open a page without access.</p>
-        </div>
-        <form method="GET" action="{{ route('tasks.staff') }}" class="res-toolbar">
+    {{-- Activity log --}}
+    <div class="smtab-panel" id="panel-activity">
+        <form method="GET" action="{{ route('tasks.staff') }}" class="res-toolbar staff-card-toolbar">
             <input type="hidden" name="tab" value="activity">
+            <div class="staff-tabs-inline" role="tablist" aria-label="Staff tabs">
+                <button type="button" class="staff-tab-pill smtab-btn btn-tab-roster" onclick="switchTab('roster')" aria-selected="false">
+                    <i class="bi bi-people"></i>
+                    <span>{{ __('Staff') }}</span>
+                    <span class="unit-filter-count">{{ $totalStaff }}</span>
+                </button>
+                <button type="button" class="staff-tab-pill smtab-btn btn-tab-activity active" onclick="gotoActivity()" aria-selected="true">
+                    <i class="bi bi-clock-history"></i>
+                    <span>{{ __('Activity') }}</span>
+                </button>
+            </div>
             <div class="res-search">
                 <i class="bi bi-search"></i>
                 <input type="search" name="activity_search" value="{{ request('activity_search') }}" class="form-control-clean" placeholder="Staff name or action" aria-label="Search activity">
@@ -422,7 +313,6 @@
                 <option value="staff_account_created" {{ request('action_filter') === 'staff_account_created' ? 'selected' : '' }}>Account created</option>
                 <option value="staff_permissions_updated" {{ request('action_filter') === 'staff_permissions_updated' ? 'selected' : '' }}>Access updated</option>
                 <option value="staff_account_status_changed" {{ request('action_filter') === 'staff_account_status_changed' ? 'selected' : '' }}>Account status</option>
-                <option value="staff_duty_status_updated" {{ request('action_filter') === 'staff_duty_status_updated' ? 'selected' : '' }}>Duty status</option>
                 <option value="staff_password_reset_by_admin" {{ request('action_filter') === 'staff_password_reset_by_admin' ? 'selected' : '' }}>Password reset</option>
                 <option value="unauthorized_access_attempt" {{ request('action_filter') === 'unauthorized_access_attempt' ? 'selected' : '' }}>Blocked access</option>
             </select>
@@ -447,7 +337,7 @@
                     @forelse($activityLogs ?? [] as $log)
                     <tr>
                         <td>
-                            {{ $log->created_at->format('M j, Y') }}
+                            {{ $log->created_at->format('M/j/y') }}
                             <div class="res-note">{{ $log->created_at->format('g:i A') }}</div>
                         </td>
                         <td>
@@ -492,93 +382,7 @@
 </div>
 
 {{-- ══════════════════════════════════════════════════════
-     MODAL 1: DUTY STATUS UPDATE
-══════════════════════════════════════════════════════ --}}
-<div class="sm-modal-backdrop" id="duty-modal">
-    <div class="sm-modal-box">
-        <button type="button" onclick="closeDutyModal()" class="absolute top-5 right-5 text-slate-400 hover:text-slate-700 text-xl transition">
-            <i class="bi bi-x-lg"></i>
-        </button>
-
-        <div class="flex items-center gap-3 mb-2">
-            <div class="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center text-lg">
-                <i class="bi bi-arrow-repeat"></i>
-            </div>
-            <div>
-                <h3 class="text-lg font-extrabold text-slate-900 mb-0">Update Duty Status</h3>
-                <p class="text-xs text-slate-500 mb-0">Configure availability for <strong id="duty-staff-name" class="text-slate-800">—</strong></p>
-            </div>
-        </div>
-
-        <form id="duty-form" method="POST" class="mt-5">
-            @csrf @method('PATCH')
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                <label class="duty-radio-tile">
-                    <input type="radio" name="duty_status" value="available" class="accent-sky-600">
-                    <div>
-                        <div class="flex items-center gap-1.5 font-bold text-slate-900 text-xs mb-0.5">
-                            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> On Duty &amp; Available
-                        </div>
-                        <p class="text-[11px] text-slate-400 mb-0">Ready for guest assignments</p>
-                    </div>
-                </label>
-
-                <label class="duty-radio-tile">
-                    <input type="radio" name="duty_status" value="busy" class="accent-sky-600">
-                    <div>
-                        <div class="flex items-center gap-1.5 font-bold text-slate-900 text-xs mb-0.5">
-                            <span class="w-2 h-2 rounded-full bg-amber-500"></span> Busy / In Task
-                        </div>
-                        <p class="text-[11px] text-slate-400 mb-0">Assigned to an active duty</p>
-                    </div>
-                </label>
-
-                <label class="duty-radio-tile">
-                    <input type="radio" name="duty_status" value="on_leave" class="accent-sky-600">
-                    <div>
-                        <div class="flex items-center gap-1.5 font-bold text-slate-900 text-xs mb-0.5">
-                            <span class="w-2 h-2 rounded-full bg-orange-500"></span> On Leave
-                        </div>
-                        <p class="text-[11px] text-slate-400 mb-0">Authorized vacation or sick leave</p>
-                    </div>
-                </label>
-
-                <label class="duty-radio-tile">
-                    <input type="radio" name="duty_status" value="off_duty" class="accent-sky-600">
-                    <div>
-                        <div class="flex items-center gap-1.5 font-bold text-slate-900 text-xs mb-0.5">
-                            <span class="w-2 h-2 rounded-full bg-slate-400"></span> Off Duty
-                        </div>
-                        <p class="text-[11px] text-slate-400 mb-0">Shift concluded</p>
-                    </div>
-                </label>
-            </div>
-
-            <div class="mb-5">
-                <label class="block text-xs font-bold text-slate-700 mb-1.5">Duty Notes &amp; Location <span class="text-slate-400 font-normal">(optional)</span></label>
-                <textarea
-                    name="duty_notes"
-                    id="duty-notes-input"
-                    rows="2"
-                    class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-sky-300 focus:border-sky-500 outline-none resize-none shadow-sm"
-                    placeholder="e.g. Front desk coverage until 6 PM, roving cottage area..."
-                ></textarea>
-            </div>
-
-            <div class="flex gap-3">
-                <button type="button" onclick="closeDutyModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-50 transition">
-                    Cancel
-                </button>
-                <button type="submit" class="flex-1 py-2.5 rounded-lg bg-ocean-800 hover:bg-ocean-900 text-white font-semibold text-xs transition">
-                    Update Status
-                </button>
-            </div>
-        </form>
-    </div>
-</div>
-
-{{-- ══════════════════════════════════════════════════════
-     MODAL 2: ADD NEW STAFF
+     MODAL: ADD NEW STAFF
 ══════════════════════════════════════════════════════ --}}
 @php
     $addOld = old('_form') === 'add_staff';
@@ -639,9 +443,9 @@
                         </div>
                         <span class="manual-hint" id="add-preset-hint">
                             @if($openJobs === 0)
-                                Every job already has a staff member.
+                                Every one-person job already has a staff member. Housekeeping can still be added with no staff limit.
                             @else
-                                Sets their position, department, and access. Jobs that already have someone can't be picked.
+                                Sets their position, department, and access. One-person jobs that already have someone can't be picked. Housekeeping has no staff limit.
                             @endif
                         </span>
                     </div>
@@ -651,7 +455,7 @@
                     <label for="add-first-name">Name <span class="req-star">*</span></label>
                     <div class="manual-split manual-split-3">
                         <input type="text" name="first_name" id="add-first-name" class="form-control-clean" value="{{ $addOld ? old('first_name') : '' }}" maxlength="80" placeholder="First name" aria-label="First name" autocomplete="off" required>
-                        <input type="text" name="middle_name" id="add-middle-name" class="form-control-clean" value="{{ $addOld ? old('middle_name') : '' }}" maxlength="80" placeholder="Middle name (optional)" aria-label="Middle name" autocomplete="off">
+                        <input type="text" name="middle_name" id="add-middle-name" class="form-control-clean" value="{{ $addOld ? old('middle_name') : '' }}" maxlength="80" placeholder="Middle name" aria-label="Middle name" autocomplete="off">
                         <input type="text" name="last_name" id="add-last-name" class="form-control-clean" value="{{ $addOld ? old('last_name') : '' }}" maxlength="80" placeholder="Last name" aria-label="Last name" autocomplete="off" required>
                     </div>
                 </div>
@@ -664,7 +468,7 @@
                 </div>
                 <div class="manual-row">
                     <label for="add-phone">Phone</label>
-                    <input type="tel" name="phone" id="add-phone" class="form-control-clean" value="{{ $addOld ? old('phone') : '' }}" maxlength="20" placeholder="+63 9xx xxx xxxx">
+                    <input type="tel" name="phone" id="add-phone" class="form-control-clean" value="{{ $addOld ? old('phone') : '' }}" maxlength="20" placeholder="Mobile number">
                 </div>
                 <div class="manual-row">
                     <label for="add-staff-id">Staff ID</label>
@@ -685,11 +489,11 @@
                     </div>
                 </div>
 
-                <div class="staff-access">
+                <div class="staff-access {{ $addPreset ? '' : 'is-locked' }}" id="add-staff-access">
                     <div class="staff-access-head">
                         <div>
                             <strong>Access</strong>
-                            <span>Tick each page they can open, then choose what they can do there.</span>
+                            <span id="add-access-hint">{{ $addPreset ? 'These pages come with the selected job. You can fine-tune the actions below.' : 'Select a job first. Access unlocks with only the pages for that job.' }}</span>
                         </div>
                         <em id="add-access-count">0 of {{ count($modules) }} pages</em>
                     </div>
@@ -698,19 +502,20 @@
                             @php
                                 $moduleOn = $addOld && ! empty($addOldModules[$key]['enabled']);
                                 $checkedActions = $addOld ? (array) ($addOldModules[$key]['actions'] ?? []) : $mod['default'];
+                                $showForPreset = ! $addPreset || array_key_exists($key, ($presets[$addPreset]['modules'] ?? []));
                             @endphp
-                            <div class="staff-module {{ $moduleOn ? 'is-on' : '' }}" id="add-card-{{ $key }}">
+                            <div class="staff-module {{ $moduleOn ? 'is-on' : '' }}" id="add-card-{{ $key }}" data-module-card="{{ $key }}" @if(! $showForPreset) hidden @endif>
                                 <label class="staff-module-head">
-                                    <input type="checkbox" name="modules[{{ $key }}][enabled]" value="1" class="add-mod-cb" data-module="{{ $key }}" @checked($moduleOn)>
+                                    <input type="checkbox" name="modules[{{ $key }}][enabled]" value="1" class="add-mod-cb" data-module="{{ $key }}" @checked($moduleOn) @disabled(! $addPreset)>
                                     <span>
-                                        <strong><i class="{{ $mod['icon'] }}"></i> {{ $mod['name'] }}</strong>
+                                        <strong><i class="bi {{ $mod['icon'] }}"></i> {{ $mod['name'] }}</strong>
                                         <small>{{ $mod['description'] }}</small>
                                     </span>
                                 </label>
                                 <div class="staff-module-actions add-actions-row" @if(! $moduleOn) hidden @endif>
                                     @foreach($mod['actions'] as $action)
                                         <label>
-                                            <input type="checkbox" name="modules[{{ $key }}][actions][]" value="{{ $action }}" @checked(in_array($action, $checkedActions, true)) @disabled(! $moduleOn)>
+                                            <input type="checkbox" name="modules[{{ $key }}][actions][]" value="{{ $action }}" @checked(in_array($action, $checkedActions, true)) @disabled(! $moduleOn || ! $addPreset)>
                                             <span>{{ ucwords(str_replace('_', ' ', $action)) }}</span>
                                         </label>
                                     @endforeach
@@ -771,7 +576,7 @@
                                 @endforeach
                             </ul>
                         </div>
-                        <span class="manual-hint">Sets their position, department, and access. Jobs taken by someone else can't be picked.</span>
+                        <span class="manual-hint">Sets their position, department, and access. One-person jobs taken by someone else can't be picked. Housekeeping has no staff limit.</span>
                     </div>
                 </div>
 
@@ -793,21 +598,21 @@
                     </select>
                 </div>
 
-                <div class="staff-access">
+                <div class="staff-access is-locked" id="perm-staff-access">
                     <div class="staff-access-head">
                         <div>
                             <strong>Access</strong>
-                            <span>Tick each page they can open, then choose what they can do there.</span>
+                            <span id="perm-access-hint">Select a job first. Access unlocks with only the pages for that job.</span>
                         </div>
                         <em id="perm-access-count">0 of {{ count($modules) }} pages</em>
                     </div>
                     <div class="staff-module-grid" id="perm-modules-grid">
                         @foreach($modules as $key => $mod)
-                            <div class="staff-module" id="perm-card-{{ $key }}">
+                            <div class="staff-module" id="perm-card-{{ $key }}" data-perm-module-card="{{ $key }}">
                                 <label class="staff-module-head">
-                                    <input type="checkbox" name="modules[{{ $key }}][enabled]" value="1" class="perm-mod-cb" data-module="{{ $key }}">
+                                    <input type="checkbox" name="modules[{{ $key }}][enabled]" value="1" class="perm-mod-cb" data-module="{{ $key }}" disabled>
                                     <span>
-                                        <strong><i class="{{ $mod['icon'] }}"></i> {{ $mod['name'] }}</strong>
+                                        <strong><i class="bi {{ $mod['icon'] }}"></i> {{ $mod['name'] }}</strong>
                                         <small>{{ $mod['description'] }}</small>
                                     </span>
                                 </label>
@@ -856,11 +661,11 @@
             @csrf
             <div class="mb-4">
                 <label class="block text-xs font-bold text-slate-700 mb-1.5">New Password <span class="req-star">*</span></label>
-                <input type="password" name="password" required minlength="8" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-sky-300 focus:border-sky-500 outline-none shadow-sm" placeholder="Min. 8 characters">
+                <input type="password" name="password" required minlength="8" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-sky-300 focus:border-sky-500 outline-none shadow-sm" placeholder="Password">
             </div>
             <div class="mb-5">
                 <label class="block text-xs font-bold text-slate-700 mb-1.5">Confirm New Password <span class="req-star">*</span></label>
-                <input type="password" name="password_confirmation" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-sky-300 focus:border-sky-500 outline-none shadow-sm" placeholder="Repeat password">
+                <input type="password" name="password_confirmation" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-sky-300 focus:border-sky-500 outline-none shadow-sm" placeholder="Password">
             </div>
             <div class="flex gap-3">
                 <button type="button" onclick="closeResetPasswordModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-50 transition">
@@ -906,15 +711,21 @@ let permEditingUserId = null;
 
 // Tab switching
 function switchTab(tab) {
-    ['roster', 'rbac', 'activity'].forEach(t => {
+    const active = (tab === 'activity') ? 'activity' : 'roster';
+    ['roster', 'activity'].forEach(t => {
         const panel = document.getElementById('panel-' + t);
-        const btn = document.getElementById('btn-tab-' + t);
-        if (panel) panel.classList.toggle('active', t === tab);
-        if (btn) {
-            btn.classList.toggle('active', t === tab);
-            btn.setAttribute('aria-selected', t === tab ? 'true' : 'false');
-        }
+        const btns = document.querySelectorAll('.btn-tab-' + t + ', #btn-tab-' + t);
+        if (panel) panel.classList.toggle('active', t === active);
+        btns.forEach(btn => {
+            btn.classList.toggle('active', t === active);
+            btn.setAttribute('aria-selected', t === active ? 'true' : 'false');
+        });
     });
+    if (active === 'roster' && new URLSearchParams(window.location.search).get('tab') === 'activity') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('tab');
+        history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
+    }
 }
 
 function gotoActivity() {
@@ -923,9 +734,10 @@ function gotoActivity() {
     window.location.href = url.toString();
 }
 
-// Initialize Active Tab
+// Initialize Active Tab (old rbac links open Staff)
 (function(){
-    const t = new URLSearchParams(window.location.search).get('tab') || 'roster';
+    let t = new URLSearchParams(window.location.search).get('tab') || 'roster';
+    if (t === 'rbac') t = 'roster';
     switchTab(t);
 })();
 
@@ -944,25 +756,50 @@ document.getElementById('quickStaffSearch')?.addEventListener('input', function 
     if (count) count.textContent = term ? `${shown} of ${count.dataset.total} shown` : count.dataset.label;
 });
 
-// Duty Modal
-function openDutyModal(id, name, status, notes) {
-    document.getElementById('duty-staff-name').textContent = name;
-    document.getElementById('duty-form').action = '/staff-management/' + id + '/duty-status';
-    document.getElementById('duty-notes-input').value = notes || '';
-    document.querySelectorAll('#duty-form input[name="duty_status"]').forEach(r => {
-        r.checked = (r.value === status);
+// Add Staff Modal
+function resetAddStaffForm() {
+    const modal = document.getElementById('add-staff-modal');
+    const form = modal?.querySelector('form');
+    if (!modal || !form) return;
+
+    form.querySelectorAll('input[type="text"], input[type="email"], input[type="tel"]').forEach((field) => {
+        if (field.id === 'add-staff-id' || field.id === 'add-password') return;
+        field.value = '';
     });
-    document.getElementById('duty-modal').classList.add('open');
-}
-function closeDutyModal() {
-    document.getElementById('duty-modal').classList.remove('open');
+
+    document.getElementById('add-preset').value = '';
+    document.getElementById('add-preset-label').textContent = 'Choose a job';
+    document.getElementById('add-preset-toggle')?.classList.remove('is-active');
+    document.querySelectorAll('#add-preset-btns .dropdown-item').forEach((btn) => btn.classList.remove('active'));
+
+    MODULE_KEYS.forEach((m) => {
+        const cb = document.querySelector('#add-staff-modal .add-mod-cb[data-module="' + m + '"]');
+        if (!cb) return;
+        cb.checked = false;
+        toggleAddModule(m, false);
+        document.querySelectorAll('#add-card-' + m + ' .add-actions-row input[type="checkbox"]').forEach((action) => {
+            action.checked = false;
+        });
+    });
+    setAddAccessLocked(true);
+    updateAddAccessCount();
+
+    const password = document.getElementById('add-password');
+    if (password) password.value = generateStaffPassword();
+
+    modal.querySelector('.staff-form-error')?.remove();
+    modal.removeAttribute('data-reopen');
 }
 
-// Add Staff Modal
 function openAddStaffModal() {
-    const password = document.getElementById('add-password');
-    if (password && !password.value) password.value = generateStaffPassword();
-    document.getElementById('add-staff-modal').classList.add('open');
+    const modal = document.getElementById('add-staff-modal');
+    const keepFilled = modal?.hasAttribute('data-reopen');
+    if (!keepFilled) resetAddStaffForm();
+    else {
+        const password = document.getElementById('add-password');
+        if (password && !password.value) password.value = generateStaffPassword();
+    }
+    modal.classList.add('open');
     setTimeout(() => document.getElementById('add-first-name')?.focus(), 50);
 }
 
@@ -995,6 +832,7 @@ document.getElementById('add-password-copy')?.addEventListener('click', function
     }
 });
 function closeAddStaffModal() {
+    resetAddStaffForm();
     document.getElementById('add-staff-modal').classList.remove('open');
 }
 
@@ -1002,8 +840,63 @@ function closeAddStaffModal() {
 function updateAddAccessCount() {
     const count = document.getElementById('add-access-count');
     if (!count) return;
-    const on = document.querySelectorAll('#add-staff-modal .add-mod-cb:checked').length;
-    count.textContent = on + ' of ' + MODULE_KEYS.length + ' pages';
+    const visible = Array.from(document.querySelectorAll('#add-staff-modal [data-module-card]')).filter((card) => !card.hidden);
+    const on = visible.filter((card) => card.querySelector('.add-mod-cb')?.checked).length;
+    const total = visible.length || MODULE_KEYS.length;
+    count.textContent = on + ' of ' + total + ' pages';
+}
+function setAddAccessLocked(locked, presetKey = '') {
+    const access = document.getElementById('add-staff-access');
+    const hint = document.getElementById('add-access-hint');
+    if (!access) return;
+    access.classList.toggle('is-locked', locked);
+    if (hint) {
+        hint.textContent = locked
+            ? 'Select a job first. Access unlocks with only the pages for that job.'
+            : 'These pages come with the selected job. You can fine-tune the actions below.';
+    }
+    const presetMods = (!locked && presetKey && PRESETS_DATA[presetKey]) ? (PRESETS_DATA[presetKey].modules || {}) : null;
+    MODULE_KEYS.forEach((m) => {
+        const card = document.getElementById('add-card-' + m);
+        const cb = document.querySelector('#add-staff-modal .add-mod-cb[data-module="' + m + '"]');
+        if (!card || !cb) return;
+        const inJob = !presetMods || Object.prototype.hasOwnProperty.call(presetMods, m);
+        card.hidden = !locked && !inJob;
+        cb.disabled = locked || !inJob;
+        if (locked || !inJob) {
+            cb.checked = false;
+            toggleAddModule(m, false);
+            card.querySelectorAll('.add-actions-row input[type="checkbox"]').forEach((action) => {
+                action.checked = false;
+                action.disabled = true;
+            });
+        }
+    });
+    updateAddAccessCount();
+}
+function applyAddJobAccess(presetKey) {
+    const preset = PRESETS_DATA[presetKey];
+    if (!preset) return;
+    const presetMods = preset.modules || {};
+    setAddAccessLocked(false, presetKey);
+    MODULE_KEYS.forEach((m) => {
+        const cb = document.querySelector('#add-staff-modal .add-mod-cb[data-module="' + m + '"]');
+        const card = document.getElementById('add-card-' + m);
+        if (!cb || !card) return;
+        const actions = presetMods[m];
+        const isEnabled = Array.isArray(actions);
+        card.hidden = !isEnabled;
+        cb.disabled = !isEnabled;
+        cb.checked = isEnabled;
+        toggleAddModule(m, isEnabled);
+        if (isEnabled) {
+            document.querySelectorAll('#add-card-' + m + ' input[name="modules[' + m + '][actions][]"]').forEach((acb) => {
+                acb.checked = actions.includes(acb.value);
+                acb.disabled = false;
+            });
+        }
+    });
+    updateAddAccessCount();
 }
 function toggleAddModule(moduleKey, enable) {
     const card = document.getElementById('add-card-' + moduleKey);
@@ -1018,11 +911,22 @@ function toggleAddModule(moduleKey, enable) {
 }
 document.querySelectorAll('.add-mod-cb').forEach(cb => {
     cb.addEventListener('change', function() {
+        if (document.getElementById('add-staff-access')?.classList.contains('is-locked')) {
+            this.checked = false;
+            return;
+        }
         toggleAddModule(this.dataset.module, this.checked);
     });
 });
 updateAddAccessCount();
-if (document.getElementById('add-staff-modal')?.hasAttribute('data-reopen')) openAddStaffModal();
+if (document.getElementById('add-staff-modal')?.hasAttribute('data-reopen')) {
+    openAddStaffModal();
+    const reopenPreset = document.getElementById('add-preset')?.value;
+    if (reopenPreset) applyAddJobAccess(reopenPreset);
+    else setAddAccessLocked(true);
+} else {
+    setAddAccessLocked(true);
+}
 
 // Add preset buttons
 document.querySelectorAll('.add-preset-btn').forEach(btn => {
@@ -1031,19 +935,7 @@ document.querySelectorAll('.add-preset-btn').forEach(btn => {
         const preset = PRESETS_DATA[pKey];
         if (!preset || this.disabled) return;
         document.getElementById('add-preset').value = pKey;
-        const presetMods = preset.modules || {};
-        MODULE_KEYS.forEach(m => {
-            const cb = document.querySelector('#add-staff-modal .add-mod-cb[data-module="' + m + '"]');
-            if (!cb) return;
-            const isEnabled = Boolean(presetMods[m]);
-            cb.checked = isEnabled;
-            toggleAddModule(m, isEnabled);
-            if (isEnabled && Array.isArray(presetMods[m])) {
-                document.querySelectorAll('#add-card-' + m + ' input[name="modules[' + m + '][actions][]"]').forEach(acb => {
-                    acb.checked = presetMods[m].includes(acb.value);
-                });
-            }
-        });
+        applyAddJobAccess(pKey);
         document.querySelectorAll('#add-preset-btns .dropdown-item').forEach(b => b.classList.remove('active'));
         this.classList.add('active');
         document.getElementById('add-preset-label').textContent = this.querySelector('.staff-preset-name').textContent.trim();
@@ -1066,8 +958,10 @@ document.querySelector('#add-staff-modal form')?.addEventListener('submit', func
 function updatePermAccessCount() {
     const count = document.getElementById('perm-access-count');
     if (!count) return;
-    const on = document.querySelectorAll('#perm-modal .perm-mod-cb:checked').length;
-    count.textContent = on + ' of ' + MODULE_KEYS.length + ' pages';
+    const visible = Array.from(document.querySelectorAll('#perm-modal [data-perm-module-card]')).filter((card) => !card.hidden);
+    const on = visible.filter((card) => card.querySelector('.perm-mod-cb')?.checked).length;
+    const total = visible.length || MODULE_KEYS.length;
+    count.textContent = on + ' of ' + total + ' pages';
 }
 
 function togglePermModule(moduleKey, enable) {
@@ -1085,7 +979,78 @@ function togglePermModule(moduleKey, enable) {
 function findPresetKeyByPosition(position) {
     const needle = String(position || '').trim().toLowerCase();
     if (!needle) return '';
-    return Object.keys(PRESETS_DATA).find(key => String(PRESETS_DATA[key].position || '').trim().toLowerCase() === needle) || '';
+    const exact = Object.keys(PRESETS_DATA).find(key => String(PRESETS_DATA[key].position || '').trim().toLowerCase() === needle);
+    if (exact) return exact;
+    // Soft match for older titles like "Housekeeping Lead"
+    return Object.keys(PRESETS_DATA).find((key) => {
+        const title = String(PRESETS_DATA[key].position || '').trim().toLowerCase();
+        const name = String(PRESETS_DATA[key].name || '').trim().toLowerCase();
+        return needle.includes(title.split(' ')[0]) || title.includes(needle.split(' ')[0]) || name.includes(needle.split(' ')[0]);
+    }) || '';
+}
+
+function setPermAccessLocked(locked, presetKey = '') {
+    const access = document.getElementById('perm-staff-access');
+    const hint = document.getElementById('perm-access-hint');
+    if (!access) return;
+    access.classList.toggle('is-locked', locked);
+    if (hint) {
+        hint.textContent = locked
+            ? 'Select a job first. Access unlocks with only the pages for that job.'
+            : 'These pages come with the selected job. Other pages stay blocked.';
+    }
+    const presetMods = (!locked && presetKey && PRESETS_DATA[presetKey]) ? (PRESETS_DATA[presetKey].modules || {}) : null;
+    MODULE_KEYS.forEach((m) => {
+        const card = document.getElementById('perm-card-' + m);
+        const cb = document.querySelector('#perm-modal .perm-mod-cb[data-module="' + m + '"]');
+        if (!card || !cb) return;
+        const inJob = !presetMods || Object.prototype.hasOwnProperty.call(presetMods, m);
+        card.hidden = !locked && !inJob;
+        cb.disabled = locked || !inJob;
+        if (locked || !inJob) {
+            cb.checked = false;
+            togglePermModule(m, false);
+            card.querySelectorAll('.perm-act-cb').forEach((action) => {
+                action.checked = false;
+                action.disabled = true;
+            });
+        }
+    });
+    updatePermAccessCount();
+}
+
+function applyPermJobAccess(presetKey, fillModules, existingPerms = null) {
+    const preset = PRESETS_DATA[presetKey];
+    if (!preset) return;
+    const presetMods = preset.modules || {};
+    setPermAccessLocked(false, presetKey);
+
+    const existingByModule = {};
+    (existingPerms || []).forEach((p) => { existingByModule[p.module] = p.actions || []; });
+
+    MODULE_KEYS.forEach((m) => {
+        const cb = document.querySelector('#perm-modal .perm-mod-cb[data-module="' + m + '"]');
+        const card = document.getElementById('perm-card-' + m);
+        if (!cb || !card) return;
+        const actions = presetMods[m];
+        const inJob = Array.isArray(actions);
+        card.hidden = !inJob;
+        cb.disabled = !inJob;
+        if (!inJob) {
+            cb.checked = false;
+            togglePermModule(m, false);
+            return;
+        }
+        const keepExisting = !fillModules && Object.prototype.hasOwnProperty.call(existingByModule, m);
+        const enabledActions = keepExisting ? existingByModule[m] : actions;
+        cb.checked = true;
+        togglePermModule(m, true);
+        document.querySelectorAll('#perm-modal .perm-act-cb[data-module="' + m + '"]').forEach((a) => {
+            a.checked = enabledActions.includes(a.dataset.action);
+            a.disabled = false;
+        });
+    });
+    updatePermAccessCount();
 }
 
 function refreshPermJobAvailability(currentUserId) {
@@ -1100,33 +1065,21 @@ function refreshPermJobAvailability(currentUserId) {
         if (!note) return;
         if (isMine) note.textContent = 'Current job';
         else if (holder) note.textContent = 'Taken by ' + holder.name;
+        else if (PRESETS_DATA[key]?.allow_multiple) note.textContent = (PRESETS_DATA[key].position || '') + ' · no staff limit';
         else note.textContent = (PRESETS_DATA[key].position || '') + ' · ' + (PRESETS_DATA[key].department || '');
     });
 }
 
-function selectPermJob(presetKey, fillModules) {
+function selectPermJob(presetKey, fillModules, existingPerms = null) {
     const preset = PRESETS_DATA[presetKey];
     if (!preset) return;
     document.getElementById('perm-position').value = preset.position || '';
     document.getElementById('perm-department').value = preset.department || '';
     document.getElementById('perm-preset-label').textContent = preset.name || presetKey;
     document.getElementById('perm-preset-toggle').classList.add('is-active');
+    document.getElementById('perm-preset-toggle').classList.remove('is-invalid');
     document.querySelectorAll('#perm-modal .perm-preset-btn').forEach(b => b.classList.toggle('active', b.dataset.preset === presetKey));
-
-    if (!fillModules) return;
-    const presetMods = preset.modules || {};
-    MODULE_KEYS.forEach(m => {
-        const cb = document.querySelector('#perm-modal .perm-mod-cb[data-module="' + m + '"]');
-        if (!cb) return;
-        const isEnabled = Boolean(presetMods[m]);
-        cb.checked = isEnabled;
-        togglePermModule(m, isEnabled);
-        if (isEnabled && Array.isArray(presetMods[m])) {
-            document.querySelectorAll('#perm-modal .perm-act-cb[data-module="' + m + '"]').forEach(a => {
-                a.checked = presetMods[m].includes(a.dataset.action);
-            });
-        }
-    });
+    applyPermJobAccess(presetKey, fillModules, existingPerms);
 }
 
 function openPermissionsModal(userId, name, perms, staffId, position, department, accountStatus) {
@@ -1147,23 +1100,13 @@ function openPermissionsModal(userId, name, perms, staffId, position, department
         document.querySelectorAll('#perm-modal .perm-act-cb[data-module="' + m + '"]').forEach(a => { a.checked = false; });
     });
 
-    (perms || []).forEach(p => {
-        const cb = document.querySelector('#perm-modal .perm-mod-cb[data-module="' + p.module + '"]');
-        if (!cb) return;
-        cb.checked = true;
-        togglePermModule(p.module, true);
-        (p.actions || []).forEach(action => {
-            const a = document.querySelector('#perm-modal .perm-act-cb[data-module="' + p.module + '"][data-action="' + action + '"]');
-            if (a) a.checked = true;
-        });
-    });
-
     refreshPermJobAvailability(userId);
     const matched = findPresetKeyByPosition(position);
     document.querySelectorAll('#perm-modal .perm-preset-btn').forEach(b => b.classList.remove('active'));
     if (matched) {
-        selectPermJob(matched, false);
+        selectPermJob(matched, false, perms || []);
     } else {
+        setPermAccessLocked(true);
         document.getElementById('perm-preset-label').textContent = position ? ('Custom · ' + position) : 'Choose a job';
         document.getElementById('perm-preset-toggle').classList.toggle('is-active', Boolean(position));
     }
@@ -1175,10 +1118,15 @@ function openPermissionsModal(userId, name, perms, staffId, position, department
 function closePermissionsModal() {
     document.getElementById('perm-modal').classList.remove('open');
     permEditingUserId = null;
+    setPermAccessLocked(true);
 }
 
 document.querySelectorAll('.perm-mod-cb').forEach(cb => {
     cb.addEventListener('change', function() {
+        if (document.getElementById('perm-staff-access')?.classList.contains('is-locked') || this.disabled) {
+            this.checked = false;
+            return;
+        }
         togglePermModule(this.dataset.module, this.checked);
     });
 });

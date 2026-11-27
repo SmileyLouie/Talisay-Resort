@@ -41,13 +41,13 @@
             @csrf
             <input type="hidden" name="token" value="{{ $request->route('token') ?? $request->token }}">
 
-            <label class="fp-label" for="resetEmail">Email Address</label>
+            <label class="fp-label" for="resetEmail">Email Address <span class="req-star" aria-hidden="true">*</span></label>
             <input type="email" name="email" id="resetEmail" class="fp-input" value="{{ old('email', $request->email ?? request('email')) }}" required autocomplete="username">
 
-            <label class="fp-label" for="resetPassword">New Password</label>
+            <label class="fp-label" for="resetPassword">New Password <span class="req-star" aria-hidden="true">*</span></label>
             <input type="password" name="password" id="resetPassword" class="fp-input" required minlength="8" autocomplete="new-password">
 
-            <label class="fp-label" for="resetPasswordConfirm">Confirm Password</label>
+            <label class="fp-label" for="resetPasswordConfirm">Confirm Password <span class="req-star" aria-hidden="true">*</span></label>
             <input type="password" name="password_confirmation" id="resetPasswordConfirm" class="fp-input" required minlength="8" autocomplete="new-password">
 
             <button type="submit" class="fp-btn-submit" id="resetSubmitBtn">Reset Password</button>

@@ -153,4 +153,47 @@ class DashboardMoneyTest extends TestCase
             ->assertSee('Partially paid')
             ->assertSee('₱1,500.00', false);
     }
+
+    public function test_dashboard_lists_only_the_five_newest_bookings_in_a_live_region(): void
+    {
+        foreach (range(1, 7) as $i) {
+            Carbon::setTestNow(Carbon::parse('2026-12-10 10:00')->addMinutes($i));
+            $this->booking(['reference_no' => 'TBR-FEED' . $i]);
+        }
+        Carbon::setTestNow(Carbon::parse('2026-12-10 11:00'));
+
+        $html = $this->actingAs($this->admin)
+            ->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertSee('data-live-region="dash-bookings"', false)
+            ->assertSeeInOrder(['TBR-FEED7', 'TBR-FEED6', 'TBR-FEED5', 'TBR-FEED4', 'TBR-FEED3'])
+            ->assertDontSee('TBR-FEED2')
+            ->assertDontSee('TBR-FEED1')
+            ->getContent();
+
+        $this->assertSame(5, substr_count($html, 'class="booking-row'));
+    }
+
+    public function test_reports_page_refreshes_paid_money_and_sits_in_the_main_sidebar(): void
+    {
+        $this->booking([], ['paid_at' => now()]);
+
+        $html = $this->actingAs($this->admin)
+            ->get(route('reports.index', ['period' => 'month']))
+            ->assertOk()
+            ->assertSee('data-live-region="rpt-stats"', false)
+            ->assertSee('data-live-region="rpt-charts"', false)
+            ->assertSee('₱1,500', false)
+            ->getContent();
+
+        preg_match('/id="rptChartData"[^>]*>(.*?)<\/script>/s', $html, $match);
+        $charts = json_decode($match[1] ?? '', true);
+        $this->assertTrue($charts['revenue']['has_data']);
+        $this->assertSame(1500.0, (float) array_sum($charts['revenue']['totals']));
+
+        $this->assertNotFalse(strpos($html, e(__('Reports & Analytics'))));
+        $this->assertNotFalse(strpos($html, 'sidebar-text">' . e(__('Dashboard'))));
+        $this->assertNotFalse(strpos($html, 'sidebar-text">' . e(__('Bookings'))));
+        $this->assertNotFalse(strpos($html, 'sidebar-text">' . e(__('Payments'))));
+    }
 }

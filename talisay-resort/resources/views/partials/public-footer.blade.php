@@ -15,8 +15,9 @@
             <ul>
                 <li><i class="bi bi-geo-alt"></i><span>{{ $resortInfo['address'] }}</span></li>
                 @if($resortInfo['phone'])<li><i class="bi bi-telephone"></i><a href="tel:{{ preg_replace('/[^0-9+]/', '', $resortInfo['phone']) }}">{{ $resortInfo['phone'] }}</a></li>@endif
+                @if(($resortInfo['hotline'] ?? '') !== '' && $resortInfo['hotline'] !== $resortInfo['phone'])<li><i class="bi bi-headset"></i><a href="tel:{{ preg_replace('/[^0-9+]/', '', $resortInfo['hotline']) }}">{{ __('Hotline') }} {{ $resortInfo['hotline'] }}</a></li>@endif
                 <li><i class="bi bi-envelope"></i><a href="mailto:{{ $resortInfo['email'] }}">{{ $resortInfo['email'] }}</a></li>
-                <li><i class="bi bi-clock"></i><span>{{ __('Open daily') }} {{ $resortInfo['opens'] }} – {{ $resortInfo['closes'] }}</span></li>
+                <li><i class="bi bi-clock"></i><span>{{ __('Open daily') }} {{ $resortInfo['opens'] ?? '6:00 AM' }} – {{ $resortInfo['closes'] ?? '10:00 PM' }}</span></li>
             </ul>
         </div>
         <div>
@@ -30,6 +31,7 @@
                 <li><i class="bi bi-badge-vr"></i><a href="{{ route('tour.viewer') }}">{{ __('360° virtual tour') }}</a></li>
                 <li><i class="bi bi-chat-quote"></i><a href="{{ route('public.reviews') }}">{{ __('Guest reviews') }}</a></li>
                 <li><i class="bi bi-envelope-paper"></i><a href="{{ route('public.contact') }}">{{ __('Contact us') }}</a></li>
+                <li><i class="bi bi-file-earmark-text"></i><a href="{{ route('public.terms') }}">{{ __('Terms & policies') }}</a></li>
             </ul>
         </div>
         <div>

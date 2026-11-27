@@ -7,6 +7,7 @@ use App\Http\Controllers\WebBookingController;
 use App\Http\Controllers\WebPaymentController;
 use App\Http\Controllers\WebChatbotController;
 use App\Http\Controllers\WebTourController;
+use App\Http\Controllers\WebGalleryController;
 use App\Http\Controllers\WebReviewController;
 use App\Http\Controllers\WebReportController;
 use App\Http\Controllers\WebUserController;
@@ -19,6 +20,10 @@ use App\Http\Controllers\WebStaffManagementController;
 use App\Http\Controllers\PublicPagesController;
 use App\Http\Controllers\WebFileMaintenanceController;
 use App\Http\Controllers\WebActivityController;
+use App\Http\Controllers\XenditController;
+use App\Http\Controllers\PracticeGcashController;
+use App\Http\Controllers\LocalGcashController;
+use App\Http\Controllers\WebHousekeepingController;
 
 /*
 |--------------------------------------------------------------------------
@@ -29,14 +34,22 @@ use App\Http\Controllers\WebActivityController;
 // ── Public guest pages (no login needed) ────────────────────────────────
 Route::get('/', [PublicPagesController::class, 'home'])->name('home');
 Route::get('/about', [PublicPagesController::class, 'about'])->name('public.about');
+Route::get('/about/gallery', [PublicPagesController::class, 'aboutGallery'])->middleware('throttle:60,1')->name('public.about.gallery');
 Route::get('/rooms', [PublicPagesController::class, 'rooms'])->name('public.rooms');
 Route::get('/cottages', [PublicPagesController::class, 'cottages'])->name('public.cottages');
 Route::get('/activities', [PublicPagesController::class, 'activities'])->name('public.activities');
+Route::get('/activities/{activity}', [PublicPagesController::class, 'activity'])->whereNumber('activity')->name('public.activity');
 Route::get('/booking', [PublicPagesController::class, 'booking'])->name('public.booking');
+Route::get('/booking/availability', [PublicPagesController::class, 'bookingAvailability'])->middleware('throttle:120,1')->name('public.booking.availability');
+Route::get('/booking/hours', [PublicPagesController::class, 'bookingHours'])->middleware('throttle:60,1')->name('public.booking.hours');
 Route::get('/booking/exclusive', [PublicPagesController::class, 'exclusive'])->name('public.booking.exclusive');
+Route::view('/app/payment-return', 'public.app-payment-return')->name('mobile.payment-return');
+Route::get('/gcash/pay/{token}', [LocalGcashController::class, 'show'])->name('gcash.qr.checkout');
+Route::post('/gcash/pay/{token}/confirm', [LocalGcashController::class, 'confirm'])->middleware('throttle:20,1')->name('gcash.qr.confirm');
 Route::get('/stay/{unit}', [PublicPagesController::class, 'unit'])->name('public.unit');
 Route::get('/guest-reviews', [PublicPagesController::class, 'reviews'])->name('public.reviews');
 Route::get('/contact', [PublicPagesController::class, 'contact'])->name('public.contact');
+Route::get('/terms', [PublicPagesController::class, 'terms'])->name('public.terms');
 
 // Authentication Routes
 Route::get('/login', [WebAuthController::class, 'showLogin'])->name('login');
@@ -51,6 +64,8 @@ Route::get('/auth/{provider}/callback', [SocialAuthController::class, 'callback'
     ->middleware('throttle:20,1')
     ->name('auth.social.callback');
 Route::post('/register', [WebAuthController::class, 'register'])->middleware('throttle:register')->name('register.post');
+Route::post('/register/check', [\App\Http\Controllers\Api\MobileClientController::class, 'checkSignup'])->middleware('throttle:90,1')->name('register.check');
+Route::post('/validate/field', [\App\Http\Controllers\Api\MobileClientController::class, 'checkSignup'])->middleware('throttle:120,1')->name('field.check');
 Route::get('/forgot-password', [WebAuthController::class, 'showForgotPassword'])->name('password.request');
 Route::post('/forgot-password', [WebAuthController::class, 'sendResetLink'])->middleware('throttle:5,1')->name('password.email');
 Route::get('/reset-password/{token}', [WebAuthController::class, 'showResetPassword'])->name('password.reset');
@@ -58,6 +73,7 @@ Route::post('/reset-password', [WebAuthController::class, 'resetPassword'])->mid
 
 // Public Routes
 Route::get('/tour', [WebTourController::class, 'viewer'])->name('tour.viewer');
+Route::post('/xendit/webhook', [XenditController::class, 'webhook'])->middleware('throttle:120,1')->name('xendit.webhook');
 
 // Authenticated Routes
 Route::middleware('auth')->group(function () {
@@ -69,11 +85,15 @@ Route::middleware('auth')->group(function () {
     })->name('public.booking.resume');
 
     Route::get('/profile', [WebProfileController::class, 'show'])->name('profile.show');
-    Route::put('/profile', [WebProfileController::class, 'update'])->name('profile.update');
-    Route::put('/profile/password', [WebProfileController::class, 'updatePassword'])->name('profile.password');
+    Route::put('/profile', [WebProfileController::class, 'update'])->middleware('throttle:10,1')->name('profile.update');
+    Route::put('/profile/password', [WebProfileController::class, 'updatePassword'])->middleware('throttle:10,1')->name('profile.password');
     Route::delete('/profile/avatar', [WebProfileController::class, 'destroyAvatar'])->name('profile.avatar.destroy');
+    Route::post('/profile/verify', [WebProfileController::class, 'verifyChange'])->middleware('throttle:15,1')->name('profile.verify');
+    Route::post('/profile/verify/resend', [WebProfileController::class, 'resendCode'])->middleware('throttle:6,1')->name('profile.verify.resend');
+    Route::delete('/profile/verify', [WebProfileController::class, 'cancelChange'])->name('profile.verify.cancel');
 
     // Notifications
+    Route::get('/notifications/pulse', [App\Http\Controllers\Api\NotificationController::class, 'pulse'])->name('notifications.pulse');
     Route::post('/notifications/{id}/read', [App\Http\Controllers\Api\NotificationController::class, 'markRead'])->name('notifications.read');
     Route::post('/notifications/read-all', [App\Http\Controllers\Api\NotificationController::class, 'markAllRead'])->name('notifications.read-all');
 
@@ -100,14 +120,25 @@ Route::middleware('auth')->group(function () {
         Route::patch('/bookings/{booking}/status', [WebBookingController::class, 'updateStatus'])->middleware('permission:bookings,confirm')->name('bookings.update-status');
         Route::post('/bookings/{booking}/approve-special', [WebBookingController::class, 'approveSpecialBooking'])->middleware('permission:bookings,confirm')->name('bookings.approve-special');
         Route::post('/bookings/{booking}/reject-special', [WebBookingController::class, 'rejectSpecialBooking'])->middleware('permission:bookings,confirm')->name('bookings.reject-special');
+        Route::get('/bookings/extensions', [WebBookingController::class, 'extensionsIndex'])->middleware('permission:bookings,view')->name('bookings.extensions');
+        Route::post('/bookings/extensions/{extension}/approve', [WebBookingController::class, 'approveExtension'])->middleware('permission:bookings,edit')->name('bookings.extensions.approve');
+        Route::post('/bookings/extensions/{extension}/reject', [WebBookingController::class, 'rejectExtension'])->middleware('permission:bookings,edit')->name('bookings.extensions.reject');
+        Route::get('/bookings/schedule-requests', [WebBookingController::class, 'scheduleRequestsIndex'])->middleware('permission:bookings,view')->name('bookings.schedule-requests');
+        Route::post('/bookings/schedule-requests/{scheduleRequest}/approve', [WebBookingController::class, 'approveScheduleRequest'])->middleware('permission:bookings,edit')->name('bookings.schedule-requests.approve');
+        Route::post('/bookings/schedule-requests/{scheduleRequest}/reject', [WebBookingController::class, 'rejectScheduleRequest'])->middleware('permission:bookings,edit')->name('bookings.schedule-requests.reject');
+        Route::get('/bookings/expirations', [WebBookingController::class, 'expirationsIndex'])->middleware('permission:bookings,view')->name('bookings.expirations');
+        Route::post('/bookings/expirations/run', [WebBookingController::class, 'runExpirations'])->middleware('permission:bookings,edit')->name('bookings.expirations.run');
+        Route::post('/bookings/expirations/holds/{hold}/release', [WebBookingController::class, 'releaseHold'])->middleware('permission:bookings,edit')->name('bookings.expirations.release');
 
         // Payments
         Route::get('/payments', [WebPaymentController::class, 'index'])->middleware('permission:payments,view')->name('payments.index');
         Route::get('/payments/{payment}', [WebPaymentController::class, 'show'])->middleware('permission:payments,view')->name('payments.show');
         Route::post('/payments/{payment}/approve', [WebPaymentController::class, 'approvePayment'])->middleware('permission:payments,verify')->name('payments.approve');
         Route::post('/payments/{payment}/reject', [WebPaymentController::class, 'rejectPayment'])->middleware('permission:payments,verify')->name('payments.reject');
+        Route::post('/payments/{payment}/collect-cash', [WebPaymentController::class, 'collectCash'])->middleware('permission:payments,verify')->name('payments.collect-cash');
         Route::post('/payments/{payment}/refund', [WebPaymentController::class, 'refundPayment'])->middleware('permission:payments,refund')->name('payments.refund');
         Route::post('/payments/{payment}/collect-balance', [WebPaymentController::class, 'collectBalance'])->middleware('permission:payments,verify')->name('payments.collect-balance');
+        Route::post('/payments/{payment}/xendit-sync', [XenditController::class, 'sync'])->middleware(['permission:payments,view', 'throttle:30,1'])->name('payments.xendit-sync');
 
         // Reviews & Feedback Moderation
         Route::get('/reviews', [WebReviewController::class, 'index'])->middleware('permission:reviews,view')->name('reviews.index');
@@ -128,13 +159,38 @@ Route::middleware('auth')->group(function () {
         Route::get('/reports/export-pdf', [WebReportController::class, 'exportPdf'])->middleware('permission:reports,export')->name('reports.export-pdf');
         Route::get('/reports/export-excel', [WebReportController::class, 'exportExcel'])->middleware('permission:reports,export')->name('reports.export-excel');
 
+        // Housekeeping Management
+        Route::prefix('housekeeping')->name('housekeeping.')->middleware('permission:housekeeping,view')->group(function () {
+            Route::get('/', [WebHousekeepingController::class, 'index'])->name('index');
+            Route::get('/map.json', [WebHousekeepingController::class, 'mapJson'])->name('map');
+            Route::post('/requests', [WebHousekeepingController::class, 'storeRequest'])->middleware('role:admin')->name('requests.store');
+            Route::post('/requests/{housekeepingRequest}/status', [WebHousekeepingController::class, 'updateRequestStatus'])->name('requests.status');
+            Route::post('/tasks', [WebHousekeepingController::class, 'storeTask'])->middleware('role:admin')->name('tasks.store');
+            Route::post('/tasks/{task}/assign', [WebHousekeepingController::class, 'assign'])->middleware('role:admin')->name('tasks.assign');
+            Route::post('/tasks/{task}/status', [WebHousekeepingController::class, 'updateStatus'])->name('tasks.status');
+            Route::post('/tasks/{task}/inspect', [WebHousekeepingController::class, 'inspect'])->middleware('permission:housekeeping,inspect')->name('tasks.inspect');
+        });
+
         Route::get('/chatbot', [WebChatbotController::class, 'index'])->middleware('permission:chatbot,view')->name('chatbot.index');
         Route::post('/chatbot/settings', [WebChatbotController::class, 'updateSettings'])->middleware('permission:chatbot,manage')->name('chatbot.settings.update');
         Route::delete('/chatbot/logs', [WebChatbotController::class, 'clearLogs'])->middleware('permission:chatbot,manage')->name('chatbot.logs.clear');
         Route::delete('/chatbot/logs/{log}', [WebChatbotController::class, 'destroyLog'])->middleware('permission:chatbot,manage')->name('chatbot.logs.destroy');
+        Route::delete('/chatbot/conversations/{conversation}', [WebChatbotController::class, 'destroyConversation'])->middleware('permission:chatbot,manage')->name('chatbot.conversations.destroy');
         Route::post('/chatbot/intents', [WebChatbotController::class, 'store'])->middleware('permission:chatbot,manage')->name('chatbot.intents.store');
         Route::put('/chatbot/intents/{intent}', [WebChatbotController::class, 'update'])->middleware('permission:chatbot,manage')->name('chatbot.intents.update');
         Route::delete('/chatbot/intents/{intent}', [WebChatbotController::class, 'destroy'])->middleware('permission:chatbot,manage')->name('chatbot.intents.destroy');
+
+        // Activities (staff with activities module; admin via universal access)
+        Route::get('/activities-manage', [WebActivityController::class, 'index'])->middleware('permission:activities,view')->name('activities.manage');
+        Route::post('/activities-manage', [WebActivityController::class, 'store'])->middleware('permission:activities,manage')->name('activities.store');
+        Route::put('/activities-manage/{activity}', [WebActivityController::class, 'update'])->middleware('permission:activities,manage')->name('activities.update');
+        Route::delete('/activities-manage/{activity}', [WebActivityController::class, 'destroy'])->middleware('permission:activities,manage')->name('activities.destroy');
+
+        // 360° Virtual Tour (staff with tour module; admin via universal access)
+        Route::get('/tour-manage', [WebTourController::class, 'index'])->middleware('permission:tour,view')->name('tour.manage');
+        Route::post('/tour-manage', [WebTourController::class, 'store'])->middleware('permission:tour,manage')->name('tour.manage.store');
+        Route::put('/tour-manage/{asset}', [WebTourController::class, 'update'])->middleware('permission:tour,manage')->name('tour.manage.update');
+        Route::delete('/tour-manage/{asset}', [WebTourController::class, 'destroy'])->middleware('permission:tour,manage')->name('tour.manage.destroy');
     });
 
     // Admin-only System Admin routes
@@ -153,22 +209,21 @@ Route::middleware('auth')->group(function () {
         Route::get('/users/create', fn() => redirect()->route('maintenance.section', ['section' => 'accounts', 'action' => 'create']))->name('users.create');
         Route::patch('/users/{user}/toggle-status', [WebUserController::class, 'toggleStatus'])->name('users.toggle-status');
         Route::post('/users/{user}/reset-password', [WebUserController::class, 'adminResetPassword'])->name('users.reset-password');
+        Route::post('/users/{id}/restore', [WebUserController::class, 'restore'])->whereNumber('id')->name('users.restore');
         Route::resource('users', WebUserController::class)->except(['index', 'create']);
 
-        // Tour Assets Management
-        Route::get('/tour-manage', [WebTourController::class, 'index'])->name('tour.manage');
-        Route::post('/tour-manage', [WebTourController::class, 'store'])->name('tour.manage.store');
-        Route::put('/tour-manage/{asset}', [WebTourController::class, 'update'])->name('tour.manage.update');
-        Route::delete('/tour-manage/{asset}', [WebTourController::class, 'destroy'])->name('tour.manage.destroy');
-
-        // Settings
-        Route::get('/activities-manage', [WebActivityController::class, 'index'])->name('activities.manage');
-        Route::post('/activities-manage', [WebActivityController::class, 'store'])->name('activities.store');
-        Route::put('/activities-manage/{activity}', [WebActivityController::class, 'update'])->name('activities.update');
-        Route::delete('/activities-manage/{activity}', [WebActivityController::class, 'destroy'])->name('activities.destroy');
+        Route::get('/gallery-manage', [WebGalleryController::class, 'index'])->name('gallery.manage');
+        Route::post('/gallery-manage', [WebGalleryController::class, 'store'])->name('gallery.store');
+        Route::put('/gallery-manage/{photo}', [WebGalleryController::class, 'update'])->name('gallery.update');
+        Route::patch('/gallery-manage/{photo}/move', [WebGalleryController::class, 'move'])->name('gallery.move');
+        Route::delete('/gallery-manage/{photo}', [WebGalleryController::class, 'destroy'])->name('gallery.destroy');
 
         Route::get('/file-maintenance', [WebFileMaintenanceController::class, 'index'])->name('maintenance.index');
         Route::post('/file-maintenance/payments/install', [WebFileMaintenanceController::class, 'installPayments'])->name('maintenance.payments.install');
+        Route::post('/file-maintenance/payments/xendit-test', [XenditController::class, 'test'])->middleware('throttle:10,1')->name('maintenance.xendit.test');
+        Route::get('/file-maintenance/housekeeping', [WebHousekeepingController::class, 'assignBoard'])
+            ->middleware('role:admin')
+            ->name('maintenance.housekeeping');
         Route::get('/file-maintenance/{section}', [WebFileMaintenanceController::class, 'section'])->name('maintenance.section');
         Route::post('/file-maintenance/{section}', [WebFileMaintenanceController::class, 'store'])->name('maintenance.store');
         Route::put('/file-maintenance/{section}/{id}', [WebFileMaintenanceController::class, 'update'])->name('maintenance.update');
@@ -176,9 +231,7 @@ Route::middleware('auth')->group(function () {
 
         Route::get('/settings', [WebSettingsController::class, 'index'])->name('settings.index');
         Route::put('/settings', [WebSettingsController::class, 'update'])->name('settings.save');
-        Route::post('/settings/gallery', [WebSettingsController::class, 'storeGallery'])->name('settings.gallery.store');
-        Route::put('/settings/gallery/{photo}', [WebSettingsController::class, 'updateGallery'])->name('settings.gallery.update');
-        Route::delete('/settings/gallery/{photo}', [WebSettingsController::class, 'destroyGallery'])->name('settings.gallery.destroy');
+        Route::put('/settings/tax', [\App\Http\Controllers\WebTaxSettingsController::class, 'update'])->name('settings.tax.save');
         Route::post('/settings/chatbot', [WebSettingsController::class, 'updateChatbot'])->name('settings.chatbot.save');
         Route::post('/settings/chatbot/test-connection', [WebSettingsController::class, 'testAiConnection'])->name('settings.chatbot.test');
     });
@@ -197,11 +250,34 @@ Route::middleware('auth')->group(function () {
         Route::get('/bookings', [WebTouristPortalController::class, 'bookings'])->name('bookings');
         Route::post('/bookings', [WebTouristPortalController::class, 'storeBooking'])->name('bookings.store');
         Route::post('/bookings/special-resort', [WebTouristPortalController::class, 'storeSpecialResortBooking'])->name('bookings.special-resort');
+        Route::get('/bookings/{booking}/receipt', [WebTouristPortalController::class, 'bookingReceipt'])->name('bookings.receipt');
         Route::post('/bookings/{booking}/modify', [WebTouristPortalController::class, 'modifyBooking'])->name('bookings.modify');
+        Route::get('/bookings/{booking}/modify-payment', [WebTouristPortalController::class, 'modifyPayment'])->name('bookings.modify-payment');
+        Route::post('/bookings/{booking}/modify-payment', [WebTouristPortalController::class, 'confirmModifyPayment'])->middleware('throttle:30,1')->name('bookings.modify-payment.confirm');
+        Route::post('/bookings/{booking}/extend/preview', [WebTouristPortalController::class, 'previewExtension'])->middleware('throttle:30,1')->name('bookings.extend.preview');
+        Route::post('/bookings/{booking}/extend', [WebTouristPortalController::class, 'storeExtension'])->name('bookings.extend');
+        Route::post('/extensions/{extension}/cancel', [WebTouristPortalController::class, 'cancelExtension'])->name('extensions.cancel');
+        Route::post('/bookings/{booking}/schedule/preview', [WebTouristPortalController::class, 'previewScheduleRequest'])->middleware('throttle:30,1')->name('bookings.schedule.preview');
+        Route::post('/bookings/{booking}/schedule', [WebTouristPortalController::class, 'storeScheduleRequest'])->name('bookings.schedule');
+        Route::post('/schedule-requests/{scheduleRequest}/cancel', [WebTouristPortalController::class, 'cancelScheduleRequest'])->name('schedule-requests.cancel');
         Route::post('/bookings/{booking}/cancel', [WebTouristPortalController::class, 'cancelBooking'])->name('bookings.cancel');
+        Route::post('/bookings/{booking}/housekeeping', [WebTouristPortalController::class, 'storeHousekeepingRequest'])
+            ->middleware('throttle:20,1')
+            ->name('bookings.housekeeping');
 
         // Payments
+        Route::get('/payments/{payment}/checkout', [WebTouristPortalController::class, 'checkoutPayment'])->name('payments.checkout');
+        Route::post('/payments/{payment}/checkout', [WebTouristPortalController::class, 'chooseCheckoutPayment'])->middleware('throttle:30,1')->name('payments.checkout.choose');
+        Route::get('/payments/{payment}/send', [WebTouristPortalController::class, 'sendPayment'])->name('payments.send');
+        Route::get('/payments/{payment}/gcash-status', [LocalGcashController::class, 'status'])->name('payments.gcash-status');
         Route::post('/payments/{payment}/upload-proof', [WebTouristPortalController::class, 'uploadPaymentProof'])->name('payments.upload-proof');
+        Route::get('/payments/{payment}/pay-online', [WebTouristPortalController::class, 'payOnline'])->middleware('throttle:20,1')->name('payments.pay-online');
+        Route::get('/payments/{payment}/xendit-return', [WebTouristPortalController::class, 'xenditReturn'])->name('payments.xendit-return');
+        Route::get('/payments/{payment}/gcash', [PracticeGcashController::class, 'show'])->name('payments.gcash');
+        Route::post('/payments/{payment}/gcash/number', [PracticeGcashController::class, 'number'])->middleware('throttle:20,1')->name('payments.gcash.number');
+        Route::post('/payments/{payment}/gcash/pin', [PracticeGcashController::class, 'pin'])->middleware('throttle:10,1')->name('payments.gcash.pin');
+        Route::post('/payments/{payment}/gcash/pay', [PracticeGcashController::class, 'pay'])->middleware('throttle:6,1')->name('payments.gcash.pay');
+        Route::post('/payments/{payment}/gcash/reset', [PracticeGcashController::class, 'reset'])->name('payments.gcash.reset');
 
         // Reviews
         Route::get('/reviews', [WebTouristPortalController::class, 'reviews'])->name('reviews');

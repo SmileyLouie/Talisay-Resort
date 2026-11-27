@@ -59,6 +59,7 @@ class WebActivityController extends Controller
             'what_to_bring' => 'nullable|string|max:500',
             'price' => 'nullable|numeric|min:0',
             'max_guests' => 'nullable|integer|min:1|max:500',
+            'daily_limit' => 'nullable|integer|min:1|max:5000',
             'icon' => 'nullable|string|max:40',
             'sort_order' => 'nullable|integer|min:0',
             'image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:8192',
@@ -67,6 +68,7 @@ class WebActivityController extends Controller
         $data['icon'] = ($data['icon'] ?? '') !== '' ? $data['icon'] : 'bi-water';
         $data['price'] = $data['price'] ?? null;
         $data['max_guests'] = isset($data['max_guests']) ? (int) $data['max_guests'] : null;
+        $data['daily_limit'] = isset($data['daily_limit']) ? (int) $data['daily_limit'] : null;
         $data['sort_order'] = (int) ($data['sort_order'] ?? ($activity->sort_order ?? 0));
         $data['is_active'] = $request->boolean('is_active');
         $data['is_bookable'] = $request->boolean('is_bookable');

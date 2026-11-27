@@ -9,30 +9,43 @@
     $meta = $payment->metadata ?? [];
     $statusLabels = ['pending' => 'Pending', 'success' => 'Paid', 'failed' => 'Failed', 'refunded' => 'Refunded'];
     $method = \App\Models\PaymentMethod::lookup($payment->gateway);
-    $methodName = $method->name ?? \Illuminate\Support\Str::headline((string) ($payment->gateway ?: 'Unknown'));
-    $methodIcon = $method->icon ?? 'bi-credit-card';
+    $methodName = $method->name ?? (\App\Models\PaymentMethod::labels()[$payment->gateway] ?? \Illuminate\Support\Str::headline((string) ($payment->gateway ?: 'Unknown')));
+    $methodIcon = $method->icon ?? (collect(\App\Models\PaymentMethod::gatewayMethods())->firstWhere('code', $payment->gateway)['icon'] ?? 'bi-credit-card');
     $receiptNo = $payment->guestReference();
     $proof = $payment->proofUrl();
     $canVerify = auth()->user()->isAdmin() || auth()->user()->hasPermission('payments', 'verify');
     $plan = $meta['payment_plan'] ?? null;
-    $paidAmount = $payment->paidAmount();
+    $paidAmount = $payment->amountCollected();
+    $refundableBalance = $payment->refundableBalance();
+    $refundEligibility = app(\App\Services\RefundEligibilityService::class)->evaluate($payment, null, auth()->user());
+    $displayStatus = app(\App\Services\RefundEligibilityService::class)->displayStatus($payment);
     $refundState = $payment->refundState();
     $refundSent = $payment->refundSent();
-    $canRefund = auth()->user()->isAdmin() || auth()->user()->hasPermission('payments', 'refund');
+    $canRefund = $refundEligibility['eligible'] && (auth()->user()->isAdmin() || auth()->user()->hasPermission('payments', 'refund'));
     $balanceParts = $payment->balancePayments();
+    $cashParts = $payment->cashCollections();
     $balanceCollected = round(collect($balanceParts)->sum('amount'), 2);
     $balanceDue = $booking ? $booking->balanceDue() : 0;
-    $canCollect = $canVerify && $booking && $payment->status === 'success' && $booking->status !== \App\Models\Booking::STATUS_CANCELLED && $balanceDue > 0;
+    $isCash = $payment->isCashStyle();
+    $stayTotal = round((float) (($meta['stay_total'] ?? null) ?: ($booking->total_amount ?? $payment->amount)), 2);
+    $cashRemaining = max(0, round($stayTotal - $paidAmount, 2));
+    $canCollectCash = $canVerify && $isCash && $booking && $booking->status !== \App\Models\Booking::STATUS_CANCELLED
+        && in_array($payment->status, ['pending', 'success'], true) && $cashRemaining > 0;
+    $canCollect = $canVerify && $booking && $payment->status === 'success' && $booking->status !== \App\Models\Booking::STATUS_CANCELLED && $balanceDue > 0 && ! $canCollectCash;
+    $xendit = $meta['xendit'] ?? null;
+    $isGateway = \App\Models\PaymentMethod::isGateway($payment->gateway) || $xendit;
+    $xenditStatusLabels = ['ACTIVE' => 'Waiting for the guest to pay', 'REQUIRES_ACTION' => 'Waiting for GCash', 'PENDING' => 'Waiting for GCash', 'COMPLETED' => 'Paid', 'FAILED' => 'GCash payment failed', 'EXPIRED' => 'Expired without payment', 'CANCELED' => 'Link cancelled'];
+    $xenditTime = fn ($value) => $value ? \Carbon\Carbon::parse($value)->timezone(config('app.timezone'))->format('M/j/y · g:i A') : null;
 
     $stay = null;
     if ($booking) {
         if ($booking->isHourly() && $booking->hour_start) {
             [$in, $out] = $booking->stayWindow();
             $hours = max(1, (int) $booking->hours_count);
-            $stay = $in->format('M j, Y').' · '.$in->format('g:i A').' – '.$out->format('g:i A').' ('.$hours.' '.($hours === 1 ? 'hour' : 'hours').')';
+            $stay = $in->format('M/j/y').' · '.$in->format('g:i A').' – '.$out->format('g:i A').' ('.$hours.' '.($hours === 1 ? 'hour' : 'hours').')';
         } else {
             $nights = max(1, (int) $booking->nights_count);
-            $stay = $booking->checkInDate()->format('M j, Y').' → '.$booking->checkOutDate()->format('M j, Y').' · '.$nights.' '.($nights === 1 ? 'night' : 'nights');
+            $stay = $booking->checkInDate()->format('M/j/y').' → '.$booking->checkOutDate()->format('M/j/y').' · '.$nights.' '.($nights === 1 ? 'night' : 'nights');
         }
     }
     $guestName = $booking?->guest_name ?: ($booking?->user?->name ?? 'Guest');
@@ -50,12 +63,22 @@
             @if($refundState === 'due')
             <span class="res-status pay-status-pending">Refund due</span>
             @else
-            <span class="res-status pay-status-{{ $payment->status }}">{{ $statusLabels[$payment->status] ?? ucfirst($payment->status) }}</span>
+            <span class="res-status pay-status-{{ $payment->status }}">{{ $displayStatus }}</span>
             @endif
         </h1>
-        <p>{{ $methodName }} · logged {{ $payment->created_at->format('M j, Y \a\t g:i A') }}</p>
+        <p>{{ $methodName }} · logged {{ $payment->created_at->format('M/j/y · g:i A') }}</p>
     </div>
 </div>
+
+@if($booking)
+    @include('partials.price-breakdown', [
+        'booking' => $booking,
+        'amountPaid' => $paidAmount,
+        'amountDue' => (float) $payment->amount,
+        'remainingBalance' => $balanceDue > 0 ? $balanceDue : $cashRemaining,
+        'title' => __('Booking financial breakdown'),
+    ])
+@endif
 
 <div class="pay-detail">
     <div class="pay-detail-main">
@@ -63,10 +86,14 @@
             <div class="pay-amount-box">
                 <span>{{ $plan === 'down' && ! $balanceParts ? 'Down payment' : 'Amount' }}</span>
                 <strong>₱{{ number_format($paidAmount, 2) }}</strong>
-                @if($balanceParts)
+                @if($isCash && $paidAmount <= 0)
+                    <em>Cash on arrival · payment will be collected at the resort. Booking total ₱{{ number_format($stayTotal, 2) }}.</em>
+                @elseif($isCash && $cashRemaining > 0)
+                    <em>₱{{ number_format($paidAmount, 2) }} collected of ₱{{ number_format($stayTotal, 2) }}. ₱{{ number_format($cashRemaining, 2) }} remaining.</em>
+                @elseif($balanceParts)
                     <em>
                         Includes ₱{{ number_format($balanceCollected, 2) }} balance collected
-                        {{ \Carbon\Carbon::parse(end($balanceParts)['at'])->timezone(config('app.timezone'))->format('M j, Y') }}.
+                        {{ \Carbon\Carbon::parse(end($balanceParts)['at'])->timezone(config('app.timezone'))->format('M/j/y') }}.
                         {{ $balanceDue > 0 ? '₱'.number_format($balanceDue, 2).' is still owed.' : 'The stay is fully paid.' }}
                     </em>
                 @elseif($plan === 'down')
@@ -95,14 +122,36 @@
                 <div class="detail-value">
                     @if($receiptNo)
                         <strong class="pay-receipt-no">{{ $receiptNo }}</strong>
+                    @elseif($isGateway)
+                        <span class="detail-muted">Filled in when Xendit confirms the payment</span>
                     @else
                         <span class="detail-muted">The guest has not entered one yet</span>
                     @endif
                 </div>
             </div>
+            @if(isset($meta['amount_sent']))
+            <div class="manual-row">
+                <label>Guest says they sent</label>
+                <div class="detail-value">
+                    <strong>₱{{ number_format((float) $meta['amount_sent'], 2) }}</strong>
+                    @if(! empty($meta['proof_submitted_at']))
+                    <span class="detail-muted">· {{ \Illuminate\Support\Carbon::parse($meta['proof_submitted_at'])->timezone(config('app.timezone'))->format('M/j/y · g:i A') }}</span>
+                    @endif
+                </div>
+            </div>
+            @endif
+            @if(($meta['proof_status'] ?? '') === 'rejected' && $payment->status === 'failed')
+            <div class="manual-row">
+                <label>Sent back</label>
+                <div class="detail-value">
+                    Waiting for the guest to send a new reference and receipt.
+                    @if(! empty($meta['proof_rejected_reason']))<span class="detail-muted">Reason: {{ $meta['proof_rejected_reason'] }}</span>@endif
+                </div>
+            </div>
+            @endif
             <div class="manual-row">
                 <label>Logged</label>
-                <div class="detail-value">{{ $payment->created_at->format('M j, Y · g:i A') }}</div>
+                <div class="detail-value">{{ $payment->created_at->format('M/j/y · g:i A') }}</div>
             </div>
             @if($refundState || isset($meta['refund_rule']))
             <div class="manual-row manual-row-top">
@@ -111,7 +160,7 @@
                     @if($refundState === 'sent')
                         <strong class="detail-ok">₱{{ number_format($refundSent['amount'], 2) }} refunded</strong>
                         <span class="manual-hint">
-                            {{ \Carbon\Carbon::parse($refundSent['at'])->timezone(config('app.timezone'))->format('M j, Y · g:i A') }}{{ $refundSent['by'] ? ' by '.$refundSent['by'] : '' }}{{ $refundSent['reference'] ? ' · ref '.$refundSent['reference'] : '' }}
+                            {{ \Carbon\Carbon::parse($refundSent['at'])->timezone(config('app.timezone'))->format('M/j/y · g:i A') }}{{ $refundSent['by'] ? ' by '.$refundSent['by'] : '' }}{{ $refundSent['reference'] ? ' · ref '.$refundSent['reference'] : '' }}
                             @if((float) ($meta['kept_amount'] ?? 0) > 0)
                                 · the resort keeps ₱{{ number_format((float) $meta['kept_amount'], 2) }}
                             @endif
@@ -125,7 +174,7 @@
                     @elseif(($meta['refund_rule'] ?? '') === 'unpaid')
                         Cancelled before the payment was confirmed. Nothing was refunded.
                     @elseif(isset($meta['refund_rule']))
-                        Cancelled within 24 hours of the stay, so the policy keeps the payment.
+                        Cancelled too close to the stay for a refund under the <a href="{{ route('settings.index', ['tab' => 'policies']) }}">cancellation policy</a>, so the resort keeps the payment.
                         @if($refundState === 'available')<span class="manual-hint">You can still refund it if you decide to.</span>@endif
                     @endif
                 </div>
@@ -176,6 +225,79 @@
             @endif
         </section>
 
+        @if($isGateway)
+        <section class="pay-card">
+            <div class="detail-section">
+                <strong>Xendit</strong>
+                <span>The guest pays on Xendit's page. Xendit's record decides whether this payment is confirmed.</span>
+            </div>
+            @if($xendit)
+            <div class="manual-row">
+                <label>Status</label>
+                <div class="detail-value">
+                    <strong class="{{ ($xendit['status'] ?? '') === 'COMPLETED' ? 'detail-ok' : '' }}">{{ $xenditStatusLabels[$xendit['status'] ?? ''] ?? ($xendit['status'] ?? 'Unknown') }}</strong>
+                    @if(($xendit['mode'] ?? null) === 'test')
+                    <span class="manual-hint">Test mode — no real money moved</span>
+                    @endif
+                    @if(! empty($xendit['mismatch_notice']))
+                    <span class="manual-hint">The amount Xendit received does not match what is due. Check it in Xendit.</span>
+                    @endif
+                </div>
+            </div>
+            @if(! empty($xendit['channel']))
+            <div class="manual-row">
+                <label>Paid with</label>
+                <div class="detail-value">@if(! empty($meta['practice_gcash']['number']))GCash via QR Ph <span class="detail-muted">· practice wallet {{ \App\Support\PracticeGcash::masked($meta['practice_gcash']['number']) }}</span>@else{{ str_replace('_', ' ', $xendit['channel']) }}@endif</div>
+            </div>
+            @endif
+            @if(! empty($xendit['paid_at']))
+            <div class="manual-row">
+                <label>Paid at</label>
+                <div class="detail-value">{{ $xenditTime($xendit['paid_at']) }}@if(isset($xendit['paid_amount'])) <span class="detail-muted">· ₱{{ number_format((float) $xendit['paid_amount'], 2) }}</span>@endif</div>
+            </div>
+            @elseif(! empty($xendit['expires_at']) && ($xendit['status'] ?? '') === 'ACTIVE')
+            <div class="manual-row">
+                <label>Link expires</label>
+                <div class="detail-value">{{ $xenditTime($xendit['expires_at']) }}</div>
+            </div>
+            @endif
+            @if(! empty($meta['guest_proof']))
+            <div class="manual-row">
+                <label>Guest receipt</label>
+                <div class="detail-value">
+                    Ref. <strong class="pay-receipt-no">{{ $meta['guest_proof']['reference'] }}</strong>
+                    <span class="detail-muted">· ₱{{ number_format((float) ($meta['guest_proof']['amount_sent'] ?? 0), 2) }} sent</span>
+                    @if($proof)<a href="{{ $proof }}" target="_blank" rel="noopener" class="pay-proof"><i class="bi bi-image"></i> View receipt</a>@endif
+                </div>
+            </div>
+            @elseif($payment->status === 'pending' && ($meta['proof_status'] ?? '') === 'awaiting')
+            <div class="manual-row">
+                <label>Guest receipt</label>
+                <div class="detail-value"><span class="manual-hint m-0">Xendit received the money. Waiting for the guest to enter the reference number and upload the receipt.</span></div>
+            </div>
+            @endif
+            <div class="manual-row">
+                <label>Xendit reference</label>
+                <div class="detail-value"><span class="pay-receipt-no">{{ $xendit['payment_id'] ?? $xendit['session_id'] ?? $xendit['payment_request_id'] ?? '—' }}</span></div>
+            </div>
+            @if(! empty($xendit['synced_at']))
+            <div class="manual-row">
+                <label>Last checked</label>
+                <div class="detail-value detail-muted">{{ $xenditTime($xendit['synced_at']) }}</div>
+            </div>
+            @endif
+            <form method="POST" action="{{ route('payments.xendit-sync', $payment) }}" class="pay-actions">
+                @csrf
+                <button type="submit" class="btn-secondary-clean w-100 justify-content-center">
+                    <i class="bi bi-arrow-repeat"></i>
+                    <span>Check with Xendit</span>
+                </button>
+            </form>
+            @else
+            <p class="detail-muted mb-0">The guest has not opened the payment page yet. A "Pay now" button waits on their My Bookings page.</p>
+            @endif
+        </section>
+        @else
         <section class="pay-card">
             <div class="detail-section">
                 <strong>Receipt</strong>
@@ -197,6 +319,7 @@
                 @endif
             </div>
         </section>
+        @endif
     </div>
 
     <aside class="pay-detail-side">
@@ -205,7 +328,7 @@
                 <strong>{{ $payment->status === 'pending' ? 'Review this payment' : 'Verification' }}</strong>
                 <span>
                     @switch($payment->status)
-                        @case('pending') Match the amount and receipt number with your {{ $methodName }} records. @break
+                        @case('pending') {{ $isGateway ? 'Xendit confirms this automatically once the guest pays. Approve by hand only if Xendit\'s dashboard shows the money arrived.' : 'Match the amount and receipt number with your '.$methodName.' records.' }} @break
                         @case('success') {{ $refundState === 'sent' ? 'This payment was approved, then partly refunded after the booking was cancelled.' : ($refundState === 'due' ? 'This payment was approved, but the booking was cancelled and part of it is owed back.' : 'This payment was approved.') }} @break
                         @case('failed') This payment was declined or not completed. @break
                         @case('refunded') {{ $refundState === 'sent' ? 'The money was returned to the guest.' : 'A full refund is owed to the guest.' }} @break
@@ -213,7 +336,7 @@
                     @endswitch
                 </span>
             </div>
-            @if($payment->status === 'pending')
+            @if($payment->status === 'pending' && ! $isCash)
             <div class="pay-actions">
                 @if($canVerify)
                 <form method="POST" action="{{ route('payments.approve', $payment) }}"
@@ -224,12 +347,30 @@
                         <span>Approve payment</span>
                     </button>
                 </form>
+                @if(\App\Models\PaymentMethod::needsProof($payment->gateway) && $booking?->status === \App\Models\Booking::STATUS_PENDING)
+                <form method="POST" action="{{ route('payments.reject', $payment) }}" class="pay-resend"
+                      onsubmit="return confirm('Send this back? The booking stays pending and the guest is asked for the correct reference number and receipt.')">
+                    @csrf
+                    <input type="hidden" name="ask_again" value="1">
+                    <label for="rejectReason" class="manual-hint m-0">Why it did not match (the guest sees this)</label>
+                    <select name="reason" id="rejectReason" class="form-select form-select-sm">
+                        <option value="The reference number does not match any payment we received">Reference number not found</option>
+                        <option value="The amount received does not match the amount due">Wrong amount</option>
+                        <option value="The receipt is unclear or does not show the reference number">Receipt unclear</option>
+                        <option value="The payment was sent to a different account">Sent to another account</option>
+                    </select>
+                    <button type="submit" class="btn-secondary-clean w-100 justify-content-center">
+                        <i class="bi bi-arrow-counterclockwise"></i>
+                        <span>Ask guest to send again</span>
+                    </button>
+                </form>
+                @endif
                 <form method="POST" action="{{ route('payments.reject', $payment) }}"
-                      onsubmit="return confirm('Decline this payment? The booking stays pending.')">
+                      onsubmit="return confirm('Decline this payment? A pending booking is cancelled and its room or cottage is freed.')">
                     @csrf
                     <button type="submit" class="btn-secondary-clean detail-danger w-100 justify-content-center">
                         <i class="bi bi-x-circle"></i>
-                        <span>Decline</span>
+                        <span>Decline and cancel booking</span>
                     </button>
                 </form>
                 <span class="manual-hint m-0">Approving confirms the booking and notifies the guest.</span>
@@ -237,8 +378,79 @@
                 <p class="detail-muted mb-0">You can view this payment. Someone with payment verification access has to approve it.</p>
                 @endif
             </div>
+            @elseif($payment->status === 'pending' && $isCash && ! $canVerify)
+            <p class="detail-muted mb-0">You can view this payment. Someone with payment verification access has to record the cash collection.</p>
             @endif
         </section>
+
+        @if($canCollectCash)
+        <section class="pay-card" id="cash-collect">
+            <div class="detail-section">
+                <strong>Record cash payment</strong>
+                <span>Confirm the cash was physically received at the resort before saving. Unpaid Cash on Arrival bookings are not refundable.</span>
+            </div>
+            <form method="POST" action="{{ route('payments.collect-cash', $payment) }}" class="pay-actions"
+                  onsubmit="return this.cash_received_confirm.checked && confirm('Record ₱' + Number(this.cash_amount.value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 }) + ' cash received?')">
+                @csrf
+                @if($errors->has('cash_amount') || $errors->has('cash_received_confirm'))
+                <div class="unit-modal-error m-0">{{ $errors->first('cash_amount') ?: $errors->first('cash_received_confirm') }}</div>
+                @endif
+                <div class="pay-field">
+                    <span>Booking</span>
+                    <strong>{{ $booking->reference_no ?? ('#'.$payment->booking_id) }} · {{ $guestName }}</strong>
+                </div>
+                <div class="pay-field">
+                    <span>Total / previously paid / remaining</span>
+                    <strong>₱{{ number_format($stayTotal, 2) }} · ₱{{ number_format($paidAmount, 2) }} · ₱{{ number_format($cashRemaining, 2) }}</strong>
+                </div>
+                <div class="pay-field">
+                    <label for="cashAmount">Amount received</label>
+                    <span class="unit-affix">
+                        <span>₱</span>
+                        <input type="number" id="cashAmount" name="cash_amount" class="form-control-clean" step="0.01" min="0.01" max="{{ $cashRemaining }}"
+                               value="{{ old('cash_amount', number_format($cashRemaining, 2, '.', '')) }}" required>
+                        <em>of ₱{{ number_format($cashRemaining, 2) }}</em>
+                    </span>
+                </div>
+                <label class="pay-field">
+                    <span>Payment date</span>
+                    <input type="text" class="form-control-clean" value="{{ now()->timezone(config('app.timezone'))->format('M/j/y · g:i A') }}" readonly>
+                </label>
+                <label class="pay-field">
+                    <span>Receipt / reference <small>(optional)</small></span>
+                    <input type="text" name="cash_reference" class="form-control-clean" maxlength="100" value="{{ old('cash_reference') }}" placeholder="Official receipt number">
+                </label>
+                <label class="pay-field">
+                    <span>Received by</span>
+                    <input type="text" class="form-control-clean" value="{{ auth()->user()->name }}" readonly>
+                </label>
+                <label class="pay-field">
+                    <span>Remarks <small>(optional)</small></span>
+                    <textarea name="cash_remarks" rows="2" class="form-control-clean" maxlength="500" placeholder="Payment remarks">{{ old('cash_remarks') }}</textarea>
+                </label>
+                <label class="pay-field" style="display:flex;gap:.5rem;align-items:flex-start;">
+                    <input type="checkbox" name="cash_received_confirm" value="1" {{ old('cash_received_confirm') ? 'checked' : '' }} required>
+                    <span>I confirm the cash was physically received.</span>
+                </label>
+                <button type="submit" class="btn-ocean w-100 justify-content-center">
+                    <i class="bi bi-cash-coin"></i>
+                    <span>Record cash payment</span>
+                </button>
+            </form>
+            @if($cashParts)
+            <div class="detail-section mt-3">
+                <strong>Cash collections</strong>
+                @foreach(array_reverse($cashParts) as $row)
+                <span class="manual-hint">₱{{ number_format((float) ($row['amount'] ?? 0), 2) }}
+                    · {{ isset($row['at']) ? \Carbon\Carbon::parse($row['at'])->timezone(config('app.timezone'))->format('M/j/y · g:i A') : '' }}
+                    {{ !empty($row['by']) ? ' · '.$row['by'] : '' }}
+                    {{ !empty($row['reference']) ? ' · ref '.$row['reference'] : '' }}
+                </span>
+                @endforeach
+            </div>
+            @endif
+        </section>
+        @endif
 
         @if($canCollect)
         <section class="pay-card" id="balance">
@@ -271,7 +483,7 @@
                 </div>
                 <label class="pay-field">
                     <span>Reference <small>(optional)</small></span>
-                    <input type="text" name="balance_reference" class="form-control-clean" maxlength="100" value="{{ old('balance_reference') }}" placeholder="Receipt or GCash reference">
+                    <input type="text" name="balance_reference" class="form-control-clean" maxlength="100" value="{{ old('balance_reference') }}" placeholder="GCash reference number">
                 </label>
                 <button type="submit" class="btn-ocean w-100 justify-content-center">
                     <i class="bi bi-cash-coin"></i>
@@ -281,7 +493,16 @@
         </section>
         @endif
 
-        @if(in_array($refundState, ['due', 'available'], true) && $canRefund)
+        @if($paidAmount <= 0 && $isCash && in_array($booking?->status, [\App\Models\Booking::STATUS_CANCELLED], true))
+        <section class="pay-card">
+            <div class="detail-section">
+                <strong>Refund unavailable</strong>
+                <span>{{ \App\Services\RefundEligibilityService::MSG_NO_COLLECTION }}</span>
+            </div>
+        </section>
+        @endif
+
+        @if(in_array($refundState, ['due', 'available'], true) && $canRefund && $refundableBalance > 0)
         <section class="pay-card" id="refund">
             <div class="detail-section">
                 <strong>Refund the guest</strong>
@@ -291,7 +512,12 @@
                     @else
                         The booking was cancelled after the guest paid.
                     @endif
-                    Send the money first through {{ $methodName }} or cash, then record it here.
+                    Refundable balance: ₱{{ number_format($refundableBalance, 2) }} (collected ₱{{ number_format($paidAmount, 2) }}).
+                    @if($isGateway)
+                        Pay it from the resort funds below, or refund it from your Xendit dashboard or in cash first, then record it here.
+                    @else
+                        Send the money first through {{ $methodName }} or cash, then record it here.
+                    @endif
                 </span>
             </div>
             <form method="POST" action="{{ route('payments.refund', $payment) }}" class="pay-actions"
@@ -304,18 +530,18 @@
                     <label for="refundAmount">Amount</label>
                     <span class="unit-affix">
                         <span>₱</span>
-                        <input type="number" id="refundAmount" name="refund_amount" class="form-control-clean" step="0.01" min="0.01" max="{{ $paidAmount }}"
-                               value="{{ old('refund_amount', number_format($payment->suggestedRefund() ?: $paidAmount, 2, '.', '')) }}" required>
-                        <em>of ₱{{ number_format($paidAmount, 2) }}</em>
+                        <input type="number" id="refundAmount" name="refund_amount" class="form-control-clean" step="0.01" min="0.01" max="{{ $refundableBalance }}"
+                               value="{{ old('refund_amount', number_format($payment->suggestedRefund() ?: $refundableBalance, 2, '.', '')) }}" required>
+                        <em>of ₱{{ number_format($refundableBalance, 2) }}</em>
                     </span>
                 </div>
                 <label class="pay-field">
                     <span>Refund reference <small>(optional)</small></span>
-                    <input type="text" name="refund_reference" class="form-control-clean" maxlength="100" value="{{ old('refund_reference') }}" placeholder="GCash reference of the refund">
+                    <input type="text" name="refund_reference" class="form-control-clean" maxlength="100" value="{{ old('refund_reference') }}" placeholder="Refund reference number">
                 </label>
                 <label class="pay-field">
                     <span>Note <small>(optional)</small></span>
-                    <textarea name="refund_note" rows="2" class="form-control-clean" maxlength="500" placeholder="e.g. Room was unavailable">{{ old('refund_note') }}</textarea>
+                    <textarea name="refund_note" rows="2" class="form-control-clean" maxlength="500" placeholder="Refund note">{{ old('refund_note') }}</textarea>
                 </label>
                 <button type="submit" class="btn-ocean w-100 justify-content-center">
                     <i class="bi bi-arrow-counterclockwise"></i>

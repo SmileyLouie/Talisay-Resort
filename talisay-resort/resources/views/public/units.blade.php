@@ -67,12 +67,12 @@
                                 <h3><a href="{{ route('public.unit', $unit) }}">{{ $unit->unit_number }}</a></h3>
                             </div>
                             <div class="lp-unit-price">
-                                <strong>₱{{ number_format($unit->price_per_night, 0) }}</strong><span>per night</span>
-                                <em>₱{{ number_format($unit->hourlyRate(), 0) }} per hour</em>
+                                <strong>₱{{ number_format($unit->price_per_night, 0) }}</strong><span>{{ $unit->ratePeriodLabel() }}</span>
+                                <em>{{ $unit->allowsHourly() ? '₱'.number_format($unit->hourlyRate(), 0).' per hour' : 'Nightly only' }}</em>
                             </div>
                         </div>
                         <ul class="lp-unit-facts">
-                            <li><i class="bi bi-people"></i> Up to {{ $unit->max_occupancy }} {{ $unit->max_occupancy == 1 ? 'guest' : 'guests' }}</li>
+                            <li><i class="bi bi-people"></i> Up to {{ $unit->partyLabel() }}</li>
                             @if($unit->floor_area_sqm)<li><i class="bi bi-aspect-ratio"></i> {{ rtrim(rtrim(number_format((float) $unit->floor_area_sqm, 1), '0'), '.') }} sqm</li>@endif
                             @if($unit->bed_configuration)<li><i class="bi bi-moon"></i> {{ $unit->bed_configuration }}</li>@endif
                             @if($video)<li><i class="bi bi-badge-vr"></i> 360° video</li>@endif

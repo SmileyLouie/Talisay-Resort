@@ -18,9 +18,10 @@ Broadcast::channel('staff-bookings', function ($user) {
     return $user->isAdmin() || ($user->isStaff() && $user->hasModuleAccess('bookings'));
 });
 
-// Admin-only channel for payment notifications
+// Admin / payments-staff channel for payment notifications
 Broadcast::channel('admin-payments', function ($user) {
-    return $user->isAdmin();
+    return $user->isAdmin()
+        || ($user->isStaff() && $user->hasModuleAccess('payments'));
 });
 
 // Public capacity channel

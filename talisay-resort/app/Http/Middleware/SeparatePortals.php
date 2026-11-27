@@ -16,7 +16,7 @@ class SeparatePortals
     {
         $site = PortalSites::current($request);
 
-        if ($site === null || $request->is('up', 'storage/*', 'css/*', 'js/*', 'images/*', 'vendor/*', 'build/*')) {
+        if ($site === null || $request->is('up', 'gcash/*', 'storage/*', 'css/*', 'js/*', 'images/*', 'vendor/*', 'build/*')) {
             return $next($request);
         }
 
@@ -29,7 +29,7 @@ class SeparatePortals
 
     private function staffSite(Request $request, Closure $next): Response
     {
-        if ($request->is('login') && $request->isMethod('GET')) {
+        if ($request->is('login')) {
             $request->merge(['portal' => 'admin']);
         }
 
@@ -39,7 +39,7 @@ class SeparatePortals
             return redirect()->away(PortalSites::clientUrl('/'));
         }
 
-        if ($request->is('register', 'tour', 'tourist', 'tourist/*', 'auth/*', 'about', 'rooms', 'cottages', 'activities', 'booking', 'booking/exclusive', 'stay/*', 'guest-reviews', 'contact')) {
+        if ($request->is('register', 'tour', 'tourist', 'tourist/*', 'auth/*', 'about', 'about/*', 'rooms', 'cottages', 'activities', 'activities/*', 'booking', 'booking/exclusive', 'booking/hours', 'stay/*', 'guest-reviews', 'contact')) {
             return redirect()->away(PortalSites::clientUrl($request->getRequestUri()));
         }
 
@@ -91,12 +91,18 @@ class SeparatePortals
             'users/*',
             'tour-manage',
             'tour-manage/*',
+            'gallery-manage',
+            'gallery-manage/*',
             'settings',
             'settings/*',
             'file-maintenance',
             'file-maintenance/*',
             'tasks',
             'tasks/*',
+            'housekeeping',
+            'housekeeping/*',
+            'finance',
+            'finance/*',
         );
     }
 }

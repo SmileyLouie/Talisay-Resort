@@ -3,19 +3,21 @@
 namespace App\Events;
 
 use App\Models\Booking;
+use App\Support\Realtime;
 use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PrivateChannel;
-use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
 
-class BookingCreated implements ShouldBroadcast
+class BookingCreated implements ShouldBroadcastNow
 {
     use Dispatchable, InteractsWithSockets, SerializesModels;
 
     public function __construct(public Booking $booking)
     {
         $this->booking->loadMissing(['user', 'accommodationUnit']);
+        Realtime::bumpBookings();
     }
 
     public function broadcastOn(): array
@@ -41,6 +43,7 @@ class BookingCreated implements ShouldBroadcast
             'status'       => $this->booking->status,
             'guests_count' => $this->booking->guests_count,
             'created_at'   => $this->booking->created_at?->toISOString(),
+            'stamps'       => Realtime::stamps(),
         ];
     }
 }

@@ -39,6 +39,7 @@
 
     <script src="{{ asset('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
     @include('partials.required-stars')
+    @include('partials.auto-validate')
     @stack('scripts')
 </body>
 </html>

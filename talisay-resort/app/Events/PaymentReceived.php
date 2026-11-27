@@ -3,17 +3,22 @@
 namespace App\Events;
 
 use App\Models\Payment;
+use App\Support\Realtime;
 use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PrivateChannel;
-use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
 
-class PaymentReceived implements ShouldBroadcast
+class PaymentReceived implements ShouldBroadcastNow
 {
     use Dispatchable, InteractsWithSockets, SerializesModels;
 
-    public function __construct(public Payment $payment) {}
+    public function __construct(public Payment $payment)
+    {
+        $this->payment->loadMissing('booking');
+        Realtime::bumpPayments();
+    }
 
     public function broadcastOn(): array
     {
@@ -34,6 +39,7 @@ class PaymentReceived implements ShouldBroadcast
             'reference_no' => $this->payment->booking?->reference_no,
             'gateway'      => $this->payment->gateway,
             'status'       => $this->payment->status,
+            'stamps'       => Realtime::stamps(),
         ];
     }
 }

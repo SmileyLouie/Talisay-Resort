@@ -22,7 +22,7 @@
 @endphp
 
 <div class="fm-records">
-<div class="fm-shell fm-records-inner">
+<div class="{{ $forced ? '' : 'fm-shell' }} fm-records-inner">
     @if(! $forced)
     <nav class="fm-nav" aria-label="Settings">
         @foreach(['You', 'Property', 'Operations'] as $group)
@@ -60,7 +60,7 @@
             </div>
 
             @if(isset($errors) && $errors->any())
-                <div class="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                <div class="fm-alert-error">
                     {{ $errors->first() }}
                 </div>
             @endif
@@ -88,7 +88,7 @@
                     </select>
                 </div>
                 <div class="fm-row">
-                    <label>Password<span class="hint">At least 8 characters.</span></label>
+                    <label>Password<span class="hint">At least 8 characters with letters and numbers.</span></label>
                     <input type="password" name="password" class="form-control-clean text-xs" minlength="8" autocomplete="new-password" required>
                 </div>
                 <div class="fm-row">
@@ -105,7 +105,7 @@
                 <form method="GET" action="{{ route('maintenance.section', 'accounts') }}" class="res-toolbar">
                     <div class="res-search unit-search">
                         <i class="bi bi-search"></i>
-                        <input type="search" name="search" class="form-control-clean" placeholder="Name, email, or phone" value="{{ request('search') }}" aria-label="Search accounts">
+                        <input type="search" name="search" class="form-control-clean" placeholder="Guest name or mobile number" value="{{ request('search') }}" aria-label="Search accounts">
                     </div>
                     <select name="role" class="form-select-clean" aria-label="Role" onchange="this.form.submit()">
                         <option value="">Role: all</option>
@@ -117,6 +117,7 @@
                         <option value="">Status: all</option>
                         <option value="active" @selected(request('status') === 'active')>Active</option>
                         <option value="inactive" @selected(request('status') === 'inactive')>Suspended</option>
+                        <option value="deleted" @selected(request('status') === 'deleted')>Deleted{{ ($deletedCount ?? 0) > 0 ? ' ('.$deletedCount.')' : '' }}</option>
                     </select>
                     @if($accountsFiltered)
                         <a href="{{ route('maintenance.section', 'accounts') }}" class="res-clear">Clear</a>
@@ -131,10 +132,30 @@
                         $isOld = $accountOld === (string) $account->id;
                         $field = fn (string $key, $default) => $isOld ? old($key, $default) : $default;
                         $bookingsHeld = (int) ($account->bookings_count ?? 0);
-                        $deleteMessage = 'Delete the account for '.$account->name.'?'
-                            .($bookingsHeld > 0 ? ' This also deletes their '.$bookingsHeld.' '.($bookingsHeld === 1 ? 'booking' : 'bookings').', with the payments and reviews on them.' : '')
-                            .' This cannot be undone.';
+                        $deleteMessage = 'Delete the account for '.$account->name.'? They can no longer sign in.'
+                            .($bookingsHeld > 0 ? ' Their '.$bookingsHeld.' '.($bookingsHeld === 1 ? 'booking stays' : 'bookings stay').' in the records with the payments and reviews.' : '')
+                            .' You can restore the account later under Status: Deleted.';
                     @endphp
+                    @if($account->trashed())
+                    <div class="fm-row">
+                        <div class="fm-k">
+                            {{ $account->name }}
+                            <span class="hint">{{ $account->email }}@if($account->phone) · {{ $account->phone }}@endif</span>
+                        </div>
+                        <div class="fm-actions text-xs">
+                            <span class="text-slate-500">{{ $roleNames[$account->role] ?? ucfirst($account->role) }}</span>
+                            <span class="text-rose-600 font-semibold">Deleted {{ $account->deleted_at->timezone(config('app.timezone'))->format('M/j/y') }}</span>
+                            @if($bookingsHeld > 0)
+                                <a href="{{ route('bookings.index', ['search' => $account->email]) }}" class="font-semibold text-sky-700 no-underline">{{ $bookingsHeld }} {{ $bookingsHeld === 1 ? 'booking' : 'bookings' }}</a>
+                            @endif
+                            <form action="{{ route('users.restore', $account->id) }}" method="POST" class="inline m-0" onsubmit="return confirm({{ Js::from('Restore the account for '.$account->name.'? It stays suspended until you activate it.') }})">
+                                @csrf
+                                <button type="submit" class="font-semibold text-sky-700 bg-transparent border-0 p-0">Restore</button>
+                            </form>
+                        </div>
+                    </div>
+                    @continue
+                    @endif
                     <div class="fm-row">
                         <div class="fm-k">
                             {{ $account->name }}@if($isSelf) <span class="text-slate-400 font-normal">(you)</span>@endif
@@ -144,7 +165,7 @@
                             <span class="text-slate-500">{{ $roleNames[$account->role] ?? ucfirst($account->role) }}</span>
                             <span class="{{ $account->is_active ? 'text-emerald-600' : 'text-rose-600' }} font-semibold">{{ $account->is_active ? 'Active' : 'Suspended' }}</span>
                             @if($account->role === 'staff')
-                                <a href="{{ route('tasks.staff', ['tab' => 'rbac', 'search' => $account->email]) }}" class="font-semibold text-sky-700 no-underline">Job</a>
+                                <a href="{{ route('tasks.staff', ['tab' => 'roster', 'search' => $account->email]) }}" class="font-semibold text-sky-700 no-underline">Job</a>
                             @endif
                             <button type="button" class="font-semibold text-sky-700 bg-transparent border-0 p-0" onclick="document.getElementById('edit-account-{{ $account->id }}').classList.toggle('hidden')">Edit</button>
                             @unless($isSelf || $isAdminAccount)
@@ -224,6 +245,9 @@
         @elseif($tab === 'resort')
             <h1 class="fm-title">Resort profile</h1>
             <p class="fm-lead">The name, address, and contact shown on the guest website.</p>
+            @if($errors->any())
+                <div class="fm-alert-error" role="alert">{{ $errors->first() }}</div>
+            @endif
             <form method="POST" action="{{ route('settings.save') }}">
                 @csrf
                 @method('PUT')
@@ -241,8 +265,28 @@
                         <input type="text" name="settings[contact_phone]" value="{{ $val('contact_phone', '') }}" class="form-control-clean">
                     </div>
                     <div class="fm-row">
+                        <label>Public hotline<span class="hint">Shown on the website footer and Terms page. Leave blank to use the phone above.</span></label>
+                        <input type="text" name="settings[public_hotline]" value="{{ $val('public_hotline', '') }}" class="form-control-clean" placeholder="Mobile number">
+                    </div>
+                    <div class="fm-row">
                         <label>Email</label>
                         <input type="email" name="settings[contact_email]" value="{{ $val('contact_email', '') }}" class="form-control-clean">
+                    </div>
+                </div>
+                <h2 class="fm-title mt-6" style="font-size: 18px;">About page</h2>
+                <p class="fm-lead">The story, vision, and mission on the About page. Leave a box blank to show the default text.</p>
+                <div class="fm-panel">
+                    <div class="fm-row">
+                        <label>Our story</label>
+                        <textarea name="settings[about_story]" rows="4" maxlength="3000" class="form-control-clean">{{ $val('about_story') }}</textarea>
+                    </div>
+                    <div class="fm-row">
+                        <label>Vision</label>
+                        <textarea name="settings[about_vision]" rows="3" maxlength="3000" class="form-control-clean">{{ $val('about_vision') }}</textarea>
+                    </div>
+                    <div class="fm-row">
+                        <label>Mission</label>
+                        <textarea name="settings[about_mission]" rows="3" maxlength="3000" class="form-control-clean">{{ $val('about_mission') }}</textarea>
                     </div>
                 </div>
                 <div class="manual-foot"><button type="submit" class="btn-ocean">Save profile</button></div>
@@ -315,7 +359,7 @@
                     </div>
                     <div class="fm-row">
                         <label>Access instructions</label>
-                        <textarea name="settings[access_instructions]" rows="3" class="form-control-clean text-xs" placeholder="Door codes, parking, Wi-Fi. Released only after payment and, if set, pre-check-in.">{{ $val('access_instructions') }}</textarea>
+                        <textarea name="settings[access_instructions]" rows="3" class="form-control-clean text-xs" placeholder="Access instructions">{{ $val('access_instructions') }}</textarea>
                     </div>
                         </div>
             @elseif($tab === 'holds')

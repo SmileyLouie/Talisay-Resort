@@ -9,16 +9,16 @@
     $photos = collect($unit->images ?? [])->map(fn ($p) => '/storage/'.ltrim($p, '/'))->values();
     $video = $unit->tour_video_path ? '/storage/'.ltrim($unit->tour_video_path, '/') : null;
     $amenities = collect($unit->amenities ?? [])->filter()->values();
-    $hourly = $unit->hourlyRate();
+    $hourly = $unit->allowsHourly() ? $unit->hourlyRate() : null;
     $banner = '/images/hero-landing.jpg';
     $backRoute = $isRoom ? route('public.rooms') : route('public.cottages');
 @endphp
 
 <section class="lp-banner lp-banner-short" style="background-image:url('{{ $photos->first() ?? $banner }}')">
     <div class="lp-banner-box">
-        <div class="lp-eyebrow"><a href="{{ $backRoute }}" style="color:inherit;text-decoration:none;"><i class="bi bi-arrow-left"></i> {{ $isRoom ? 'All rooms' : 'All cottages' }}</a></div>
+        <div class="lp-eyebrow"><a href="{{ $backToBooking ?? $backRoute }}" style="color:inherit;text-decoration:none;"><i class="bi bi-arrow-left"></i> {{ $backToBooking ? 'Back to booking' : ($isRoom ? 'All rooms' : 'All cottages') }}</a></div>
         <h1>{{ $unit->unit_number }}</h1>
-        <p>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->max_occupancy }} {{ $unit->max_occupancy == 1 ? 'guest' : 'guests' }}</p>
+        <p>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->partyLabel() }}</p>
     </div>
 </section>
 
@@ -48,11 +48,11 @@
             <h2 class="lp-title">{{ $unit->unit_number }}</h2>
             <p class="lp-copy">{{ $unit->description ?: ($isRoom
                 ? 'A clean, quiet room a short walk from the sand at '.$resortInfo['name'].'. Book it for a night or for a stay of 1 to 12 hours.'
-                : 'An open-air cottage on the beachfront at '.$resortInfo['name'].'. Book it for a night or for a few hours of shade and sea.') }}</p>
+                : 'An open-air cottage on the beachfront at '.$resortInfo['name'].'. Book it by the day.') }}</p>
 
             {{-- Facts --}}
             <div class="lp-facts">
-                <div class="lp-fact"><i class="bi bi-people"></i><div><strong>Up to {{ $unit->max_occupancy }}</strong><span>{{ $unit->max_occupancy == 1 ? 'guest' : 'guests' }}</span></div></div>
+                <div class="lp-fact"><i class="bi bi-people"></i><div><strong>{{ $unit->adultLimit() }} {{ $unit->adultLimit() === 1 ? 'adult' : 'adults' }}</strong><span>{{ $unit->childLimit() ? $unit->childLimit().' '.($unit->childLimit() === 1 ? 'child' : 'children') : 'Most guests' }}</span></div></div>
                 @if($unit->floor_area_sqm)
                     <div class="lp-fact"><i class="bi bi-aspect-ratio"></i><div><strong>{{ rtrim(rtrim(number_format((float) $unit->floor_area_sqm, 1), '0'), '.') }} sqm</strong><span>Floor area</span></div></div>
                 @endif
@@ -60,7 +60,7 @@
                     <div class="lp-fact"><i class="bi bi-moon"></i><div><strong>{{ $unit->bed_configuration }}</strong><span>Beds</span></div></div>
                 @endif
                 <div class="lp-fact"><i class="bi bi-stars"></i><div><strong>{{ $unit->variant_label }}</strong><span>{{ $unit->type_label }}</span></div></div>
-                <div class="lp-fact"><i class="bi bi-clock-history"></i><div><strong>1 – 12 hours</strong><span>or overnight</span></div></div>
+                @if($hourly !== null)<div class="lp-fact"><i class="bi bi-clock-history"></i><div><strong>1 – 12 hours</strong><span>or overnight</span></div></div>@else<div class="lp-fact"><i class="bi bi-moon-stars"></i><div><strong>Overnight</strong><span>Nightly stays only</span></div></div>@endif
             </div>
 
             {{-- Amenities --}}
@@ -76,9 +76,9 @@
             {{-- Good to know --}}
             <div class="lp-label" style="margin-top:28px;">Good to know</div>
             <ul class="lp-amenities lp-amenities-plain">
-                <li><i class="bi bi-door-open"></i> Open daily {{ $resortInfo['opens'] }} – {{ $resortInfo['closes'] }}. Hourly stays start between 8:00 AM and 8:00 PM.</li>
-                <li><i class="bi bi-wallet2"></i> Pay with GCash or card in full{{ \App\Support\BookingRules::downPaymentEnabled() ? ' or with a ' . \App\Support\BookingRules::downPaymentPercent() . '% down payment' : '' }}, or pay cash in full on arrival.</li>
-                <li><i class="bi bi-arrow-counterclockwise"></i> Full refund 48 hours before the stay, {{ $resortInfo['late_refund'] }}% between 24 and 48 hours, {{ $resortInfo['same_day'] > 0 ? $resortInfo['same_day'].'% within 24 hours' : 'no refund within 24 hours' }}.</li>
+                <li><i class="bi bi-door-open"></i> Open daily {{ $resortInfo['opens'] }} – {{ $resortInfo['closes'] }}.{{ $hourly !== null ? ' Hourly stays start between 8:00 AM and 8:00 PM.' : ' Cottages are booked by the day only.' }}</li>
+                <li><i class="bi bi-wallet2"></i> Pay with Card or GCash online in full{{ \App\Support\BookingRules::downPaymentEnabled() ? ' or with a ' . \App\Support\BookingRules::downPaymentPercent() . '% down payment' : '' }}, or pay cash in full on arrival.</li>
+                <li><i class="bi bi-arrow-counterclockwise"></i> {{ \App\Support\ResortPolicy::cancellationSummary() }} <a href="{{ route('public.terms') }}">Terms</a></li>
                 <li><i class="bi bi-receipt"></i> Show your booking reference and payment confirmation at reception when you arrive.</li>
             </ul>
 
@@ -107,19 +107,24 @@
 
         {{-- Booking card --}}
         <aside class="lp-detail-side">
+            @if($backToBooking)
+                <a class="lp-btn lp-btn-navy full lp-back-booking" href="{{ $backToBooking }}"><i class="bi bi-arrow-left"></i> Back to booking</a>
+            @endif
             <div class="lp-book-card">
                 <div class="lp-book-price">
-                    <strong>₱{{ number_format($unit->price_per_night, 0) }}</strong><span>per night</span>
+                    <strong>₱{{ number_format($unit->price_per_night, 0) }}</strong><span>{{ $unit->ratePeriodLabel() }}</span>
                 </div>
-                <div class="lp-book-hour"><i class="bi bi-clock"></i> ₱{{ number_format($hourly, 0) }} per hour · 1 to 12 hours</div>
+                @if($hourly !== null)<div class="lp-book-hour"><i class="bi bi-clock"></i> ₱{{ number_format($hourly, 0) }} per hour · 1 to 12 hours</div>@endif
                 <ul class="lp-book-list">
-                    <li><i class="bi bi-people"></i> Up to {{ $unit->max_occupancy }} {{ $unit->max_occupancy == 1 ? 'guest' : 'guests' }}</li>
+                    <li><i class="bi bi-people"></i> Up to {{ $unit->partyLabel() }}</li>
                     <li><i class="bi bi-phone"></i> GCash, card, or cash on arrival</li>
                     <li><i class="bi bi-shield-check"></i> Instant booking reference</li>
                 </ul>
-                <a class="lp-btn lp-btn-sand full" href="{{ $bookUrl }}" data-book><i class="bi bi-calendar-check"></i> Book or Reserve</a>
+                <a class="lp-btn lp-btn-sand full" href="{{ $bookUrl }}" data-book><i class="bi bi-calendar-check"></i> {{ $backToBooking ? 'Book this for my dates' : 'Book or Reserve' }}</a>
                 <a class="lp-btn lp-btn-outline full" href="{{ route('tour.viewer') }}" target="_blank" rel="noopener"><i class="bi bi-badge-vr"></i> 360° tour of the resort</a>
-                <p class="lp-form-note">This keeps {{ $unit->unit_number }} selected. Choose your dates, then payment.</p>
+                <p class="lp-form-note">{{ $backToBooking
+                    ? 'This picks '.$unit->unit_number.' for the dates you already chose and goes to payment.'
+                    : 'This keeps '.$unit->unit_number.' selected. Choose your dates, then payment.' }}</p>
             </div>
             <div class="lp-contact-card">
                 <i class="bi bi-telephone-fill"></i>
@@ -139,11 +144,12 @@
         <div class="lp-unit-grid lp-unit-grid-3">
             @foreach($similar as $other)
                 @php
+                    $oUrl = route('public.unit', $backToBooking ? [$other, 'back' => $backToBooking] : $other);
                     $oPhoto = $other->first_image ? '/storage/'.ltrim($other->first_image, '/') : null;
                     $oVideo = $other->tour_video_path ? '/storage/'.ltrim($other->tour_video_path, '/') : null;
                 @endphp
                 <article class="lp-unit-card">
-                    <a class="lp-unit-media" href="{{ route('public.unit', $other) }}">
+                    <a class="lp-unit-media" href="{{ $oUrl }}">
                         @if($oPhoto)
                             <img src="{{ $oPhoto }}" alt="{{ $other->unit_number }}" loading="lazy">
                         @elseif($oVideo)
@@ -155,11 +161,11 @@
                     </a>
                     <div class="lp-unit-body">
                         <div class="lp-unit-top">
-                            <div><small>{{ $other->type_label }}</small><h3><a href="{{ route('public.unit', $other) }}">{{ $other->unit_number }}</a></h3></div>
-                            <div class="lp-unit-price"><strong>₱{{ number_format($other->price_per_night, 0) }}</strong><span>per night</span></div>
+                            <div><small>{{ $other->type_label }}</small><h3><a href="{{ $oUrl }}">{{ $other->unit_number }}</a></h3></div>
+                            <div class="lp-unit-price"><strong>₱{{ number_format($other->price_per_night, 0) }}</strong><span>{{ $other->ratePeriodLabel() }}</span></div>
                         </div>
                         <div class="lp-unit-actions">
-                            <a class="lp-btn lp-btn-outline" href="{{ route('public.unit', $other) }}">View details</a>
+                            <a class="lp-btn lp-btn-outline" href="{{ $oUrl }}">View details</a>
                             <a class="lp-btn lp-btn-navy" href="{{ route('public.booking', ['unit' => $other->id]) }}" data-book>Book</a>
                         </div>
                     </div>

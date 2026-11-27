@@ -9,6 +9,7 @@ use App\Models\GalleryPhoto;
 use App\Models\PaymentMethod;
 use App\Models\ResortActivity;
 use App\Models\SystemSetting;
+use App\Models\TourAsset;
 use App\Models\UnitVariant;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -20,9 +21,7 @@ class WebFileMaintenanceController extends Controller
 {
     public function index()
     {
-        return view('maintenance.index', $this->counts() + [
-            'section' => 'overview',
-        ]);
+        return redirect()->route('maintenance.section', 'variants');
     }
 
     public function section(string $section)
@@ -33,11 +32,14 @@ class WebFileMaintenanceController extends Controller
         if ($section === 'activities') {
             return redirect()->route('activities.manage');
         }
+        if (in_array($section, ['replies', 'assistant'], true)) {
+            return redirect()->route('chatbot.index', ['tab' => $section]);
+        }
+        if (in_array($section, ['resort', 'rules'], true)) {
+            return redirect()->route('settings.index', ['tab' => $section === 'resort' ? 'resort' : 'property']);
+        }
 
         $recordTabs = [
-            'resort'    => 'general',
-            'rules'     => 'booking',
-            'assistant' => 'chatbot',
             'accounts'  => 'users',
         ];
 
@@ -46,6 +48,28 @@ class WebFileMaintenanceController extends Controller
                 'section' => $section,
                 'onlyTab' => $recordTabs[$section],
                 'rows'    => collect(),
+            ]);
+        }
+
+        if ($section === 'vat') {
+            $taxConfig = app(\App\Services\Tax\TaxConfigurationService::class)->current();
+            $taxHistory = \App\Models\TaxConfiguration::query()->latest('id')->limit(15)->get();
+            $vatBookings = \App\Models\Booking::query()
+                ->whereNotIn('status', [\App\Models\Booking::STATUS_CANCELLED, \App\Models\Booking::STATUS_EXPIRED])
+                ->get(['total_amount', 'taxable_amount', 'tax_amount']);
+            $vatSummary = [
+                'gross' => round((float) $vatBookings->sum('total_amount'), 2),
+                'vat_deducted' => round((float) $vatBookings->sum('tax_amount'), 2),
+                'net_sales' => round((float) $vatBookings->sum(fn ($b) => (float) ($b->tax_amount > 0 ? $b->taxable_amount : $b->total_amount)), 2),
+                'count' => $vatBookings->count(),
+            ];
+
+            return view('maintenance.index', $this->counts() + [
+                'section' => 'vat',
+                'rows' => collect(),
+                'taxConfig' => $taxConfig,
+                'taxHistory' => $taxHistory,
+                'vatSummary' => $vatSummary,
             ]);
         }
 
@@ -86,7 +110,7 @@ class WebFileMaintenanceController extends Controller
         }
 
         return redirect()
-            ->route('maintenance.section', $section)
+            ->to($this->listUrl($section))
             ->with('success', $message);
     }
 
@@ -101,7 +125,7 @@ class WebFileMaintenanceController extends Controller
         AuditLog::log('file_maintenance_updated', $row, null, ['section' => $section]);
 
         return redirect()
-            ->route('maintenance.section', $section)
+            ->to($this->listUrl($section))
             ->with('success', $this->label($section).' updated.');
     }
 
@@ -119,7 +143,7 @@ class WebFileMaintenanceController extends Controller
         $row->delete();
 
         return redirect()
-            ->route('maintenance.section', $section)
+            ->to($this->listUrl($section))
             ->with('success', $this->label($section).' removed.');
     }
 
@@ -179,6 +203,13 @@ class WebFileMaintenanceController extends Controller
         return in_array($section, ['variants', 'payments', 'amenities', 'replies'], true);
     }
 
+    private function listUrl(string $section): string
+    {
+        return $section === 'replies'
+            ? route('chatbot.index', ['tab' => 'replies'])
+            : route('maintenance.section', $section);
+    }
+
     private function label(string $section): string
     {
         return match ($section) {
@@ -208,6 +239,9 @@ class WebFileMaintenanceController extends Controller
         if ($section === 'replies') {
             return $query->orderBy('category')->orderBy('keyword')->get();
         }
+        if ($section === 'amenities') {
+            return $query->orderByRaw('LOWER(name) ASC')->get();
+        }
 
         return $query->orderBy('sort_order')->orderBy('id')->get();
     }
@@ -221,6 +255,7 @@ class WebFileMaintenanceController extends Controller
             'amenityCount'  => AmenityItem::query()->count(),
             'replyCount'    => ChatbotIntent::query()->count(),
             'galleryCount'  => GalleryPhoto::query()->count(),
+            'tourCount'     => TourAsset::query()->count(),
             'userCount'     => User::query()->count(),
         ];
     }
@@ -233,6 +268,8 @@ class WebFileMaintenanceController extends Controller
                 'description' => 'nullable|string|max:500',
                 'schedule'    => 'nullable|string|max:120',
                 'price'       => 'nullable|numeric|min:0',
+                'max_guests'  => 'nullable|integer|min:1|max:500',
+                'daily_limit' => 'nullable|integer|min:1|max:5000',
                 'icon'        => 'nullable|string|max:40',
                 'sort_order'  => 'nullable|integer|min:0',
                 'is_active'   => 'nullable|boolean',
@@ -240,6 +277,8 @@ class WebFileMaintenanceController extends Controller
                 'image'       => 'nullable|image|mimes:jpg,jpeg,png,webp|max:8192',
             ]);
             unset($data['image']);
+            $data['max_guests'] = isset($data['max_guests']) ? (int) $data['max_guests'] : null;
+            $data['daily_limit'] = isset($data['daily_limit']) ? (int) $data['daily_limit'] : null;
             $data['icon'] = ($data['icon'] ?? null) ?: 'bi-water';
             $data['is_active'] = $request->boolean('is_active', true);
             $data['is_bookable'] = $request->boolean('is_bookable');
@@ -294,14 +333,17 @@ class WebFileMaintenanceController extends Controller
             $data = $request->validate([
                 'name'            => 'required|string|max:80',
                 'code'            => ['nullable', 'string', 'max:40', 'alpha_dash', $codeRule],
-                'kind'            => 'required|in:cash,ewallet,bank,card,online',
+                'kind'            => $row?->is_system ? 'nullable' : 'required|in:cash,ewallet,bank,card,online',
                 'instructions'    => 'nullable|string|max:400',
                 'account_name'    => 'nullable|string|max:80',
                 'account_number'  => 'nullable|string|max:40',
                 'icon'            => 'nullable|string|max:40',
                 'sort_order'      => 'nullable|integer|min:0',
                 'is_active'       => 'nullable|boolean',
+                'qr_image'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
+                'remove_qr'       => 'nullable|boolean',
             ]);
+            unset($data['qr_image'], $data['remove_qr']);
             if ($row?->is_system) {
                 $data['code'] = $row->code;
                 $data['kind'] = $row->kind;
@@ -344,12 +386,30 @@ class WebFileMaintenanceController extends Controller
             return $data;
         }
 
+        $request->merge([
+            'name' => trim((string) $request->input('name')),
+        ]);
         $data = $request->validate([
-            'name'       => 'required|string|max:80',
+            'name' => [
+                'required',
+                'string',
+                'max:80',
+                function (string $attribute, mixed $value, \Closure $fail) use ($row) {
+                    $normalized = mb_strtolower(trim((string) $value));
+                    $exists = AmenityItem::query()
+                        ->whereRaw('LOWER(TRIM(name)) = ?', [$normalized])
+                        ->when($row, fn ($q) => $q->whereKeyNot($row->id))
+                        ->exists();
+                    if ($exists) {
+                        $fail('This amenity already exists. Duplicate entries are not allowed.');
+                    }
+                },
+            ],
             'icon'       => 'nullable|string|max:40',
             'sort_order' => 'nullable|integer|min:0',
             'is_active'  => 'nullable|boolean',
         ]);
+        $data['name'] = trim($data['name']);
         $data['is_active'] = $request->boolean('is_active', true);
         $data['icon'] = $request->filled('icon')
             ? $data['icon']
@@ -363,6 +423,22 @@ class WebFileMaintenanceController extends Controller
 
     private function uploads(Request $request, string $section, $row = null): array
     {
+        if ($section === 'payments') {
+            if ($request->hasFile('qr_image')) {
+                if ($row?->qr_path) {
+                    Storage::disk('public')->delete($row->qr_path);
+                }
+
+                return ['qr_path' => $request->file('qr_image')->store('payment-qr', 'public')];
+            }
+            if ($row?->qr_path && $request->boolean('remove_qr')) {
+                Storage::disk('public')->delete($row->qr_path);
+
+                return ['qr_path' => null];
+            }
+
+            return [];
+        }
         if ($section !== 'activities' || ! $request->hasFile('image')) {
             return [];
         }

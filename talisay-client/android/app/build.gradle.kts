@@ -37,4 +37,5 @@ kotlin {
 
 flutter {
     source = "../.."
+    target = "lib/main.dart"
 }

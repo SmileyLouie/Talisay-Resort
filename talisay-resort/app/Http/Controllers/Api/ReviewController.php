@@ -22,8 +22,8 @@ class ReviewController extends Controller
             return response()->json(['error' => 'You can only review your own bookings.'], 403);
         }
 
-        if (!in_array($booking->status, ['paid', 'checked_in', 'checked_out', 'completed'], true)) {
-            return response()->json(['error' => 'You can only review bookings that have been paid or completed.'], 422);
+        if (!in_array($booking->status, [Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED], true)) {
+            return response()->json(['error' => 'You can only write a review after your booking is completed (checked out).'], 422);
         }
 
         $existingReview = Review::where('booking_id', $request->booking_id)->first();

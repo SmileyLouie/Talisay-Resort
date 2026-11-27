@@ -33,6 +33,18 @@ Artisan::command('bookings:expire-unpaid', function () {
     $this->info("Released {$released} unpaid reservation(s).");
 })->purpose('Release rooms held by unpaid online bookings (uses the hold time in System Settings)');
 
+Artisan::command('bookings:expire-holds', function () {
+    $result = app(\App\Services\ExpirationService::class)->processDue();
+    $this->info(sprintf(
+        'Expired bookings=%d extensions=%d reminders=%d holds=%d',
+        $result['bookings'],
+        $result['extensions'],
+        $result['reminders'],
+        $result['holds_released']
+    ));
+})->purpose('Expire unpaid booking/extension temporary holds after rechecking payments');
+
+Schedule::command('bookings:expire-holds')->everyMinute()->withoutOverlapping(5);
 Schedule::command('resort:automate frequent')->everyFiveMinutes()->withoutOverlapping(10);
 Schedule::command('resort:automate hourly')->hourly()->withoutOverlapping(10);
 Schedule::command('resort:automate daily')->dailyAt('03:00')->withoutOverlapping(10);

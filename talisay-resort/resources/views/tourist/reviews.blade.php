@@ -14,6 +14,10 @@
         <button onclick="document.getElementById('addReviewModal').classList.remove('hidden')" class="bg-white text-ocean-900 hover:bg-sky-50 font-bold px-4 py-2.5 rounded-xl text-xs shadow transition flex items-center gap-1.5">
             <i class="bi bi-star-fill text-amber-500"></i>Write a Review
         </button>
+        @else
+        <span class="bg-white/15 border border-white/25 text-sky-50 font-semibold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5">
+            <i class="bi bi-check2-circle"></i>Reviews open after your booking is completed
+        </span>
         @endif
     </div>
 </div>
@@ -26,14 +30,14 @@
             <i class="bi bi-star"></i>
         </div>
         <h3 class="text-lg font-bold text-slate-800 mb-1">No Reviews Written Yet</h3>
-        <p class="text-xs text-slate-500 max-w-sm mx-auto mb-4">Have you visited Talisay Beach Resort? Leave a review to share your feedback with us!</p>
+        <p class="text-xs text-slate-500 max-w-sm mx-auto mb-4">You can write a review once your stay at Talisay Beach Resort is completed (checked out).</p>
         @if(!$myBookings->isEmpty())
         <button onclick="document.getElementById('addReviewModal').classList.remove('hidden')" class="bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs px-5 py-2.5 rounded-xl shadow transition">
             <i class="bi bi-star-fill me-1.5"></i>Write Your First Review
         </button>
         @else
-        <a href="{{ route('tourist.accommodations') }}" class="bg-ocean-600 text-white font-bold text-xs px-5 py-2.5 rounded-xl shadow no-underline inline-block">
-            Book a Room / Cottage First
+        <a href="{{ route('tourist.bookings') }}" class="bg-ocean-600 text-white font-bold text-xs px-5 py-2.5 rounded-xl shadow no-underline inline-block">
+            View My Bookings
         </a>
         @endif
     </div>
@@ -87,7 +91,8 @@
 
 </div>
 
-{{-- ── Write Review Modal ────────────────────────────────────────────── --}}
+{{-- ── Write Review Modal (only rendered when completed unreviewed bookings exist) ── --}}
+@if(!$myBookings->isEmpty())
 <div id="addReviewModal" class="hidden fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4">
         <div class="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -133,7 +138,7 @@
 
             <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Your Feedback / Review</label>
-                <textarea name="comment" rows="4" class="w-full form-control rounded-xl text-sm" placeholder="Tell us about your experience, staff service, cleanliness, resort amenities..." required></textarea>
+                <textarea name="comment" rows="4" class="w-full form-control rounded-xl text-sm" placeholder="Review comment" required></textarea>
             </div>
 
             <div class="flex gap-2 pt-2">
@@ -143,5 +148,6 @@
         </form>
     </div>
 </div>
+@endif
 
 @endsection

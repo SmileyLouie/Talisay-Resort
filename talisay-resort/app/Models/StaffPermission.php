@@ -22,162 +22,100 @@ class StaffPermission extends Model
     ];
 
     /**
-     * Standard list of supported system modules and their available action capabilities.
+     * Assignable modules that map to real staff portal screens.
      */
     public const MODULES = [
         'bookings' => [
-            'name'        => 'Booking Management',
-            'description' => 'Guest reservations, booking calendar, check-in, check-out, and status updates.',
+            'name'        => 'Bookings',
+            'description' => 'Reservations, check-in/out, status updates, and the booking calendar.',
             'icon'        => 'bi-calendar-check-fill',
             'actions'     => ['view', 'create', 'edit', 'confirm', 'cancel', 'check_in_out', 'delete'],
             'default'     => ['view', 'create', 'edit', 'confirm', 'check_in_out'],
         ],
         'payments' => [
-            'name'        => 'Payment Management',
-            'description' => 'Payment records, GCash proof verification, approval, rejection, and receipts.',
+            'name'        => 'Payments',
+            'description' => 'Payment records, GCash proof verification, approvals, and refunds.',
             'icon'        => 'bi-credit-card-fill',
             'actions'     => ['view', 'verify', 'update', 'refund'],
             'default'     => ['view', 'verify'],
         ],
         'accommodations' => [
-            'name'        => 'Room & Cottage Management',
-            'description' => 'Room and cottage units, pricing, amenities, and availability status.',
+            'name'        => 'Rooms & Cottages',
+            'description' => 'Room and cottage units, pricing, amenities, and availability.',
             'icon'        => 'bi-building',
             'actions'     => ['view', 'create', 'edit', 'toggle_availability', 'delete'],
             'default'     => ['view', 'edit', 'toggle_availability'],
         ],
-        'housekeeping' => [
-            'name'        => 'Housekeeping Operations',
-            'description' => 'Room cleaning status, housekeeping assignments, inspection logs, and room turnover.',
-            'icon'        => 'bi-stars',
-            'actions'     => ['view', 'update_status', 'cleaning_request'],
-            'default'     => ['view', 'update_status'],
-        ],
-        'maintenance' => [
-            'name'        => 'Maintenance & Repairs',
-            'description' => 'Facility repair tickets, equipment servicing, groundskeeping, and safety repairs.',
-            'icon'        => 'bi-tools',
-            'actions'     => ['view', 'create_request', 'update_status'],
-            'default'     => ['view', 'create_request', 'update_status'],
-        ],
-
-        'guests' => [
-            'name'        => 'Guest & Customer Management',
-            'description' => 'Guest directory, booking histories, contact info, and special preferences.',
-            'icon'        => 'bi-person-badge',
-            'actions'     => ['view', 'edit'],
-            'default'     => ['view'],
-        ],
-        'reviews' => [
-            'name'        => 'Reviews & Feedback',
-            'description' => 'Guest reviews moderation, comment blocking, and sentiment management.',
-            'icon'        => 'bi-star-fill',
-            'actions'     => ['view', 'approve', 'reject', 'block_comment'],
-            'default'     => ['view', 'approve', 'reject'],
-        ],
-        'tour' => [
-            'name'        => '360° Virtual Tour & Activities',
-            'description' => 'Virtual tour assets, hot-spots, interactive media, and resort panoramas.',
-            'icon'        => 'bi-camera-video-fill',
+        'activities' => [
+            'name'        => 'Activities',
+            'description' => 'Resort activities list, schedules, pricing, and bookable options.',
+            'icon'        => 'bi-water',
             'actions'     => ['view', 'manage'],
             'default'     => ['view', 'manage'],
         ],
         'reports' => [
             'name'        => 'Reports & Analytics',
-            'description' => 'Operational summaries, occupancy figures, guest numbers, and PDF exports.',
+            'description' => 'Operational summaries, occupancy figures, and PDF/Excel exports.',
             'icon'        => 'bi-bar-chart-fill',
             'actions'     => ['view', 'export'],
             'default'     => ['view', 'export'],
         ],
-        'chatbot' => [
-            'name'        => 'AI Chatbot & Knowledge Base',
-            'description' => 'AI concierge settings, FAQs, knowledge intents, and visitor chat logs.',
-            'icon'        => 'bi-chat-dots-fill',
-            'actions'     => ['view', 'manage'],
-            'default'     => ['view', 'manage'],
-        ],
-        'emergency' => [
-            'name'        => 'Emergency & Safety Management',
-            'description' => 'Resort safety broadcasts, weather advisories, and emergency alerts.',
-            'icon'        => 'bi-shield-exclamation',
-            'actions'     => ['view', 'broadcast'],
-            'default'     => ['view', 'broadcast'],
+        'housekeeping' => [
+            'name'        => 'Housekeeping',
+            'description' => 'Guest cleaning requests, assigned tasks, resort map, and room readiness. Task assignment is managed in File Maintenance.',
+            'icon'        => 'bi-broom',
+            'actions'     => ['view', 'manage_tasks', 'inspect', 'view_reports'],
+            'default'     => ['view', 'manage_tasks'],
         ],
     ];
 
     /**
-     * Common Role Presets for convenient 1-click assignment.
+     * Common role presets for one-click assignment.
      */
     public const PRESETS = [
         'front_desk' => [
             'name'        => 'Front Desk / Booking Staff',
             'department'  => 'Front Office',
             'position'    => 'Front Desk Officer',
-            'description' => 'Full booking workflow, reservations, guest check-in/out, and room availability.',
+            'description' => 'Bookings, rooms & cottages, and activities.',
             'modules'     => [
                 'bookings'       => ['view', 'create', 'edit', 'confirm', 'check_in_out'],
-                'payments'       => ['view', 'verify'],
                 'accommodations' => ['view', 'toggle_availability'],
-                'guests'         => ['view'],
-                'reviews'        => ['view'],
-                'reports'        => ['view', 'export'],
-                'chatbot'        => ['view', 'manage'],
+                'activities'     => ['view', 'manage'],
             ],
         ],
         'cashier' => [
             'name'        => 'Cashier / Payment Staff',
             'department'  => 'Finance & Billing',
             'position'    => 'Billing & Cashier Specialist',
-            'description' => 'Verification and processing of GCash & cash payments, and booking lookup.',
+            'description' => 'Payments and reports & analytics.',
             'modules'     => [
-                'payments' => ['view', 'verify', 'update'],
-                'bookings' => ['view'],
-            ],
-        ],
-        'housekeeper' => [
-            'name'        => 'Housekeeping Staff',
-            'department'  => 'Housekeeping',
-            'position'    => 'Housekeeping Attendant',
-            'description' => 'Assigned cleaning tasks, room turnover tracking, and cleaning status.',
-            'modules'     => [
-                'housekeeping'   => ['view', 'update_status'],
-                'accommodations' => ['view'],
-            ],
-        ],
-        'maintenance' => [
-            'name'        => 'Maintenance Technician',
-            'department'  => 'Maintenance & Operations',
-            'position'    => 'Facility Maintenance Technician',
-            'description' => 'Facility repairs, work orders, preventive maintenance, and task completion.',
-            'modules'     => [
-                'maintenance' => ['view', 'create_request', 'update_status'],
-            ],
-        ],
-        'guest_relations' => [
-            'name'        => 'Guest Relations & Concierge',
-            'department'  => 'Guest Services',
-            'position'    => 'Guest Relations Specialist',
-            'description' => 'Reviews moderation, guest requests, 360 tour assistance, and chatbot overview.',
-            'modules'     => [
-                'reviews'  => ['view', 'approve', 'reject'],
-                'tour'     => ['view'],
-                'guests'   => ['view'],
+                'payments' => ['view', 'verify', 'update', 'refund'],
+                'reports'  => ['view', 'export'],
             ],
         ],
         'operations_lead' => [
             'name'        => 'Resort Operations Supervisor',
             'department'  => 'Resort Operations',
             'position'    => 'Operations Supervisor',
-            'description' => 'Broad operational access spanning bookings, rooms, housekeeping, and tasks.',
+            'description' => 'Broad access across bookings, rooms, activities, and reports.',
             'modules'     => [
                 'bookings'       => ['view', 'create', 'edit', 'confirm', 'check_in_out'],
-                'accommodations' => ['view', 'edit', 'toggle_availability'],
-                'housekeeping'   => ['view', 'update_status', 'cleaning_request'],
-                'maintenance'    => ['view', 'create_request', 'update_status'],
                 'payments'       => ['view', 'verify'],
-                'reviews'        => ['view', 'approve'],
+                'accommodations' => ['view', 'edit', 'toggle_availability'],
+                'activities'     => ['view', 'manage'],
                 'reports'        => ['view', 'export'],
-                'chatbot'        => ['view', 'manage'],
+                'housekeeping'   => ['view', 'inspect', 'view_reports'],
+            ],
+        ],
+        'housekeeping' => [
+            'name'           => 'Housekeeping Attendant',
+            'department'     => 'Housekeeping',
+            'position'       => 'Housekeeping Attendant',
+            'description'    => 'Housekeeping tasks and resort map. Multiple attendants are allowed.',
+            'allow_multiple' => true,
+            'modules'        => [
+                'housekeeping' => ['view', 'manage_tasks'],
             ],
         ],
     ];

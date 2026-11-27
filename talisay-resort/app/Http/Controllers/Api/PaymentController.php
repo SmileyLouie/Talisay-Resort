@@ -6,14 +6,15 @@ use App\Events\PaymentReceived;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\Booking;
-use App\Models\NotificationModel;
 use App\Models\Payment;
+use App\Services\LocalGcashService;
+use App\Services\PaymentProofService;
+use App\Services\XenditService;
+use App\Support\PortalSites;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
-
 class PaymentController extends Controller
 {
     public function show(Payment $payment)
@@ -24,56 +25,120 @@ class PaymentController extends Controller
     }
 
     /**
-     * Guest uploads proof of a manual payment (GCash / bank transfer).
+     * Guest sends the reference number, amount, and receipt for an online payment.
+     * Xendit payments are checked with Xendit before the booking is confirmed.
      */
-    public function uploadProof(Request $request, Payment $payment)
+    public function uploadProof(Request $request, Payment $payment, PaymentProofService $proofs)
     {
         Gate::authorize('uploadProof', $payment);
 
         $request->validate([
             'proof' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
             'reference_number' => 'required|string|max:40',
+            'amount_sent' => 'required|numeric|min:1|max:10000000',
+        ], [
+            'proof.required' => 'Upload the screenshot of your payment receipt.',
+            'proof.image' => 'The receipt must be a JPG, PNG, or WEBP image.',
+            'reference_number.required' => 'Enter the reference number from your receipt.',
+            'amount_sent.required' => 'Enter the amount you sent.',
         ]);
 
-        $reference = preg_replace('/\D+/', '', (string) $request->input('reference_number'));
-        if (!preg_match('/^\d{13}$/', $reference)) {
-            return response()->json(['message' => 'Enter the 13-digit GCash transaction reference number and upload the receipt screenshot.'], 422);
+        $result = $proofs->submit(
+            $payment,
+            $request->file('proof'),
+            (string) $request->input('reference_number'),
+            (float) $request->input('amount_sent'),
+            $request->user()->name,
+        );
+
+        if ($result['ok']) {
+            AuditLog::log('payment_proof_uploaded', $result['payment']);
         }
 
+        $fresh = $result['payment']->fresh(['booking']);
+
+        return response()->json([
+            'message' => $result['message'],
+            'error' => $result['ok'] ? null : $result['message'],
+            'payment' => $fresh,
+            'payment_state' => $proofs->state($fresh),
+        ], $result['ok'] ? 200 : 422);
+    }
+
+    /** Executes the integrated localhost GCash QR payment directly from the mobile app. */
+    public function gcashPay(Request $request, Payment $payment, LocalGcashService $gcash, PaymentProofService $proofs)
+    {
+        Gate::authorize('uploadProof', $payment);
+
+        $data = $request->validate([
+            'mobile_number' => ['required', 'string', 'max:20'],
+            'mpin' => ['required', 'digits:4'],
+        ], [
+            'mobile_number.required' => 'Enter your 11-digit GCash mobile number.',
+            'mpin.required' => 'Enter your 4-digit GCash MPIN.',
+            'mpin.digits' => 'GCash MPIN must be 4 digits.',
+        ]);
+
+        try {
+            $paid = $gcash->completePayment($payment, (string) $data['mobile_number'], $request->user()?->name);
+        } catch (\InvalidArgumentException|\RuntimeException $e) {
+            return response()->json(['error' => $e->getMessage(), 'message' => $e->getMessage()], 422);
+        }
+
+        $fresh = $paid->fresh(['booking']);
+
+        return response()->json([
+            'message' => 'GCash payment confirmed (Ref. No. '.$fresh->transaction_id.'). Your booking is confirmed.',
+            'payment' => $fresh,
+            'payment_state' => $proofs->state($fresh),
+        ]);
+    }
+
+    /** Opens Xendit's secure page for a booking that is paid online. */
+    public function checkout(Payment $payment, XenditService $xendit)
+    {
+        Gate::authorize('uploadProof', $payment);
+
+        if (! $xendit->isXenditPayment($payment)) {
+            return response()->json(['error' => 'This booking is not set to online payment.'], 422);
+        }
+
+        $payment = $xendit->syncQuietly($payment);
         if ($payment->status === 'success') {
-            return response()->json(['error' => 'This payment has already been verified.'], 422);
+            return response()->json(['error' => 'This payment is already confirmed.'], 422);
         }
-
         if ($payment->booking?->status === Booking::STATUS_CANCELLED) {
             return response()->json(['error' => 'This booking was cancelled, so it no longer takes payments. Please make a new booking.'], 422);
         }
 
-        $updates = ['status' => 'pending'];
+        $back = fn (string $result) => PortalSites::clientUrl(route('mobile.payment-return', ['result' => $result], false));
 
-        if ($request->hasFile('proof')) {
-            if ($payment->proof_path) {
-                Storage::disk('public')->delete($payment->proof_path);
-            }
-            $updates['proof_path'] = $request->file('proof')->store('payments', 'public');
+        try {
+            $url = $xendit->checkoutUrl($payment, $back('paid'), $back('cancelled'));
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json(['error' => 'The payment page could not open. '.$e->getMessage()], 502);
         }
 
-        if ($reference !== '') {
-            $updates['transaction_id'] = $reference;
+        return response()->json(['checkout_url' => $url]);
+    }
+
+    /** Asks Xendit for the latest status, then says what the guest should do next. */
+    public function status(Payment $payment, XenditService $xendit, PaymentProofService $proofs)
+    {
+        Gate::authorize('view', $payment);
+
+        if ($xendit->isXenditPayment($payment)) {
+            $payment = $xendit->syncQuietly($payment);
         }
 
-        $payment->update($updates);
+        $fresh = $payment->fresh(['booking']);
 
-        AuditLog::log('payment_proof_uploaded', $payment);
-
-        NotificationModel::notifyAdminsAndStaffIf(
-            \App\Support\BookingRules::notifyPaymentProof(),
-            'payment',
-            'Payment Proof Uploaded',
-            "Proof of payment uploaded for booking {$payment->booking->reference_no} (₱" . number_format($payment->amount, 2) . ').',
-            ['booking_id' => $payment->booking_id, 'payment_id' => $payment->id]
-        );
-
-        return response()->json(['message' => 'Proof uploaded successfully. Awaiting verification.']);
+        return response()->json([
+            'payment' => $fresh,
+            'payment_state' => $proofs->state($fresh),
+        ]);
     }
 
     /**

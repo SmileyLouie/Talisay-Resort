@@ -42,4 +42,25 @@ class ChatbotLog extends Model
         // Return user relationship: a chatbot log entry belongs to one user
         return $this->belongsTo(User::class);
     }
+
+    /** Public guests and logged-in tourists. */
+    public function scopeFromClients($query)
+    {
+        return $query->where(function ($q) {
+            $q->whereNull('user_id')
+                ->orWhereHas('user', fn ($user) => $user->where('role', 'tourist'));
+        });
+    }
+
+    /** Staff portal chats only — admin test chats stay on Chats & testing. */
+    public function scopeFromStaff($query)
+    {
+        return $query->whereHas('user', fn ($user) => $user->where('role', 'staff'));
+    }
+
+    /** Admin test chats shown on the Chats & testing rail. */
+    public function scopeFromAdmins($query)
+    {
+        return $query->whereHas('user', fn ($user) => $user->where('role', 'admin'));
+    }
 }

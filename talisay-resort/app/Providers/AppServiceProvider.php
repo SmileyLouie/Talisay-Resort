@@ -45,6 +45,9 @@ class AppServiceProvider extends ServiceProvider
         } catch (\Throwable $e) {
         }
 
+        \Illuminate\Pagination\Paginator::defaultView('partials.pager');
+        \Illuminate\Pagination\Paginator::defaultSimpleView('partials.pager');
+
         View::share('clientPortalUrl', PortalSites::clientBase());
         View::share('staffPortalUrl', PortalSites::staffBase());
 
@@ -82,10 +85,23 @@ class AppServiceProvider extends ServiceProvider
 
         View::composer([
             'partials.guest-payment-fields',
-            'bookings.index',
-            'payments.index',
+            'partials.payment-method-radios',
+            'partials.payment-method-select',
         ], function ($view) {
-            $view->with('paymentMethods', PaymentMethod::catalog());
+            $view->with('paymentMethods', PaymentMethod::guestCatalog());
+        });
+
+        View::composer('bookings.index', function ($view) {
+            // Catalog is only needed for Manual / Exclusive modals on the All tab.
+            if (request()->query('section', 'all') === 'all') {
+                $view->with('paymentMethods', PaymentMethod::catalog());
+            } else {
+                $view->with('paymentMethods', collect());
+            }
+        });
+
+        View::composer('payments.index', function ($view) {
+            $view->with('paymentMethods', PaymentMethod::withGateways());
         });
     }
 }

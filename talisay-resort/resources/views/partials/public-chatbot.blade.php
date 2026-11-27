@@ -13,13 +13,13 @@
     $landInitialWelcome = match ($landRole) {
         'admin' => "Hello **{$landFirstName}**! Admin Assistant ready.\nI can assist with revenue stats, booking overviews, user accounts, and system operations.",
         'staff' => "Hello **{$landFirstName}**! Staff Assistant ready.\nAsk about today's arrivals, pending bookings, cottage availability, or guest check-ins.",
-        'tourist' => "Hello **{$landFirstName}**! Welcome back to Talisay Beach Resort.\nAsk about your bookings, room rates, GCash payment, or virtual tour.",
+        'tourist' => "Hello **{$landFirstName}**! Welcome back to Talisay Beach Resort.\nAsk about your bookings, room rates, payment options, or virtual tour.",
         default => "Hello! Welcome to **Talisay Beach Resort**.\nI'm your virtual guide! How can I help you plan your visit today?",
     };
     $landDefaultChips = match ($landRole) {
         'admin' => ["Today's Summary", "Pending Bookings", "Revenue Stats", "User Accounts"],
         'staff' => ["Today's Arrivals", "Check Availability", "Check-Out Today", "Guest Lookup"],
-        'tourist' => ["My Bookings", "Room Rates", "GCash Payment", "360° Tour"],
+        'tourist' => ["My Bookings", "Room Rates", "Payment Options", "360° Tour"],
         default => ["Room Rates", "Check Availability", "Operating Hours", "Directions", "360° Tour"],
     };
 @endphp
@@ -258,7 +258,7 @@
 </style>
 
 {{-- Floating Chatbot FAB Button --}}
-<button type="button" class="landing-chatbot-fab" id="landingChatbotFab" onclick="toggleLandingChatbot()" title="Open Resort Assistant" aria-label="Open Resort Assistant" aria-expanded="false" aria-controls="landingChatbotCard">
+<button type="button" class="landing-chatbot-fab" id="landingChatbotFab" onclick="toggleLandingChatbot()" title="Open Bobords" aria-label="Open Bobords" aria-expanded="false" aria-controls="landingChatbotCard">
     <i class="bi bi-chat-dots-fill" id="landingChatbotIcon" aria-hidden="true"></i>
 </button>
 
@@ -270,13 +270,18 @@
                 <i class="bi bi-robot" aria-hidden="true"></i>
             </div>
             <div>
-                <div class="lcb-title" id="lcbTitle">Talisay Assistant</div>
+                <div class="lcb-title" id="lcbTitle">Bobords</div>
                 <div class="lcb-subtitle">{{ $landModeLabel }}</div>
             </div>
         </div>
-        <button type="button" class="lcb-close-btn" onclick="toggleLandingChatbot(false)" aria-label="Close Chatbot">
-            <i class="bi bi-x-lg" aria-hidden="true"></i>
-        </button>
+        <div style="display:flex;gap:4px;align-items:center;">
+            <button type="button" class="lcb-close-btn" onclick="lcbNewChat()" title="New chat" aria-label="New chat">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="lcb-close-btn" onclick="toggleLandingChatbot(false)" aria-label="Close Chatbot">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+        </div>
     </div>
 
     <div class="lcb-body" id="lcbMessages" aria-live="polite">
@@ -287,7 +292,7 @@
 
     <form class="lcb-footer" id="lcbForm" onsubmit="handleLandingChatSubmit(event)">
         <label for="lcbInput" class="visually-hidden">Type your message</label>
-        <input type="text" class="lcb-input" id="lcbInput" placeholder="Ask about rates, hours, 360° tour..." autocomplete="off">
+        <input type="text" class="lcb-input" id="lcbInput" placeholder="Type your message..." autocomplete="off">
         <button type="submit" class="lcb-send-btn" id="lcbSendBtn" aria-label="Send message">
             <i class="bi bi-send-fill" aria-hidden="true"></i>
         </button>
@@ -298,10 +303,33 @@
 (function() {
     let lcbOpen = false;
     window.lcbOpen = false;
-    const lcbSessionId = 'landing_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now();
+    const lcbStorageKey = 'talisay.publicChat.v1';
+    function lcbLoadStore() {
+        try { return JSON.parse(localStorage.getItem(lcbStorageKey) || '{}') || {}; } catch (e) { return {}; }
+    }
+    function lcbSaveStore(data) {
+        try { localStorage.setItem(lcbStorageKey, JSON.stringify(data)); } catch (e) {}
+    }
+    let lcbStore = lcbLoadStore();
+    let lcbSessionId = lcbStore.session_id || ('landing_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now());
+    let lcbConversationId = lcbStore.conversation_id || null;
+    lcbSaveStore({ session_id: lcbSessionId, conversation_id: lcbConversationId });
     const lcbDefaultChips = @json($landDefaultChips);
     const lcbInitialWelcome = @json($landInitialWelcome);
     let lcbHistory = [];
+
+    window.lcbNewChat = function() {
+        lcbConversationId = null;
+        lcbHistory = [];
+        lcbSaveStore({ session_id: lcbSessionId, conversation_id: null });
+        const bodyEl = document.getElementById('lcbMessages');
+        if (bodyEl) {
+            bodyEl.innerHTML = '<div class="lcb-msg lcb-msg-bot" id="lcbInitialMsg"></div><div class="lcb-chips-wrap" id="lcbChipsContainer"></div>';
+            const initial = document.getElementById('lcbInitialMsg');
+            if (initial) initial.innerHTML = formatGcbText(lcbInitialWelcome);
+            renderGcbChips(lcbDefaultChips);
+        }
+    };
 
     function formatGcbText(text) {
         if (!text) return '';
@@ -342,7 +370,7 @@
         card.setAttribute('aria-hidden', lcbOpen ? 'false' : 'true');
         if (fab) {
             fab.setAttribute('aria-expanded', lcbOpen ? 'true' : 'false');
-            fab.setAttribute('aria-label', lcbOpen ? 'Close Resort Assistant' : 'Open Resort Assistant');
+            fab.setAttribute('aria-label', lcbOpen ? 'Close Bobords' : 'Open Bobords');
         }
 
         if (lcbOpen) {
@@ -447,12 +475,18 @@
                 body: JSON.stringify({
                     message: message,
                     session_id: lcbSessionId,
+                    conversation_id: lcbConversationId || undefined,
                     history: lcbHistory.slice(-6)
                 })
             });
 
             const data = await res.json();
             typingEl.remove();
+
+            if (data.conversation_id) {
+                lcbConversationId = data.conversation_id;
+                lcbSaveStore({ session_id: lcbSessionId, conversation_id: lcbConversationId });
+            }
 
             const reply = data.response || data.reply || "I'm sorry, I couldn't process that. Please try again or contact our front desk.";
             lcbHistory.push({ role: 'bot', text: reply });

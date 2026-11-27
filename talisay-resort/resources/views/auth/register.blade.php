@@ -571,6 +571,38 @@ body {
     color: #ffffff;
 }
 
+/* ── Name row & live field checks ─────────────────────────────── */
+.fb-name-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 10px;
+}
+.fb-sub-label { font-size: 12.5px; margin-bottom: 6px; }
+.fb-optional { font-weight: 500; color: #94a3b8; font-size: 11.5px; }
+
+.fb-field-msg {
+    display: none;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: #b91c1c;
+}
+.fb-field-msg.show { display: flex; }
+.fb-field-msg.ok { color: #047857; }
+.fb-field-msg.info { color: #475569; }
+.fb-field-msg i { margin-top: 1px; }
+
+.fb-input.is-bad { border-color: #ef4444; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.1); }
+.fb-input.is-good { border-color: #10b981; }
+.fb-input.is-locked-field { background: #f1f5f9; color: #94a3b8; cursor: not-allowed; }
+.fb-input.is-locked-field:focus { border-color: #f59e0b; box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.15); }
+
+@keyframes fbNudge { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+.fb-nudge { animation: fbNudge 0.3s ease 2; }
+
 /* ── Responsive adjustments ───────────────────────────────────── */
 @media (max-width: 960px) {
     .auth-split-screen { flex-direction: column; }
@@ -590,6 +622,7 @@ body {
     }
     .fb-grid-2,
     .fb-grid-3,
+    .fb-name-grid,
     .fb-gender-row {
         grid-template-columns: 1fr;
     }
@@ -638,48 +671,41 @@ body {
         @endif
 
         {{-- Registration Form --}}
-        <form action="{{ route('register.post') }}" method="POST" enctype="multipart/form-data" id="fbRegisterForm">
+        <form action="{{ route('register.post') }}" method="POST" enctype="multipart/form-data" id="fbRegisterForm" data-auto-validate="off">
             @csrf
 
-            {{-- Hidden consolidated name field synced via JS --}}
-            <input type="hidden" name="name" id="hiddenFullName" value="{{ old('name') }}">
             <input type="hidden" name="redirect" value="{{ old('redirect', request('redirect')) }}">
 
-            {{-- 1. Name: First name & Last name side-by-side --}}
+            {{-- 1. Name: first, middle, and last --}}
             <div class="fb-field-group">
-                <label class="fb-field-label">Name</label>
-                <div class="fb-grid-2">
+                <div class="fb-name-grid">
                     <div>
-                        <input
-                            type="text"
-                            id="first_name"
-                            name="first_name"
-                            class="fb-input"
-                            placeholder="First name"
-                            value="{{ old('first_name') }}"
-                            required
-                            autofocus
-                        >
+                        <label class="fb-field-label fb-sub-label" for="first_name">First name <span class="req-star" aria-hidden="true">*</span></label>
+                        <input type="text" id="first_name" name="first_name" class="fb-input" data-check="first_name"
+                               placeholder="First name" value="{{ old('first_name') }}" autocomplete="given-name" maxlength="50" required autofocus>
+                        <div class="fb-field-msg" data-msg-for="first_name"></div>
                     </div>
                     <div>
-                        <input
-                            type="text"
-                            id="last_name"
-                            name="last_name"
-                            class="fb-input"
-                            placeholder="Last name"
-                            value="{{ old('last_name') }}"
-                            required
-                        >
+                        <label class="fb-field-label fb-sub-label" for="middle_name">Middle name <span class="fb-optional">(optional)</span></label>
+                        <input type="text" id="middle_name" name="middle_name" class="fb-input" data-check="middle_name"
+                               placeholder="Middle name" value="{{ old('middle_name') }}" autocomplete="additional-name" maxlength="50">
+                        <div class="fb-field-msg" data-msg-for="middle_name"></div>
+                    </div>
+                    <div>
+                        <label class="fb-field-label fb-sub-label" for="last_name">Last name <span class="req-star" aria-hidden="true">*</span></label>
+                        <input type="text" id="last_name" name="last_name" class="fb-input" data-check="last_name"
+                               placeholder="Last name" value="{{ old('last_name') }}" autocomplete="family-name" maxlength="50" required>
+                        <div class="fb-field-msg" data-msg-for="last_name"></div>
                     </div>
                 </div>
+                <p class="fb-disclaimer" style="margin: 6px 0 0;">Use your real name as it appears on your ID. The resort checks it at check-in.</p>
             </div>
 
             {{-- 2. Birthday: Month, Day, Year Selectors --}}
             <div class="fb-field-group">
                 <label class="fb-field-label">
                     Birthday
-                    <span class="fb-help-icon" title="Providing your birthday helps verify age requirements and offer special resort birthday perks!">
+                    <span class="fb-help-icon" title="Used to verify age and for birthday guest offers.">
                         <i class="bi bi-question-circle"></i>
                     </span>
                 </label>
@@ -755,28 +781,37 @@ body {
 
             {{-- 4. Mobile number or Email --}}
             <div class="fb-field-group">
-                <label class="fb-field-label" for="email">Email address</label>
+                <label class="fb-field-label" for="email">Email address <span class="req-star" aria-hidden="true">*</span></label>
                 <input
                     type="email"
                     id="email"
                     name="email"
                     class="fb-input"
+                    data-check="email"
                     placeholder="Email address"
                     value="{{ old('email') }}"
+                    autocomplete="email"
                     required
                 >
+                <div class="fb-field-msg" data-msg-for="email"></div>
             </div>
 
             <div class="fb-field-group">
-                <label class="fb-field-label" for="phone">Mobile number</label>
+                <label class="fb-field-label" for="phone">Mobile number <span class="req-star" aria-hidden="true">*</span></label>
                 <input
                     type="tel"
                     id="phone"
                     name="phone"
                     class="fb-input"
-                    placeholder="Mobile number (09xx-xxx-xxxx)"
+                    data-check="phone"
+                    inputmode="tel"
+                    maxlength="16"
+                    placeholder="Mobile number"
                     value="{{ old('phone') }}"
+                    autocomplete="tel"
+                    required
                 >
+                <div class="fb-field-msg" data-msg-for="phone"></div>
                 <p class="fb-disclaimer" style="margin-top: 6px; margin-bottom: 0;">
                     You may receive SMS updates about your cottage bookings and check-in confirmation.
                 </p>
@@ -784,14 +819,15 @@ body {
 
             {{-- 5. Password --}}
             <div class="fb-field-group">
-                <label class="fb-field-label" for="password">Password</label>
+                <label class="fb-field-label" for="password">Password <span class="req-star" aria-hidden="true">*</span></label>
                 <div class="fb-input-with-eye">
                     <input
                         type="password"
                         id="password"
                         name="password"
                         class="fb-input"
-                        placeholder="New password (min. 8 characters)"
+                        placeholder="Password"
+                        autocomplete="new-password"
                         required
                     >
                     <button type="button" class="fb-eye-btn" id="togglePasswordBtn" title="Show or hide password">
@@ -808,21 +844,24 @@ body {
                     </div>
                     <div class="fb-pw-status-row">
                         <span id="pwStatusText">Password strength</span>
-                        <span id="pwHintText" style="color: #94a3b8;">Min 8 chars</span>
+                        <span id="pwHintText" style="color: #94a3b8;">At least 8 characters</span>
                     </div>
                 </div>
+                <div class="fb-field-msg" data-msg-for="password"></div>
             </div>
 
             {{-- 6. Confirm Password --}}
             <div class="fb-field-group">
-                <label class="fb-field-label" for="password_confirmation">Confirm Password</label>
+                <label class="fb-field-label" for="password_confirmation">Confirm Password <span class="req-star" aria-hidden="true">*</span></label>
                 <div class="fb-input-with-eye">
                     <input
                         type="password"
                         id="password_confirmation"
                         name="password_confirmation"
-                        class="fb-input"
-                        placeholder="Re-type password"
+                        class="fb-input is-locked-field"
+                        placeholder="Password"
+                        autocomplete="new-password"
+                        readonly
                         required
                     >
                     <span class="fb-match-badge" id="matchBadge">
@@ -832,6 +871,7 @@ body {
                         <i class="bi bi-eye" id="toggleConfirmIcon"></i>
                     </button>
                 </div>
+                <div class="fb-field-msg" data-msg-for="password_confirmation"></div>
             </div>
 
 
@@ -863,28 +903,78 @@ body {
 @push('scripts')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    // ── 1. Name Synchronization ──────────────────────────────
-    const firstNameInput = document.getElementById('first_name');
-    const lastNameInput  = document.getElementById('last_name');
-    const hiddenName     = document.getElementById('hiddenFullName');
+    // ── 1. Live checks: real name, working email and mobile number ──
+    const checkUrl  = @json(route('register.check'));
+    const csrfToken = document.querySelector('#fbRegisterForm input[name="_token"]').value;
+    const serverErrors = @json($errors->getMessages());
+    const fieldState = {};
+    const timers = {};
 
-    function syncFullName() {
-        const first = (firstNameInput ? firstNameInput.value : '').trim();
-        const last  = (lastNameInput ? lastNameInput.value : '').trim();
-        if (hiddenName) {
-            hiddenName.value = (first + ' ' + last).trim();
+    function showMessage(field, text, tone) {
+        const box = document.querySelector('[data-msg-for="' + field + '"]');
+        const input = document.getElementById(field);
+        if (box) {
+            const icon = tone === 'ok' ? 'bi-check-circle-fill' : (tone === 'info' ? 'bi-hourglass-split' : 'bi-exclamation-circle-fill');
+            box.className = 'fb-field-msg' + (text ? ' show' : '') + (tone === 'ok' || tone === 'info' ? ' ' + tone : '');
+            box.innerHTML = text ? '<i class="bi ' + icon + '"></i><span></span>' : '';
+            if (text) box.querySelector('span').textContent = text;
+        }
+        if (input) {
+            input.classList.toggle('is-bad', tone === 'bad');
+            input.classList.toggle('is-good', tone === 'ok');
         }
     }
 
-    if (firstNameInput) firstNameInput.addEventListener('input', syncFullName);
-    if (lastNameInput)  lastNameInput.addEventListener('input', syncFullName);
-
-    // Split old name if flashed back
-    if (hiddenName && hiddenName.value && (!firstNameInput.value && !lastNameInput.value)) {
-        const parts = hiddenName.value.split(' ');
-        if (parts.length > 0) firstNameInput.value = parts[0];
-        if (parts.length > 1) lastNameInput.value = parts.slice(1).join(' ');
+    function checkField(field) {
+        const input = document.getElementById(field);
+        const value = input.value.trim();
+        if (field === 'middle_name' && value === '') {
+            fieldState[field] = true;
+            showMessage(field, '', null);
+            return Promise.resolve(true);
+        }
+        if (value === '') {
+            fieldState[field] = false;
+            showMessage(field, '', null);
+            return Promise.resolve(false);
+        }
+        if (field === 'email') showMessage(field, 'Checking this email…', 'info');
+        return fetch(checkUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            body: JSON.stringify({ field: field, value: value }),
+        })
+            .then(response => response.ok ? response.json() : { ok: true })
+            .then(result => {
+                if (input.value.trim() !== value) return fieldState[field];
+                fieldState[field] = !!result.ok;
+                const good = { first_name: 'Looks good.', middle_name: 'Looks good.', last_name: 'Looks good.', email: 'This email can receive mail.', phone: 'Valid mobile number.' };
+                showMessage(field, result.ok ? good[field] : result.message, result.ok ? 'ok' : 'bad');
+                return fieldState[field];
+            })
+            .catch(() => {
+                fieldState[field] = true;
+                showMessage(field, '', null);
+                return true;
+            });
     }
+
+    document.querySelectorAll('[data-check]').forEach(input => {
+        const field = input.dataset.check;
+        input.addEventListener('input', () => {
+            clearTimeout(timers[field]);
+            fieldState[field] = undefined;
+            timers[field] = setTimeout(() => checkField(field), field === 'email' ? 900 : 600);
+        });
+        input.addEventListener('blur', () => {
+            clearTimeout(timers[field]);
+            if (fieldState[field] === undefined) checkField(field);
+        });
+        if (serverErrors[field]) {
+            fieldState[field] = false;
+            showMessage(field, serverErrors[field][0], 'bad');
+        }
+    });
 
     // ── 2. Gender Radio Cards ────────────────────────────────
     const genderCards = document.querySelectorAll('.fb-gender-card');
@@ -946,13 +1036,14 @@ document.addEventListener('DOMContentLoaded', function () {
         { label: 'Very Weak', class: 'pw-weak', color: '#ef4444', hint: 'Add more characters' },
         { label: 'Weak',      class: 'pw-weak', color: '#ef4444', hint: 'Mix uppercase & numbers' },
         { label: 'Medium',    class: 'pw-fair', color: '#f59e0b', hint: 'Add symbols for extra security' },
-        { label: 'Strong',    class: 'pw-good', color: '#3b82f6', hint: 'Great password!' },
-        { label: 'Very Strong', class: 'pw-strong', color: '#10b981', hint: 'Excellent protection' }
+        { label: 'Strong',    class: 'pw-good', color: '#3b82f6', hint: 'Meets the password requirements.' },
+        { label: 'Very Strong', class: 'pw-strong', color: '#10b981', hint: 'Strong password.' }
     ];
 
     if (pwInput) {
         pwInput.addEventListener('input', function () {
             const val = this.value;
+            updateConfirmLock();
             if (!val) {
                 pwMeter.style.display = 'none';
                 pwBars.forEach(b => b.className = 'fb-pw-bar');
@@ -987,37 +1078,107 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!p2) {
             matchBadge.className = 'fb-match-badge';
             matchBadge.innerHTML = '';
+            if (p1.length >= 8) showMessage('password_confirmation', '', null);
             return;
         }
 
         if (p1 === p2 && p1.length >= 8) {
             matchBadge.className = 'fb-match-badge matched';
             matchBadge.innerHTML = '<i class="bi bi-check-circle-fill"></i>';
-            matchBadge.title = 'Passwords match!';
+            matchBadge.title = 'Passwords match.';
+            showMessage('password_confirmation', 'Passwords match.', 'ok');
         } else {
             matchBadge.className = 'fb-match-badge mismatch';
             matchBadge.innerHTML = '<i class="bi bi-x-circle-fill"></i>';
             matchBadge.title = 'Passwords do not match';
+            showMessage('password_confirmation', 'Passwords do not match. Type the same password again.', 'bad');
         }
+    }
+
+    // ── 5. Confirm password opens only after the password is typed ──
+    function passwordMixed(value) {
+        return /[A-Za-z]/.test(value) && /\d/.test(value);
+    }
+
+    function updateConfirmLock() {
+        const ready = pwInput.value.length >= 8;
+        if (ready && pwConfirm.readOnly) {
+            pwConfirm.readOnly = false;
+            pwConfirm.classList.remove('is-locked-field');
+            pwConfirm.placeholder = 'Password';
+            showMessage('password_confirmation', '', null);
+        } else if (!ready && !pwConfirm.readOnly) {
+            pwConfirm.readOnly = true;
+            pwConfirm.value = '';
+            pwConfirm.classList.add('is-locked-field');
+            pwConfirm.placeholder = 'Type your password above first';
+        }
+        if (pwInput.value.length > 0 && pwInput.value.length < 8) {
+            showMessage('password', 'Use at least 8 characters.', 'bad');
+        } else if (ready && !passwordMixed(pwInput.value)) {
+            showMessage('password', 'Use both letters and numbers in your password.', 'bad');
+        } else {
+            showMessage('password', '', null);
+        }
+    }
+
+    function warnPasswordFirst(event) {
+        if (!pwConfirm.readOnly) return;
+        if (event) event.preventDefault();
+        showMessage('password_confirmation', pwInput.value.length === 0
+            ? 'Fill in your password first, then confirm it here.'
+            : 'Your password needs at least 8 characters before you can confirm it.', 'bad');
+        pwInput.classList.remove('fb-nudge');
+        void pwInput.offsetWidth;
+        pwInput.classList.add('fb-nudge');
+        pwInput.focus();
     }
 
     if (pwConfirm) {
         pwConfirm.addEventListener('input', checkMatch);
+        pwConfirm.addEventListener('mousedown', warnPasswordFirst);
+        pwConfirm.addEventListener('focus', () => warnPasswordFirst());
+        pwConfirm.addEventListener('keydown', warnPasswordFirst);
+        pwConfirm.addEventListener('paste', warnPasswordFirst);
+        updateConfirmLock();
     }
 
-
-
-    // ── 6. Form Submission Loading State ─────────────────────
+    // ── 6. Check everything before sending ───────────────────
     const form = document.getElementById('fbRegisterForm');
     const submitBtn = document.getElementById('submitRegisterBtn');
+    let verified = false;
 
     if (form) {
-        form.addEventListener('submit', function () {
-            syncFullName();
+        form.addEventListener('submit', function (event) {
+            if (verified) return;
+            event.preventDefault();
+            if (!form.reportValidity()) return;
             if (submitBtn) {
                 submitBtn.disabled = true;
-                submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Creating account...';
+                submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Checking your details...';
             }
+            const fields = ['first_name', 'middle_name', 'last_name', 'email', 'phone'];
+            Promise.all(fields.map(field => fieldState[field] === true ? true : checkField(field))).then(results => {
+                const passwordOk = pwInput.value.length >= 8 && passwordMixed(pwInput.value) && pwInput.value === pwConfirm.value;
+                if (!passwordOk) {
+                    checkMatch();
+                    updateConfirmLock();
+                }
+                const firstBad = fields.find((field, index) => !results[index]);
+                if (firstBad || !passwordOk) {
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.innerHTML = '<i class="bi bi-person-plus"></i><span>Create account</span>';
+                    }
+                    const target = document.getElementById(firstBad || (pwInput.value.length < 8 || !passwordMixed(pwInput.value) ? 'password' : 'password_confirmation'));
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    target.focus({ preventScroll: true });
+                    return;
+                }
+                verified = true;
+                if (submitBtn) submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Creating account...';
+                form.submit();
+            });
         });
     }
 });

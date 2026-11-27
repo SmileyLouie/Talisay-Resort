@@ -62,30 +62,14 @@
         <h2 class="lp-title">Around the resort</h2>
         <p class="lp-copy">The shore, the sunset, and the places guests come to see. These are the views and attractions of the resort.</p>
     </div>
-    @if($galleryPhotos->isEmpty())
-        <p class="lp-gallery-empty">Photos of the views and attractions will appear here once the resort adds them.</p>
-    @else
-        <div class="lp-gallery">
-            @foreach($galleryPhotos as $photo)
-                <button type="button" class="lp-gallery-item {{ $loop->first ? 'lp-gallery-wide' : '' }}" data-gallery-open data-src="{{ $photo->imageUrl() }}" data-title="{{ $photo->title }}" data-caption="{{ $photo->caption }}">
-                    <img src="{{ $photo->imageUrl() }}" alt="{{ $photo->title ?: 'Resort view' }}" loading="lazy">
-                    @if($photo->title || $photo->caption)
-                        <span class="lp-gallery-cap">
-                            @if($photo->title)<strong>{{ $photo->title }}</strong>@endif
-                            @if($photo->caption)<small>{{ $photo->caption }}</small>@endif
-                        </span>
-                    @endif
-                </button>
-            @endforeach
-        </div>
-        <dialog class="lp-gallery-view" id="galleryView">
-            <figure>
-                <img alt="" id="galleryViewImage">
-                <figcaption id="galleryViewText" hidden></figcaption>
-            </figure>
-            <button type="button" class="lp-gallery-close" id="galleryViewClose" aria-label="Close photo">×</button>
-        </dialog>
-    @endif
+    @include('public.partials.about-gallery')
+    <dialog class="lp-gallery-view" id="galleryView">
+        <figure>
+            <img alt="" id="galleryViewImage">
+            <figcaption id="galleryViewText" hidden></figcaption>
+        </figure>
+        <button type="button" class="lp-gallery-close" id="galleryViewClose" aria-label="Close photo">×</button>
+    </dialog>
 </section>
 
 @if(($activities ?? collect())->isNotEmpty())
@@ -110,6 +94,7 @@
                         @if($activity->schedule)<span>{{ $activity->schedule }}</span>@endif
                         @if($activity->price !== null)<strong>₱{{ number_format($activity->price, 0) }}</strong>@endif
                     </div>
+                    <a class="lp-btn lp-btn-outline" href="{{ route('public.activity', $activity) }}" style="margin-top:12px;"><i class="bi bi-info-circle"></i> View details</a>
                     @if($activity->is_bookable)
                         <a class="lp-btn lp-btn-outline" href="{{ route('public.booking', ['activity' => $activity->id]) }}" style="margin-top:12px;">Add to a booking</a>
                     @endif
@@ -141,24 +126,54 @@
 
 @push('scripts')
 <script>
-document.querySelectorAll('[data-gallery-open]').forEach((button) => {
-    button.addEventListener('click', () => {
-        const dialog = document.getElementById('galleryView');
-        const image = document.getElementById('galleryViewImage');
-        const text = document.getElementById('galleryViewText');
-        if (!dialog || !image) return;
-        image.src = button.dataset.src || '';
-        image.alt = button.dataset.title || 'Resort view';
-        const lines = [button.dataset.title, button.dataset.caption].filter(Boolean);
-        text.hidden = lines.length === 0;
-        text.textContent = lines.join(' — ');
-        dialog.showModal();
-    });
+document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-gallery-open]');
+    if (!button) return;
+    const dialog = document.getElementById('galleryView');
+    const image = document.getElementById('galleryViewImage');
+    const text = document.getElementById('galleryViewText');
+    if (!dialog || !image) return;
+    image.src = button.dataset.src || '';
+    image.alt = button.dataset.title || 'Resort view';
+    const lines = [button.dataset.title, button.dataset.caption].filter(Boolean);
+    text.hidden = lines.length === 0;
+    text.textContent = lines.join(' — ');
+    dialog.showModal();
 });
 document.getElementById('galleryViewClose')?.addEventListener('click', () => document.getElementById('galleryView')?.close());
 document.getElementById('galleryView')?.addEventListener('click', (event) => {
     if (event.target === event.currentTarget) event.currentTarget.close();
 });
+
+// New, edited, reordered, or removed photos show up without reloading the page.
+(function () {
+    const url = @js(route('public.about.gallery', [], false));
+    let busy = false;
+
+    async function refreshGallery() {
+        const current = document.getElementById('aboutGallery');
+        if (!current || busy || document.hidden || document.getElementById('galleryView')?.open) return;
+        busy = true;
+        try {
+            const response = await fetch(url + '?stamp=' + encodeURIComponent(current.dataset.galleryStamp || ''), {
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                cache: 'no-store',
+            });
+            if (response.status !== 200) return;
+            const holder = document.createElement('div');
+            holder.innerHTML = (await response.text()).trim();
+            const next = holder.firstElementChild;
+            if (next && next.id === 'aboutGallery') current.replaceWith(next);
+        } catch (error) {
+            // Offline for a moment; the next check tries again.
+        } finally {
+            busy = false;
+        }
+    }
+
+    setInterval(refreshGallery, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshGallery(); });
+})();
 </script>
 @endpush
 

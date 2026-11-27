@@ -183,11 +183,11 @@
                     @endif
                     <div class="manual-row">
                         <label for="addTourTitle">Title</label>
-                        <input type="text" name="title" id="addTourTitle" class="form-control-clean w-100" placeholder="e.g. Beachfront cottages" value="{{ $addOld ? old('title') : '' }}" maxlength="255" required>
+                        <input type="text" name="title" id="addTourTitle" class="form-control-clean w-100" placeholder="Unit category" value="{{ $addOld ? old('title') : '' }}" maxlength="255" required>
                     </div>
                     <div class="manual-row manual-row-top">
                         <label for="addTourDescription">Description</label>
-                        <textarea name="description" id="addTourDescription" rows="2" class="form-control-clean w-100" placeholder="What guests see in this scene (optional)">{{ $addOld ? old('description') : '' }}</textarea>
+                        <textarea name="description" id="addTourDescription" rows="2" class="form-control-clean w-100" placeholder="Tour hotspot note">{{ $addOld ? old('description') : '' }}</textarea>
                     </div>
                     <div class="manual-row">
                         <label for="addTourType">Type</label>
@@ -247,7 +247,7 @@
                     </div>
                     <div class="manual-row manual-row-top">
                         <label for="editTourDescription">Description</label>
-                        <textarea name="description" id="editTourDescription" rows="2" class="form-control-clean w-100" placeholder="What guests see in this scene (optional)"></textarea>
+                        <textarea name="description" id="editTourDescription" rows="2" class="form-control-clean w-100" placeholder="Tour hotspot note"></textarea>
                     </div>
                     <div class="manual-row">
                         <label for="editTourType">Type</label>

@@ -89,7 +89,7 @@ if (!function_exists('initials')) {
 // ph_date($stay) → Nov 16, 2026
 // ph_date($stay, 'g:i A') → 2:00 PM
 if (!function_exists('ph_date')) {
-    function ph_date(mixed $value, string $format = 'M j, Y'): string
+    function ph_date(mixed $value, string $format = 'M/j/y'): string
     {
         if ($value === null || $value === '') {
             return '—';

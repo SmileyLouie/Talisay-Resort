@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\SignupChecks;
 use App\Models\AuditLog;
 use App\Models\StaffPermission;
 use App\Models\User;
@@ -26,11 +27,28 @@ class WebStaffManagementController extends Controller
     }
 
     /**
+     * Some jobs (housekeeping) can be held by many staff at once.
+     */
+    private function jobAllowsMultiple(string $position): bool
+    {
+        foreach (StaffPermission::PRESETS as $preset) {
+            if (mb_strtolower(trim((string) ($preset['position'] ?? ''))) === mb_strtolower(trim($position))) {
+                return ! empty($preset['allow_multiple']);
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Admin Staff Management Roster View with RBAC and Activity Audit Trail.
      */
     public function staffIndex(Request $request)
     {
-        $tab = $request->get('tab', 'roster'); // roster | rbac | activity
+        $tab = $request->get('tab', 'roster'); // roster | activity (rbac kept as alias of roster)
+        if ($tab === 'rbac') {
+            $tab = 'roster';
+        }
 
         $staffQuery = User::where('role', 'staff')
                           ->with(['permissions']);
@@ -65,6 +83,9 @@ class WebStaffManagementController extends Controller
             ->groupBy(fn ($u) => mb_strtolower(trim($u->position)));
         $takenPresets = collect($presets)
             ->map(function ($preset) use ($holdersByJob) {
+                if (! empty($preset['allow_multiple'])) {
+                    return null;
+                }
                 $holder = $holdersByJob->get(mb_strtolower($preset['position']))?->first();
 
                 return $holder ? ['id' => $holder->id, 'name' => $holder->name] : null;
@@ -131,11 +152,11 @@ class WebStaffManagementController extends Controller
     public function staffStore(Request $request)
     {
         $data = $request->validate([
-            'first_name'     => 'required_without:name|nullable|string|max:80',
-            'middle_name'    => 'nullable|string|max:80',
-            'last_name'      => 'required_without:name|nullable|string|max:80',
-            'name'           => 'required_without_all:first_name,last_name|nullable|string|max:255',
-            'email'          => ['required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email')],
+            'first_name'     => ['required_without:name', 'nullable', 'string', 'max:80', SignupChecks::rule(fn ($v) => SignupChecks::who(SignupChecks::name($v, 'first name', false), true))],
+            'middle_name'    => ['nullable', 'string', 'max:80', SignupChecks::rule(fn ($v) => SignupChecks::who(SignupChecks::name($v, 'middle name', false, true), true))],
+            'last_name'      => ['required_without:name', 'nullable', 'string', 'max:80', SignupChecks::rule(fn ($v) => SignupChecks::who(SignupChecks::name($v, 'last name', false), true))],
+            'name'           => ['required_without_all:first_name,last_name', 'nullable', 'string', 'max:255', SignupChecks::rule(fn ($v) => SignupChecks::who(SignupChecks::fullName($v), true))],
+            'email'          => ['bail', 'required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email'), SignupChecks::emailCheck(null, true)],
             'phone'          => ['nullable', 'string', 'max:20', new \App\Rules\PhoneNumber],
             'staff_id'       => ['nullable', 'string', 'max:50', User::uniqueActiveColumn('staff_id')],
             'preset'         => ['required_without:position', 'nullable', Rule::in(array_keys(StaffPermission::PRESETS))],
@@ -143,7 +164,7 @@ class WebStaffManagementController extends Controller
             'department'     => 'required_with:position|nullable|string|max:100',
             'account_status' => 'nullable|in:active,inactive,on_leave,suspended',
             'duty_status'    => 'nullable|in:available,busy,on_leave,off_duty',
-            'password'       => 'required|string|min:8',
+            'password'       => ['required', 'string', SignupChecks::password()],
             'modules'        => 'nullable|array',
         ], [
             'preset.required_without' => 'Choose a job for this staff member.',
@@ -155,7 +176,7 @@ class WebStaffManagementController extends Controller
             $data['department'] = StaffPermission::PRESETS[$data['preset']]['department'];
         }
 
-        if ($holder = $this->jobHolder($data['position'])) {
+        if (! $this->jobAllowsMultiple($data['position']) && ($holder = $this->jobHolder($data['position']))) {
             throw ValidationException::withMessages([
                 filled($data['preset'] ?? null) ? 'preset' : 'position' => "{$holder->name} is already the {$data['position']}. Each job can only have one staff member.",
             ]);
@@ -193,7 +214,10 @@ class WebStaffManagementController extends Controller
                 'password'       => Hash::make($data['password']),
             ]);
 
-            $modulesInput = $this->grantModules($user, $request->input('modules', []));
+            $modulesInput = $this->grantModules(
+                $user,
+                $this->filterModulesForPosition((string) $user->position, $request->input('modules', []))
+            );
 
             AuditLog::create([
                 'user_id'    => Auth::id(),
@@ -212,7 +236,7 @@ class WebStaffManagementController extends Controller
             return $user;
         });
 
-        return redirect()->route('tasks.staff', ['tab' => 'rbac'])
+        return redirect()->route('tasks.staff', ['tab' => 'roster'])
             ->with('success', "Staff account for {$user->name} ({$user->staff_id}) created successfully with assigned role permissions.");
     }
 
@@ -235,7 +259,7 @@ class WebStaffManagementController extends Controller
         ]);
 
         $positionChanged = mb_strtolower(trim($data['position'])) !== mb_strtolower(trim((string) $user->position));
-        if ($positionChanged && ($holder = $this->jobHolder($data['position'], $user->id))) {
+        if ($positionChanged && ! $this->jobAllowsMultiple($data['position']) && ($holder = $this->jobHolder($data['position'], $user->id))) {
             return back()->with('error', "{$holder->name} is already the {$data['position']}. Each job can only have one staff member.");
         }
 
@@ -267,7 +291,10 @@ class WebStaffManagementController extends Controller
             // Re-sync permissions
             $user->permissions()->delete();
 
-            $modulesInput = $this->grantModules($user, $request->input('modules', []));
+            $modulesInput = $this->grantModules(
+                $user,
+                $this->filterModulesForPosition((string) $user->position, $request->input('modules', []))
+            );
 
             AuditLog::create([
                 'user_id'    => Auth::id(),
@@ -338,7 +365,7 @@ class WebStaffManagementController extends Controller
         }
 
         $data = $request->validate([
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', 'confirmed', SignupChecks::password()],
         ]);
 
         $user->update([
@@ -383,6 +410,57 @@ class WebStaffManagementController extends Controller
         ]);
 
         return back()->with('success', "Updated duty status for {$user->name} to " . ucfirst(str_replace('_', ' ', $user->duty_status)) . ".");
+    }
+
+    /**
+     * Resolve a job preset from a stored position title (exact, then soft match).
+     */
+    private function matchPresetForPosition(string $position): ?array
+    {
+        $needle = mb_strtolower(trim($position));
+        if ($needle === '') {
+            return null;
+        }
+
+        foreach (StaffPermission::PRESETS as $preset) {
+            if (mb_strtolower(trim((string) ($preset['position'] ?? ''))) === $needle) {
+                return $preset;
+            }
+        }
+
+        $first = explode(' ', $needle)[0] ?? '';
+        if ($first === '') {
+            return null;
+        }
+
+        foreach (StaffPermission::PRESETS as $preset) {
+            $title = mb_strtolower(trim((string) ($preset['position'] ?? '')));
+            $name = mb_strtolower(trim((string) ($preset['name'] ?? '')));
+            $titleFirst = explode(' ', $title)[0] ?? '';
+            if (
+                str_contains($needle, $titleFirst)
+                || str_contains($title, $first)
+                || str_contains($name, $first)
+            ) {
+                return $preset;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Keep only modules allowed by the matched job preset (same rules as Add staff).
+     */
+    private function filterModulesForPosition(string $position, mixed $modulesInput): array
+    {
+        $modulesInput = is_array($modulesInput) ? $modulesInput : [];
+        $preset = $this->matchPresetForPosition($position);
+        if ($preset === null) {
+            return $modulesInput;
+        }
+
+        return array_intersect_key($modulesInput, array_flip(array_keys($preset['modules'] ?? [])));
     }
 
     /**

@@ -21,16 +21,17 @@ class GeminiProvider implements AIProviderInterface
 
     public function getDefaultModel(): string
     {
-        return 'gemini-1.5-flash';
+        return 'gemini-flash-lite-latest';
     }
 
     public function getAvailableModels(): array
     {
         return [
-            'gemini-1.5-flash' => 'Gemini 1.5 Flash (Fast, Recommended)',
-            'gemini-1.5-pro'   => 'Gemini 1.5 Pro (High Reasoning)',
-            'gemini-2.0-flash' => 'Gemini 2.0 Flash (Next-Gen Fast)',
-            'gemini-3.6-flash' => 'Gemini 3.6 Flash (Preview)',
+            'gemini-flash-lite-latest' => 'Gemini Flash Lite (Recommended)',
+            'gemini-flash-latest'      => 'Gemini Flash Latest',
+            'gemini-3.8-flash'         => 'Gemini 3.8 Flash',
+            'gemini-3.5-flash-lite'    => 'Gemini 3.5 Flash Lite',
+            'gemini-3.1-flash-lite'    => 'Gemini 3.1 Flash Lite',
         ];
     }
 
@@ -60,8 +61,6 @@ class GeminiProvider implements AIProviderInterface
             'parts' => [['text' => $userMessage]],
         ];
 
-        $endpoint = "{$baseUrl}/{$model}:generateContent?key={$apiKey}";
-
         $payload = [
             'system_instruction' => [
                 'parts' => [['text' => $systemPrompt]],
@@ -80,35 +79,64 @@ class GeminiProvider implements AIProviderInterface
             ],
         ];
 
-        try {
-            $response = Http::timeout(15)
-                ->withHeaders(['Content-Type' => 'application/json'])
-                ->post($endpoint, $payload);
+        $modelsToTry = array_values(array_unique(array_filter([
+            $model,
+            'gemini-3.1-flash-lite',
+            'gemini-flash-lite-latest',
+            'gemini-3.5-flash-lite',
+            'gemini-flash-latest',
+            'gemini-3.8-flash',
+            $this->getDefaultModel(),
+        ])));
 
-            if ($response->failed()) {
-                $error = $response->json('error.message', 'Unknown Gemini error');
-                Log::warning("Gemini API error [{$response->status()}]: {$error}");
-                throw new \RuntimeException("Gemini API error: {$error}");
-            }
+        $lastError = 'Unknown Gemini error';
 
-            $parts = $response->json('candidates.0.content.parts', []);
-            $text = '';
-            foreach ($parts as $part) {
-                if (!empty($part['text'])) {
-                    $text .= $part['text'];
+        foreach ($modelsToTry as $candidate) {
+            $endpoint = "{$baseUrl}/{$candidate}:generateContent?key={$apiKey}";
+
+            try {
+                $response = Http::timeout(20)
+                    ->withHeaders([
+                        'Content-Type' => 'application/json',
+                        'x-goog-api-key' => $apiKey,
+                    ])
+                    ->post($endpoint, $payload);
+
+                if ($response->failed()) {
+                    $error = $response->json('error.message', 'Unknown Gemini error');
+                    $lastError = $error;
+                    Log::warning("Gemini API error [{$response->status()}] model={$candidate}: {$error}");
+
+                    // Retry next model on overload / unavailable / not found.
+                    if (in_array($response->status(), [404, 429, 503], true)) {
+                        continue;
+                    }
+
+                    throw new \RuntimeException("Gemini API error: {$error}");
                 }
+
+                $parts = $response->json('candidates.0.content.parts', []);
+                $text = '';
+                foreach ($parts as $part) {
+                    if (!empty($part['text'])) {
+                        $text .= $part['text'];
+                    }
+                }
+
+                if (empty(trim($text))) {
+                    $lastError = 'Gemini returned an empty response.';
+                    continue;
+                }
+
+                return trim($text);
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                $lastError = 'Gemini connection failed.';
+                Log::warning('Gemini connection failed model=' . $candidate . ': ' . $this->redact($e->getMessage()));
+                continue;
             }
-
-            if (empty(trim($text))) {
-                throw new \RuntimeException('Gemini returned an empty response.');
-            }
-
-            return trim($text);
-
-        } catch (\Illuminate\Http\Client\ConnectionException $e) {
-            Log::warning('Gemini connection failed: ' . $this->redact($e->getMessage()));
-            throw new \RuntimeException('Gemini connection failed.');
         }
+
+        throw new \RuntimeException("Gemini API error: {$lastError}");
     }
 
     public function testConnection(string $apiKey, string $model, ?string $endpoint = null): array

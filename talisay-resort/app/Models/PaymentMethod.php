@@ -8,7 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 
-#[Fillable(['code', 'name', 'kind', 'instructions', 'account_name', 'account_number', 'icon', 'is_system', 'is_active', 'sort_order'])]
+#[Fillable(['code', 'name', 'kind', 'instructions', 'account_name', 'account_number', 'qr_path', 'icon', 'is_system', 'is_active', 'sort_order'])]
 
 class PaymentMethod extends Model
 {
@@ -30,18 +30,191 @@ class PaymentMethod extends Model
         return Schema::hasTable((new static)->getTable());
     }
 
+    /** Guest / online booking offers: Card and resort GCash only. */
+    public const GUEST_CODES = ['card', 'gcash'];
+
+    /** Front-desk Manual booking also allows Cash on arrival. */
+    public const DESK_CODES = ['cash', 'card', 'gcash'];
+
+    /** Kinds shown in File Maintenance → Payments (not the full preset list). */
+    public const OFFERED_KINDS = ['gateway', 'cash', 'ewallet'];
+
+    public const DEFAULT_GCASH_NAME = 'LOUIE JAY CALACAT';
+
+    public const DEFAULT_GCASH_NUMBER = '09631180498';
+
     /**
-     * Methods a guest can choose. A transfer stays off the booking form until it has an account.
+     * Payment methods guests can choose online (no cash on arrival).
+     * Pass $forDesk = true for Manual booking at the front desk.
      */
-    public static function catalog(): \Illuminate\Support\Collection
+    public static function catalog(bool $forDesk = false): \Illuminate\Support\Collection
     {
+        $codes = $forDesk ? self::DESK_CODES : self::GUEST_CODES;
+
         if (! static::ready()) {
-            return static::catalogFallback();
+            return static::catalogFallback($forDesk);
         }
 
-        $rows = static::active()->get()->filter(fn (self $row) => $row->offeredToGuests())->values();
+        static::ensureGuestMethods();
 
-        return $rows->isEmpty() ? static::catalogFallback() : $rows;
+        $rows = static::active()->get()
+            ->filter(fn (self $row) => $row->is_active && in_array($row->code, $codes, true))
+            ->sortBy(fn (self $row) => array_search($row->code, $codes, true))
+            ->values();
+
+        return $rows->isEmpty() ? static::catalogFallback($forDesk) : $rows;
+    }
+
+    public static function guestCatalog(): \Illuminate\Support\Collection
+    {
+        return static::catalog(false);
+    }
+
+    /** Manual booking at the desk: Cash on arrival, Card, and GCash. */
+    public static function deskCatalog(): \Illuminate\Support\Collection
+    {
+        return static::catalog(true);
+    }
+
+    /**
+     * The resort's own e-wallet and bank accounts. Guests pick one under "Online payment",
+     * send the money, then submit the reference number and receipt for the admin to verify.
+     */
+    public static function wallets(): \Illuminate\Support\Collection
+    {
+        if (! static::ready()) {
+            return collect();
+        }
+
+        return static::active()
+            ->whereIn('kind', ['ewallet', 'bank', 'online'])
+            ->get()
+            ->filter(fn (self $row) => $row->receivingNumber() !== '')
+            ->values();
+    }
+
+    public function qrUrl(): ?string
+    {
+        return $this->qr_path ? '/storage/'.ltrim($this->qr_path, '/') : null;
+    }
+
+    public static function withGateways(): \Illuminate\Support\Collection
+    {
+        return static::catalog();
+    }
+
+    public static function gatewayConnected(): bool
+    {
+        return app(\App\Services\XenditService::class)->configured();
+    }
+
+    public static function gatewayMethods(): array
+    {
+        return [
+            ['code' => 'xendit_qrph', 'name' => 'QR Ph', 'kind' => 'gateway', 'icon' => 'bi-qr-code-scan', 'sort_order' => 0, 'instructions' => 'Scan the QR Ph code with GCash, Maya, or any bank app. Your booking is confirmed as soon as the payment goes through.'],
+            ['code' => 'xendit_gcash', 'name' => 'GCash (Xendit)', 'kind' => 'gateway', 'icon' => 'bi-phone-fill', 'sort_order' => 1, 'instructions' => 'Log in with your GCash number and MPIN to pay. Your booking is confirmed as soon as the payment goes through.'],
+            ['code' => 'xendit', 'name' => 'Card', 'kind' => 'gateway', 'icon' => 'bi-credit-card-fill', 'sort_order' => 2, 'instructions' => 'Pay with a debit or credit card on Xendit\'s secure page. Your booking is confirmed automatically.'],
+        ];
+    }
+
+    /** Adds Xendit methods, Cash on arrival, and the resort GCash account if they are missing. */
+    public static function ensureGuestMethods(): void
+    {
+        if (! static::ready()) {
+            return;
+        }
+
+        static::ensureGatewayMethods();
+
+        static::query()->firstOrCreate(
+            ['code' => 'cash'],
+            [
+                'name' => 'Cash on arrival',
+                'kind' => 'cash',
+                'icon' => 'bi-cash-stack',
+                'sort_order' => 50,
+                'instructions' => 'Pay in full at the front desk when you check in.',
+                'is_system' => true,
+                'is_active' => true,
+            ]
+        );
+
+        $card = static::query()->firstOrCreate(
+            ['code' => 'card'],
+            [
+                'name' => 'Card',
+                'kind' => 'card',
+                'icon' => 'bi-credit-card-fill',
+                'sort_order' => 20,
+                'instructions' => 'Pay by card, then upload the transaction reference and receipt screenshot for the resort to verify.',
+                'is_system' => true,
+                'is_active' => true,
+            ]
+        );
+        if (! $card->is_active || $card->kind !== 'card') {
+            $card->forceFill(['is_active' => true, 'kind' => 'card', 'name' => $card->name ?: 'Card'])->save();
+        }
+        if (str_contains((string) $card->instructions, 'last 4 digits')) {
+            $card->forceFill([
+                'instructions' => 'Pay by card, then upload the transaction reference and receipt screenshot for the resort to verify.',
+            ])->save();
+        }
+
+        $gcash = static::query()->firstOrCreate(
+            ['code' => 'gcash'],
+            [
+                'name' => 'GCash',
+                'kind' => 'ewallet',
+                'icon' => 'bi-phone-fill',
+                'sort_order' => 10,
+                'instructions' => 'Pay the resort GCash account, then upload the 13-digit reference and receipt.',
+                'account_name' => self::DEFAULT_GCASH_NAME,
+                'account_number' => self::DEFAULT_GCASH_NUMBER,
+                'is_system' => true,
+                'is_active' => true,
+            ]
+        );
+
+        $dirty = false;
+        if (trim((string) $gcash->account_name) === '') {
+            $gcash->account_name = self::DEFAULT_GCASH_NAME;
+            $dirty = true;
+        }
+        if (trim((string) $gcash->account_number) === '') {
+            $gcash->account_number = self::DEFAULT_GCASH_NUMBER;
+            $dirty = true;
+        }
+        if (! $gcash->is_active) {
+            $gcash->is_active = true;
+            $dirty = true;
+        }
+        if ($dirty) {
+            $gcash->save();
+        }
+
+        if (trim((string) SystemSetting::get('gcash_name', '')) === '') {
+            SystemSetting::set('gcash_name', (string) $gcash->account_name);
+        }
+        if (trim((string) SystemSetting::get('gcash_number', '')) === '') {
+            SystemSetting::set('gcash_number', (string) $gcash->account_number);
+        }
+    }
+
+    /** Adds the Xendit methods if they are missing. Existing rows keep the admin's edits. */
+    public static function ensureGatewayMethods(): void
+    {
+        if (! static::ready()) {
+            return;
+        }
+
+        foreach (static::gatewayMethods() as $method) {
+            static::query()->firstOrCreate(['code' => $method['code']], $method + ['is_system' => true, 'is_active' => true]);
+        }
+    }
+
+    public static function isGateway(?string $code): bool
+    {
+        return static::kindOf($code) === 'gateway';
     }
 
     public static function lookup(?string $code): ?self
@@ -60,41 +233,39 @@ class PaymentMethod extends Model
         }
 
         $labels = static::query()->orderBy('sort_order')->pluck('name', 'code')->all();
-
-        return $labels ?: static::catalogFallback()->mapWithKeys(fn ($row) => [$row->code => $row->name])->all();
+        return $labels
+            + static::catalogFallback()->mapWithKeys(fn ($row) => [$row->code => $row->name])->all()
+            + ['gcash' => 'GCash', 'card' => 'Card'];
     }
 
     public function offeredToGuests(): bool
     {
-        if (! $this->is_active) {
-            return false;
-        }
+        return $this->is_active && in_array($this->code, self::GUEST_CODES, true);
+    }
 
-        if (in_array($this->kind, ['cash', 'card'], true)) {
-            return true;
-        }
-
-        return $this->receivingNumber() !== '';
+    public function offeredAtDesk(): bool
+    {
+        return $this->is_active && in_array($this->code, self::DESK_CODES, true);
     }
 
     public function receivingNumber(): string
     {
         $number = trim((string) $this->account_number);
         if ($number === '' && $this->code === 'gcash') {
-            $number = trim((string) SystemSetting::get('gcash_number', ''));
+            $number = trim((string) SystemSetting::get('gcash_number', self::DEFAULT_GCASH_NUMBER));
         }
 
-        return $number;
+        return $number !== '' ? $number : ($this->code === 'gcash' ? self::DEFAULT_GCASH_NUMBER : '');
     }
 
     public function receivingName(): string
     {
         $name = trim((string) $this->account_name);
         if ($name === '' && $this->code === 'gcash') {
-            $name = trim((string) SystemSetting::get('gcash_name', ''));
+            $name = trim((string) SystemSetting::get('gcash_name', self::DEFAULT_GCASH_NAME));
         }
 
-        return $name;
+        return $name !== '' ? $name : ($this->code === 'gcash' ? self::DEFAULT_GCASH_NAME : '');
     }
 
     public static function details(object $method): array
@@ -104,20 +275,24 @@ class PaymentMethod extends Model
                 'name' => $method->receivingName(),
                 'number' => $method->receivingNumber(),
                 'instructions' => (string) ($method->instructions ?? ''),
+                'qr_url' => $method->qrUrl(),
             ];
         }
 
         $name = trim((string) ($method->account_name ?? ''));
         $number = trim((string) ($method->account_number ?? ''));
         if (($method->code ?? '') === 'gcash') {
-            $name = $name !== '' ? $name : trim((string) SystemSetting::get('gcash_name', ''));
-            $number = $number !== '' ? $number : trim((string) SystemSetting::get('gcash_number', ''));
+            $name = $name !== '' ? $name : trim((string) SystemSetting::get('gcash_name', self::DEFAULT_GCASH_NAME));
+            $number = $number !== '' ? $number : trim((string) SystemSetting::get('gcash_number', self::DEFAULT_GCASH_NUMBER));
+            $name = $name !== '' ? $name : self::DEFAULT_GCASH_NAME;
+            $number = $number !== '' ? $number : self::DEFAULT_GCASH_NUMBER;
         }
 
         return [
             'name' => $name,
             'number' => $number,
             'instructions' => (string) ($method->instructions ?? ''),
+            'qr_url' => null,
         ];
     }
 
@@ -129,6 +304,7 @@ class PaymentMethod extends Model
             'bank' => 'Bank transfer',
             'card' => 'Debit or credit card',
             'online' => 'Other online payment',
+            'gateway' => 'Online payment',
             default => 'Payment',
         };
     }
@@ -181,20 +357,24 @@ class PaymentMethod extends Model
         return null;
     }
 
-    private static function catalogFallback(): \Illuminate\Support\Collection
+    private static function catalogFallback(bool $forDesk = false): \Illuminate\Support\Collection
     {
-        return collect([
-            (object) ['code' => 'gcash', 'name' => 'GCash', 'kind' => 'ewallet', 'icon' => 'bi-phone-fill', 'account_name' => null, 'account_number' => null, 'instructions' => null],
-            (object) ['code' => 'cash', 'name' => 'Cash on arrival', 'kind' => 'cash', 'icon' => 'bi-cash-stack', 'account_name' => null, 'account_number' => null, 'instructions' => null],
-            (object) ['code' => 'card', 'name' => 'Card', 'kind' => 'card', 'icon' => 'bi-credit-card-fill', 'account_name' => null, 'account_number' => null, 'instructions' => null],
+        $all = collect([
+            (object) ['code' => 'cash', 'name' => 'Cash on arrival', 'kind' => 'cash', 'icon' => 'bi-cash-stack', 'account_name' => null, 'account_number' => null, 'instructions' => 'Pay in full at the front desk when you check in.'],
+            (object) ['code' => 'card', 'name' => 'Card', 'kind' => 'card', 'icon' => 'bi-credit-card-fill', 'account_name' => null, 'account_number' => null, 'instructions' => 'Pay by card, then upload the transaction reference and receipt screenshot for the resort to verify.'],
+            (object) ['code' => 'gcash', 'name' => 'GCash', 'kind' => 'ewallet', 'icon' => 'bi-phone-fill', 'account_name' => self::DEFAULT_GCASH_NAME, 'account_number' => self::DEFAULT_GCASH_NUMBER, 'instructions' => 'Pay the resort GCash account, then upload the 13-digit reference and receipt.'],
         ]);
+
+        $codes = $forDesk ? self::DESK_CODES : self::GUEST_CODES;
+
+        return $all->filter(fn ($row) => in_array($row->code, $codes, true))->values();
     }
 
-    public static function activeCodes(): array
+    public static function activeCodes(bool $forDesk = false): array
     {
-        $codes = static::catalog()->pluck('code')->all();
+        $fallback = $forDesk ? self::DESK_CODES : self::GUEST_CODES;
 
-        return $codes ?: ['cash', 'gcash', 'card'];
+        return static::catalog($forDesk)->pluck('code')->unique()->values()->all() ?: $fallback;
     }
 
     public static function kindOf(?string $code): string
@@ -210,6 +390,7 @@ class PaymentMethod extends Model
             'card' => 'card',
             'gcash', 'maya', 'grabpay', 'shopeepay', 'coinsph' => 'ewallet',
             'paypal', 'qrph' => 'online',
+            'xendit', 'xendit_qrph', 'xendit_gcash' => 'gateway',
             'bdo', 'bpi', 'metrobank', 'unionbank', 'landbank', 'securitybank', 'rcbc', 'pnb', 'chinabank', 'eastwest', 'psbank', 'aub', 'cimb', 'seabank', 'gotyme' => 'bank',
             default => 'cash',
         };
@@ -227,7 +408,7 @@ class PaymentMethod extends Model
 
     public static function needsProof(?string $code): bool
     {
-        return in_array(static::kindOf($code), ['ewallet', 'bank', 'online'], true);
+        return in_array(static::kindOf($code), ['card', 'ewallet', 'bank', 'online'], true);
     }
 
     public static function allowsDownPayment(?string $code): bool
@@ -235,31 +416,64 @@ class PaymentMethod extends Model
         return ! static::isCash($code);
     }
 
-    public static function methodRule(bool $required = true): array
+    public static function methodRule(bool $required = true, bool $forDesk = false): array
     {
-        return [$required ? 'required' : 'nullable', Rule::in(static::activeCodes())];
+        $codes = array_merge(static::activeCodes($forDesk), static::wallets()->pluck('code')->all());
+
+        // Guests may also pay through connected Xendit gateway channels.
+        if (! $forDesk && static::gatewayConnected()) {
+            static::ensureGatewayMethods();
+            $codes = array_merge(
+                $codes,
+                static::query()->where('kind', 'gateway')->where('is_active', true)->pluck('code')->all()
+            );
+        }
+
+        return [$required ? 'required' : 'nullable', Rule::in(array_values(array_unique($codes)))];
     }
 
-    public static function extraRules(mixed $method): array
+    /** Checks the format of a transaction reference. Returns the problem, or null when it looks right. */
+    public static function referenceError(string $method, string $raw): ?string
+    {
+        $raw = trim($raw);
+        if ($method === 'gcash' && ! preg_match('/^\d{13}$/', (string) preg_replace('/\D+/', '', $raw))) {
+            return 'Enter the 13-digit GCash transaction reference number.';
+        }
+        if ($method !== 'gcash' && ! preg_match('/^[A-Za-z0-9][A-Za-z0-9 \-]{4,38}[A-Za-z0-9]$/', $raw)) {
+            return 'Enter the transaction reference from your receipt (letters and numbers, at least 6).';
+        }
+
+        return null;
+    }
+
+    /** The reference as it is stored: digits only for GCash, otherwise without spaces. */
+    public static function normaliseReference(string $method, string $raw): string
+    {
+        return $method === 'gcash'
+            ? (string) preg_replace('/\D+/', '', $raw)
+            : strtoupper((string) preg_replace('/\s+/', '', trim($raw)));
+    }
+
+    /**
+     * @param  bool  $proofNow  false when the guest sends the receipt on the payment page after booking
+     */
+    public static function extraRules(mixed $method, bool $proofNow = true): array
     {
         $method = is_string($method) ? $method : null;
+        $proofNow = $proofNow && static::needsProof($method);
 
         return [
             'payment_plan' => 'nullable|in:full,down',
             'gcash_method' => 'nullable|in:qr,receipt',
-            'card_last_four' => [
-                Rule::requiredIf(fn () => static::isCard($method)),
-                'nullable',
-                'digits:4',
-            ],
+            'card_last_four' => ['nullable', 'digits:4'],
             'reference_number' => [
-                Rule::requiredIf(fn () => static::needsProof($method)),
+                Rule::requiredIf(fn () => $proofNow),
                 'nullable',
                 'string',
                 'max:40',
             ],
             'proof_image' => [
-                Rule::requiredIf(fn () => static::needsProof($method)),
+                Rule::requiredIf(fn () => $proofNow),
                 'nullable',
                 'image',
                 'mimes:jpg,jpeg,png,webp',
@@ -279,20 +493,18 @@ class PaymentMethod extends Model
         ];
     }
 
-    public static function proofError(Request $request): ?string
+    public static function proofError(Request $request, bool $proofNow = true): ?string
     {
         $method = is_string($request->input('payment_method')) ? $request->input('payment_method') : '';
-        if (! static::needsProof($method)) {
+        if (static::isGateway($method) && ! static::gatewayConnected()) {
+            return 'Online card payment opens once the resort finishes connecting Xendit. Please pay with GCash for now.';
+        }
+        if (! $proofNow || ! static::needsProof($method)) {
             return null;
         }
 
-        $raw = trim((string) $request->input('reference_number'));
-        $digits = preg_replace('/\D+/', '', $raw);
-        if ($method === 'gcash' && ! preg_match('/^\d{13}$/', (string) $digits)) {
-            return 'Enter the 13-digit GCash transaction reference number.';
-        }
-        if ($method !== 'gcash' && strlen($raw) < 6) {
-            return 'Enter the transaction reference from your receipt.';
+        if ($message = static::referenceError($method, (string) $request->input('reference_number'))) {
+            return $message;
         }
         if (! $request->hasFile('proof_image')) {
             return 'Upload the payment receipt screenshot.';

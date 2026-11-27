@@ -41,9 +41,14 @@ return [
         'webhook_secret' => env('STRIPE_WEBHOOK_SECRET'),
     ],
 
+    'xendit' => [
+        'secret_key' => env('XENDIT_SECRET_KEY'),
+        'callback_token' => env('XENDIT_WEBHOOK_TOKEN', env('XENDIT_CALLBACK_TOKEN')),
+    ],
+
     'gemini' => [
         'key'   => env('GEMINI_API_KEY'),
-        'model' => env('GEMINI_MODEL', 'gemini-3.6-flash'),
+        'model' => env('GEMINI_MODEL', 'gemini-flash-lite-latest'),
     ],
 
     'google' => [
@@ -56,6 +61,11 @@ return [
         'client_id' => env('FACEBOOK_CLIENT_ID'),
         'client_secret' => env('FACEBOOK_CLIENT_SECRET'),
         'redirect' => env('FACEBOOK_REDIRECT_URI'),
+    ],
+
+    // Look up the mail server of a new guest's email domain when they sign up.
+    'signup' => [
+        'email_dns' => env('SIGNUP_EMAIL_DNS', true),
     ],
 
 ];

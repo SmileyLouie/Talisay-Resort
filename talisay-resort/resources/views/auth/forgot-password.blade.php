@@ -348,17 +348,17 @@ body {
         @endif
 
         {{-- Form --}}
-        <form action="{{ route('password.email') }}" method="POST" id="fpForm">
+        <form action="{{ route('password.email') }}" method="POST" id="fpForm" data-auto-validate="off">
             @csrf
 
-            <label class="fp-label" for="fpEmail">Email Address</label>
+            <label class="fp-label" for="fpEmail">Email Address <span class="req-star" aria-hidden="true">*</span></label>
             <div class="fp-input-wrap">
                 <input
                     type="email"
                     name="email"
                     id="fpEmail"
                     class="fp-input"
-                    placeholder="Enter your registered email"
+                    placeholder="Email address"
                     value="{{ old('email') }}"
                     required
                     autofocus
