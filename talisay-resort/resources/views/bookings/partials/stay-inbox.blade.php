@@ -58,7 +58,7 @@
                         <span class="stay-inbox-guest">{{ $booking?->guest_name ?: ($booking?->user?->name ?? 'Guest') }}</span>
                         <span class="stay-inbox-meta">
                             {{ $extension->additional_nights }} night(s)
-                            · {{ $extension->extension_start?->format('M/j/y') }} → {{ $extension->extension_end?->format('M/j/y') }}
+                            · {{ $extension->extension_start?->format('m/d/Y') }} → {{ $extension->extension_end?->format('m/d/Y') }}
                             · ₱{{ number_format((float) $extension->amount_due, 2) }}
                         </span>
                         <span class="res-status res-status-waiting" style="font-size:10px;">{{ $extension->statusLabel() }}</span>
@@ -71,7 +71,7 @@
                         </form>
                         <form method="POST" action="{{ route('bookings.extensions.reject', $extension) }}" class="stay-inbox-reject" onsubmit="return confirm('Reject this extension?')">
                             @csrf
-                            <input type="text" name="rejection_reason" class="form-control-clean" placeholder="Reason" maxlength="500">
+                            <input type="text" name="rejection_reason" class="form-control-clean" placeholder="Reason" maxlength="500" required aria-label="Rejection reason">
                             <button type="submit" class="btn-secondary-clean" style="padding:5px 10px;font-size:11px;color:#be123c;border-color:#fecdd3;">Reject</button>
                         </form>
                     </div>
@@ -101,7 +101,7 @@
                         <span class="stay-inbox-guest">{{ $booking?->guest_name ?? '—' }}</span>
                         <span class="stay-inbox-meta">
                             {{ str_replace('_', ' ', $hold->hold_type) }}
-                            · ends {{ $hold->hold_expiration?->format('M/j/y · g:i A') }}
+                            · ends {{ $hold->hold_expiration?->format('m/d/Y · g:i A') }}
                             · {{ sprintf('%d:%02d left', intdiv($remaining, 60), $remaining % 60) }}
                         </span>
                         <span class="res-status res-status-pending" style="font-size:10px;">Active</span>

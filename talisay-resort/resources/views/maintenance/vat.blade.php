@@ -219,11 +219,28 @@
     <div class="res-head" style="margin-bottom: 0;">
         <div>
             <h1 class="fm-title mb-1">{{ __('VAT / Tax Configuration') }}</h1>
-            <p class="fm-lead mb-0">{{ __('Configure Philippine 12% VAT auto-deduction for bookings, financial reports, and client receipts.') }}</p>
+            <p class="fm-lead mb-0">{{ __('Configure Philippine 12% VAT rules, verify how VATable Sales & 12% VAT are computed, and track every VAT update transparently.') }}</p>
         </div>
     </div>
 
-    @if(session('success'))
+    @if(session('vat_update_summary'))
+        @php $vu = session('vat_update_summary'); @endphp
+        <div class="rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5 text-sm text-emerald-900 shadow-sm">
+            <div class="flex items-start gap-3">
+                <i class="bi bi-check-circle-fill text-emerald-600 text-lg mt-0.5"></i>
+                <div class="space-y-1">
+                    <div class="font-bold">{{ __('VAT Configuration Updated Successfully') }}</div>
+                    <div class="text-xs text-emerald-800">
+                        <strong>{{ __('Changes applied:') }}</strong> {{ $vu['summary'] ?? '' }}
+                    </div>
+                    <div class="text-xs text-emerald-700">
+                        {{ __('Updated by') }} <strong>{{ $vu['actor'] ?? 'Administrator' }}</strong> {{ __('on') }} <strong>{{ $vu['at'] ?? now()->format('m/d/Y · g:i A') }}</strong>
+                        · {{ __('Active rule:') }} <strong>{{ $vu['registration'] ?? '' }} · {{ $vu['rate'] ?? '' }} · {{ $vu['method'] ?? '' }}</strong>
+                    </div>
+                </div>
+            </div>
+        </div>
+    @elseif(session('success'))
         <div class="fm-alert-success">{{ session('success') }}</div>
     @endif
     @if(isset($errors) && $errors->any())
@@ -319,7 +336,7 @@
                     </div>
                     <div class="vat-field">
                         <label for="fmTin">{{ __('BIR TIN (optional)') }}</label>
-                        <input type="text" id="fmTin" name="tin" value="{{ old('tin', $taxConfig->tin) }}" class="vat-input" placeholder="000-000-000-000">
+                        <input type="text" id="fmTin" name="tin" value="{{ old('tin', $taxConfig->tin) }}" class="vat-input" placeholder="BIR TIN">
                     </div>
                     <div class="vat-field">
                         <label for="fmBizAddress">{{ __('Business Address') }}</label>
@@ -360,46 +377,105 @@
                 </div>
             </div>
 
+            <div id="fmVatDiffBanner" class="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900" hidden>
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                    <strong class="flex items-center gap-1.5 text-amber-900"><i class="bi bi-arrow-left-right"></i>{{ __('Pending VAT Update Preview (Not Yet Saved)') }}</strong>
+                    <span class="px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 font-bold text-[11px]">{{ __('Unsaved Changes') }}</span>
+                </div>
+                <ul id="fmVatDiffList" class="m-0 pl-4 space-y-0.5 font-medium"></ul>
+            </div>
+
             <div class="vat-actions">
-                <span class="text-xs text-slate-500">{{ __('Saving creates a new version so past booking receipts stay unchanged.') }}</span>
-                <button type="submit" class="btn-ocean">
+                <span class="text-xs text-slate-500">{{ __('Saving creates a new versioned record with an audit trail so past booking receipts stay unchanged.') }}</span>
+                <button type="button" id="fmVatReviewBtn" class="btn-ocean">
                     <i class="bi bi-check2-circle"></i>
-                    <span>{{ __('Save VAT Settings') }}</span>
+                    <span>{{ __('Review & Save VAT Update') }}</span>
                 </button>
             </div>
         </form>
     </section>
 
+    {{-- Visible VAT Update Confirmation Modal --}}
+    <div class="modal fade" id="confirmVatUpdateModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content manual-modal">
+                <div class="manual-head">
+                    <div>
+                        <h5>{{ __('Confirm VAT Rate Update') }}</h5>
+                        <p>{{ __('Review the exact before & after changes before applying to new bookings.') }}</p>
+                    </div>
+                    <button type="button" class="manual-close" data-bs-dismiss="modal" aria-label="{{ __('Close') }}">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                </div>
+                <div class="modal-body space-y-3 text-sm">
+                    <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs">
+                        <div class="font-bold text-slate-700 uppercase tracking-wider text-[11px]">{{ __('Changes Summary') }}</div>
+                        <ul id="fmVatModalDiffList" class="m-0 pl-4 space-y-1 text-slate-800 font-semibold"></ul>
+                    </div>
+                    <div class="rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+                        <div class="font-bold mb-1">{{ __('Sample ₱1,500.00 Booking After Update:') }}</div>
+                        <div id="fmVatModalSample"></div>
+                    </div>
+                    <div id="fmVatSavingState" class="hidden rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                        <span class="spinner-border spinner-border-sm text-emerald-600" role="status" aria-hidden="true"></span>
+                        <span>{{ __('Applying VAT update and recording audit history...') }}</span>
+                    </div>
+                </div>
+                <div class="manual-foot">
+                    <button type="button" class="btn-secondary-clean" data-bs-dismiss="modal">{{ __('Cancel') }}</button>
+                    <button type="button" id="fmVatConfirmSubmitBtn" class="btn-ocean">
+                        <i class="bi bi-shield-check"></i>
+                        <span>{{ __('Confirm & Apply Update') }}</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <section class="vat-card">
         <div class="vat-card-head">
             <div>
                 <h2>{{ __('VAT Configuration History') }}</h2>
-                <p>{{ __('Audit trail of tax rules applied across bookings.') }}</p>
+                <p>{{ __('Full visible audit trail of every VAT rate update, who applied it, and what changed.') }}</p>
             </div>
         </div>
         <div class="table-responsive">
             <table class="table-clean">
                 <thead>
                     <tr>
+                        <th>{{ __('Updated On') }}</th>
+                        <th>{{ __('Updated By') }}</th>
                         <th>{{ __('Effective') }}</th>
-                        <th>{{ __('Registration') }}</th>
-                        <th>{{ __('Rate') }}</th>
-                        <th>{{ __('Rule') }}</th>
-                        <th>{{ __('TIN') }}</th>
+                        <th>{{ __('Rate & Rule') }}</th>
+                        <th>{{ __('Changes Made / Notes') }}</th>
                         <th>{{ __('Status') }}</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($taxHistory as $row)
                         <tr>
-                            <td>{{ $row->effective_from ? \Carbon\Carbon::parse($row->effective_from)->format('M/j/y') : '—' }}</td>
-                            <td><strong>{{ $row->registrationLabel() }}</strong></td>
-                            <td>{{ rtrim(rtrim(number_format((float) $row->vat_rate, 2), '0'), '.') }}%</td>
-                            <td>{{ $row->pricing_method === 'inclusive' ? __('Inclusive (Auto-deducted)') : __('Exclusive (+Added)') }}</td>
-                            <td>{{ $row->tin ?: '—' }}</td>
+                            <td class="text-xs text-slate-600">{{ $row->created_at ? $row->created_at->timezone(config('app.timezone'))->format('m/d/Y · g:i A') : '—' }}</td>
+                            <td class="text-xs font-semibold text-slate-700">{{ $row->creator?->name ?: __('System / Admin') }}</td>
+                            <td>{{ $row->effective_from ? \Carbon\Carbon::parse($row->effective_from)->format('m/d/Y') : '—' }}</td>
+                            <td>
+                                <strong>{{ $row->registrationLabel() }} · {{ rtrim(rtrim(number_format((float) $row->vat_rate, 2), '0'), '.') }}%</strong>
+                                <div class="text-[11px] text-slate-500">{{ $row->pricing_method === 'inclusive' ? __('Inclusive (Total ÷ 1.12)') : __('Exclusive (+12% on top)') }}</div>
+                            </td>
+                            <td class="text-xs text-slate-600">
+                                @if($row->change_summary)
+                                    <div class="font-semibold text-slate-800">{{ $row->change_summary }}</div>
+                                @endif
+                                @if($row->notes)
+                                    <div class="text-[11px] text-slate-500">{{ $row->notes }}</div>
+                                @endif
+                                @if(!$row->change_summary && !$row->notes)
+                                    —
+                                @endif
+                            </td>
                             <td>
                                 <span class="{{ $row->is_active ? 'fm-status-on' : 'fm-status-off' }}">
-                                    {{ $row->is_active ? __('Active') : __('Previous') }}
+                                    {{ $row->is_active ? __('Active') : __('Superseded') }}
                                 </span>
                             </td>
                         </tr>
@@ -416,13 +492,59 @@
 
 <script>
 (function () {
+    const form = document.getElementById('fmVatForm');
     const reg = document.getElementById('fmRegType');
     const rate = document.getElementById('fmVatRate');
     const method = document.getElementById('fmPricingMethod');
+    const eff = document.getElementById('fmEffectiveFrom');
+    const tin = document.getElementById('fmTin');
     const sampleInput = document.getElementById('fmSampleAmt');
+    const diffBanner = document.getElementById('fmVatDiffBanner');
+    const diffList = document.getElementById('fmVatDiffList');
+    const reviewBtn = document.getElementById('fmVatReviewBtn');
+    const confirmBtn = document.getElementById('fmVatConfirmSubmitBtn');
+    const modalEl = document.getElementById('confirmVatUpdateModal');
+    const modalDiffList = document.getElementById('fmVatModalDiffList');
+    const modalSample = document.getElementById('fmVatModalSample');
+    const savingState = document.getElementById('fmVatSavingState');
     if (!reg || !rate || !method) return;
 
+    const initial = {
+        reg: reg.value,
+        rate: parseFloat(rate.value) || 0,
+        method: method.value,
+        eff: eff?.value || '',
+        tin: (tin?.value || '').trim(),
+    };
+
     const money = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const regName = (v) => v === 'vat' ? 'VAT-Registered' : (v === 'other' ? 'Other / Exempt' : 'Non-VAT');
+    const methodName = (v) => v === 'exclusive' ? 'VAT-Exclusive (+Added on top)' : 'VAT-Inclusive (Extracted via ÷ 1.12)';
+
+    function computeSample(amount, r, isVat, isExcl) {
+        let taxable = amount, vat = 0, total = amount;
+        if (isVat && isExcl) {
+            taxable = amount;
+            vat = Math.round(amount * (r / 100) * 100) / 100;
+            total = Math.round((amount + vat) * 100) / 100;
+        } else if (isVat) {
+            taxable = Math.round((amount / (1 + r / 100)) * 100) / 100;
+            vat = Math.round((amount - taxable) * 100) / 100;
+            total = amount;
+        }
+        return { taxable, vat, total };
+    }
+
+    function collectDiffs() {
+        const diffs = [];
+        const curRate = parseFloat(rate.value) || 0;
+        if (reg.value !== initial.reg) diffs.push('Registration: ' + regName(initial.reg) + ' → ' + regName(reg.value));
+        if (curRate !== initial.rate) diffs.push('VAT Rate: ' + initial.rate + '% → ' + curRate + '%');
+        if (method.value !== initial.method) diffs.push('Booking VAT Rule: ' + methodName(initial.method) + ' → ' + methodName(method.value));
+        if (eff && eff.value !== initial.eff) diffs.push('Effective Date: ' + (initial.eff || '—') + ' → ' + (eff.value || '—'));
+        if (tin && tin.value.trim() !== initial.tin) diffs.push('BIR TIN: ' + (initial.tin || 'None') + ' → ' + (tin.value.trim() || 'None'));
+        return diffs;
+    }
 
     function updatePreview() {
         const sample = Math.max(0, parseFloat(sampleInput?.value) || 1000);
@@ -431,36 +553,71 @@
         const isExcl = method.value === 'exclusive';
         method.disabled = !isVat;
 
-        let taxable = sample, vat = 0, total = sample;
-        if (isVat && isExcl) {
-            taxable = sample;
-            vat = Math.round(sample * (r / 100) * 100) / 100;
-            total = Math.round((sample + vat) * 100) / 100;
-        } else if (isVat) {
-            taxable = Math.round((sample / (1 + r / 100)) * 100) / 100;
-            vat = Math.round((sample - taxable) * 100) / 100;
-            total = sample;
-        }
+        const { taxable, vat, total } = computeSample(sample, r, isVat, isExcl);
 
         document.getElementById('fmPrevTotal').textContent = money(total);
         document.getElementById('fmPrevTotalNote').textContent = isVat
-            ? (isExcl ? 'Subtotal + ' + r + '% VAT' : 'Advertised price (VAT included)')
+            ? (isExcl ? 'Subtotal (' + money(sample) + ') + ' + r + '% VAT (' + money(vat) + ')' : 'Posted price (includes ' + r + '% VAT)')
             : 'No VAT applied';
         document.getElementById('fmPrevVatLabel').textContent = isVat
-            ? (isExcl ? 'Added VAT (' + r + '%)' : 'Auto-Deducted VAT (' + r + '%)')
+            ? (isExcl ? 'Added VAT (' + r + '%)' : 'Included VAT (' + r + '% of VATable Sales)')
             : 'VAT (0%)';
         document.getElementById('fmPrevVat').textContent = isVat
-            ? (isExcl ? '+' + money(vat) : '−' + money(vat))
+            ? (isExcl ? '+' + money(vat) : money(vat))
             : '₱0.00';
         document.getElementById('fmPrevVatNote').textContent = isVat
-            ? (isExcl ? 'Formula: Subtotal × ' + (r / 100).toFixed(2) : 'Formula: Total − (Total ÷ ' + (1 + r / 100).toFixed(2) + ')')
+            ? (isExcl ? 'Formula: ' + money(taxable) + ' × ' + r + '% = ' + money(vat) : 'Formula: ' + money(sample) + ' ÷ ' + (1 + r / 100).toFixed(2) + ' = ' + money(taxable) + ' · × ' + r + '% = ' + money(vat))
             : 'Non-VAT';
         document.getElementById('fmPrevTaxable').textContent = money(taxable);
+
+        const diffs = collectDiffs();
+        if (diffBanner && diffList) {
+            diffBanner.hidden = diffs.length === 0;
+            diffList.innerHTML = diffs.map((d) => '<li>' + d + '</li>').join('');
+        }
     }
+
+    reviewBtn?.addEventListener('click', function () {
+        if (!form.reportValidity()) return;
+        const diffs = collectDiffs();
+        const r = Math.max(0, parseFloat(rate.value) || 0);
+        const isVat = reg.value === 'vat' && r > 0;
+        const isExcl = method.value === 'exclusive';
+        const s = computeSample(1500, r, isVat, isExcl);
+
+        if (modalDiffList) {
+            modalDiffList.innerHTML = diffs.length
+                ? diffs.map((d) => '<li>' + d + '</li>').join('')
+                : '<li>Confirming current settings (' + regName(reg.value) + ' · ' + r + '% · ' + methodName(method.value) + ')</li>';
+        }
+        if (modalSample) {
+            modalSample.innerHTML = isVat
+                ? 'VATable Sales: <strong>' + money(s.taxable) + '</strong> · ' + r + '% VAT: <strong>' + money(s.vat) + '</strong> · Guest Total: <strong>' + money(s.total) + '</strong>'
+                : 'Non-VAT: Guest Total <strong>' + money(s.total) + '</strong> (₱0.00 VAT)';
+        }
+        savingState?.classList.add('hidden');
+        if (confirmBtn) confirmBtn.disabled = false;
+
+        if (modalEl && window.bootstrap) {
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        } else {
+            method.disabled = false;
+            form.submit();
+        }
+    });
+
+    confirmBtn?.addEventListener('click', function () {
+        confirmBtn.disabled = true;
+        savingState?.classList.remove('hidden');
+        method.disabled = false;
+        form.submit();
+    });
 
     reg.addEventListener('change', updatePreview);
     rate.addEventListener('input', updatePreview);
     method.addEventListener('change', updatePreview);
+    eff?.addEventListener('change', updatePreview);
+    tin?.addEventListener('input', updatePreview);
     sampleInput?.addEventListener('input', updatePreview);
     updatePreview();
 })();

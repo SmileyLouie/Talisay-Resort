@@ -22,7 +22,7 @@
 
     <div class="dash-boards" style="grid-template-columns: 1fr;">
         <div class="dash-group dash-board" data-live-region="dash-today">
-            <h2 class="dash-group-title">{{ __('Today') }} <small>{{ ph_date(now(), 'l, M/j/y') }}</small></h2>
+            <h2 class="dash-group-title">{{ __('Today') }} <small>{{ ph_date(now(), 'l, m/d/Y') }}</small></h2>
             <div class="unit-stats dash-stats">
                 <div>
                     <span>{{ __('Arrivals') }}</span>

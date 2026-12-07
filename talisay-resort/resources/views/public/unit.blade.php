@@ -18,7 +18,7 @@
     <div class="lp-banner-box">
         <div class="lp-eyebrow"><a href="{{ $backToBooking ?? $backRoute }}" style="color:inherit;text-decoration:none;"><i class="bi bi-arrow-left"></i> {{ $backToBooking ? 'Back to booking' : ($isRoom ? 'All rooms' : 'All cottages') }}</a></div>
         <h1>{{ $unit->unit_number }}</h1>
-        <p>{{ $unit->type_label }} · {{ $unit->variant_label }} · up to {{ $unit->partyLabel() }}</p>
+        <p>{{ $unit->type_label }}@if(filled($unit->variant_label)) · {{ $unit->variant_label }}@endif · up to {{ $unit->partyLabel() }}</p>
     </div>
 </section>
 
@@ -59,7 +59,9 @@
                 @if($unit->bed_configuration)
                     <div class="lp-fact"><i class="bi bi-moon"></i><div><strong>{{ $unit->bed_configuration }}</strong><span>Beds</span></div></div>
                 @endif
-                <div class="lp-fact"><i class="bi bi-stars"></i><div><strong>{{ $unit->variant_label }}</strong><span>{{ $unit->type_label }}</span></div></div>
+                @if(filled($unit->variant_label))
+                    <div class="lp-fact"><i class="bi bi-stars"></i><div><strong>{{ $unit->variant_label }}</strong><span>{{ $unit->type_label }}</span></div></div>
+                @endif
                 @if($hourly !== null)<div class="lp-fact"><i class="bi bi-clock-history"></i><div><strong>1 – 12 hours</strong><span>or overnight</span></div></div>@else<div class="lp-fact"><i class="bi bi-moon-stars"></i><div><strong>Overnight</strong><span>Nightly stays only</span></div></div>@endif
             </div>
 
@@ -95,7 +97,7 @@
                         <article class="lp-review is-active">
                             <div class="lp-review-head">
                                 <div class="lp-avatar">{{ mb_strtoupper(mb_substr($shown, 0, 1)) }}</div>
-                                <div><strong>{{ $shown }}</strong><small>{{ $review->created_at?->format('F Y') }}</small></div>
+                                <div><strong>{{ $shown }}</strong><small>{{ $review->created_at?->format('m/d/Y') }}</small></div>
                                 <span class="lp-stars">{!! str_repeat('<i class="bi bi-star-fill"></i>', (int) $review->rating) !!}</span>
                             </div>
                             <p>{{ $review->comment }}</p>
@@ -157,7 +159,9 @@
                         @else
                             <div class="lp-ph"><i class="bi {{ $isRoom ? 'bi-door-open' : 'bi-house-heart' }}"></i></div>
                         @endif
-                        <span class="lp-unit-tag {{ $other->variant === 'premium' ? 'is-premium' : '' }}">{{ $other->variant_label }}</span>
+                        @if(filled($other->variant_label))
+                            <span class="lp-unit-tag {{ $other->isDeluxeVariant() ? 'is-premium' : '' }}">{{ $other->variant_label }}</span>
+                        @endif
                     </a>
                     <div class="lp-unit-body">
                         <div class="lp-unit-top">

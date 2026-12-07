@@ -150,8 +150,12 @@ class MobileClientController extends Controller
     public function paymentInfo()
     {
         return response()->json([
+            'card_name' => SystemSetting::get('card_name', PaymentMethod::DEFAULT_CARD_NAME),
+            'card_number' => SystemSetting::get('card_number', PaymentMethod::DEFAULT_CARD_NUMBER),
             'gcash_name' => SystemSetting::get('gcash_name', PaymentMethod::DEFAULT_GCASH_NAME),
             'gcash_number' => SystemSetting::get('gcash_number', PaymentMethod::DEFAULT_GCASH_NUMBER),
+            'gotyme_name' => SystemSetting::get('gotyme_name', PaymentMethod::DEFAULT_GOTYME_NAME),
+            'gotyme_number' => SystemSetting::get('gotyme_number', PaymentMethod::DEFAULT_GOTYME_NUMBER),
             'methods' => PaymentMethod::catalog()
                 ->map(function ($method) {
                     $account = PaymentMethod::details($method);
@@ -161,13 +165,15 @@ class MobileClientController extends Controller
                         'name' => match ($method->code) {
                             'card' => 'Card',
                             'gcash' => 'GCash',
+                            'gotyme' => 'GoTyme',
                             default => $method->name,
                         },
                         'kind' => $method->kind,
                         'hint' => match (true) {
                             $method->kind === 'cash' => 'Pay at the front desk',
-                            $method->code === 'card' => 'Card payment · reference + receipt',
+                            $method->code === 'card' => 'Auto-pay to Admin Card',
                             $method->code === 'gcash' => 'Resort GCash account + receipt',
+                            $method->code === 'gotyme' => 'Resort GoTyme account + receipt',
                             default => 'Send, then upload the receipt',
                         },
                         'account_name' => $account['name'],
@@ -301,7 +307,7 @@ class MobileClientController extends Controller
                     'name' => $shown,
                     'rating' => (int) $review->rating,
                     'comment' => $review->comment,
-                    'when' => $review->created_at?->format('F Y'),
+                    'when' => $review->created_at?->format('m/d/Y'),
                     'unit' => $review->booking?->accommodationUnit?->unit_number,
                 ];
             })->values(),

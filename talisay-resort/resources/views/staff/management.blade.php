@@ -337,7 +337,7 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                     @forelse($activityLogs ?? [] as $log)
                     <tr>
                         <td>
-                            {{ $log->created_at->format('M/j/y') }}
+                            {{ $log->created_at->format('m/d/Y') }}
                             <div class="res-note">{{ $log->created_at->format('g:i A') }}</div>
                         </td>
                         <td>
@@ -467,8 +467,8 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                     </div>
                 </div>
                 <div class="manual-row">
-                    <label for="add-phone">Phone</label>
-                    <input type="tel" name="phone" id="add-phone" class="form-control-clean" value="{{ $addOld ? old('phone') : '' }}" maxlength="20" placeholder="Mobile number">
+                    <label for="add-phone">Phone <span class="req-star">*</span></label>
+                    <input type="tel" name="phone" id="add-phone" class="form-control-clean" value="{{ $addOld ? old('phone') : '' }}" maxlength="20" placeholder="Mobile number" required>
                 </div>
                 <div class="manual-row">
                     <label for="add-staff-id">Staff ID</label>

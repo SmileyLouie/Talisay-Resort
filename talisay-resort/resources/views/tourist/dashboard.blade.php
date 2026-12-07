@@ -120,7 +120,7 @@
                 <div class="text-xs text-slate-600 space-y-1 mb-4">
                     <div class="flex items-center gap-2">
                         <i class="bi bi-calendar-event text-sky-600"></i>
-                        <span>Check-in: <strong>{{ \Carbon\Carbon::parse($booking->booking_date)->format('M d, Y') }}</strong></span>
+                        <span>Check-in: <strong>{{ \Carbon\Carbon::parse($booking->booking_date)->format('m/d/Y') }}</strong></span>
                     </div>
                     <div class="flex items-center gap-2">
                         <i class="bi bi-people text-sky-600"></i>

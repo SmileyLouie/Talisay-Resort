@@ -182,6 +182,24 @@
                     @endif
 
                     {{-- Payment Channel Pill --}}
+                    @php
+                        $payCov = $booking->paymentCoverageStatus();
+                        $payTim = $booking->paymentTimingStatus();
+                        $covClass = $payCov['key'] === 'fully_paid'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : ($payCov['key'] === 'downpayment' ? 'bg-sky-50 text-sky-800 border-sky-200' : 'bg-amber-50 text-amber-800 border-amber-200');
+                        $timClass = $payTim['key'] === 'pay_now'
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                            : 'bg-orange-50 text-orange-800 border-orange-200';
+                    @endphp
+                    <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border {{ $covClass }} inline-flex items-center gap-1">
+                        <i class="bi {{ $payCov['key'] === 'fully_paid' ? 'bi-patch-check-fill' : 'bi-pie-chart-fill' }}"></i>
+                        {{ $payCov['label'] }}
+                    </span>
+                    <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border {{ $timClass }} inline-flex items-center gap-1">
+                        <i class="bi {{ $payTim['key'] === 'pay_now' ? 'bi-lightning-charge-fill' : 'bi-clock-history' }}"></i>
+                        {{ $payTim['label'] }}
+                    </span>
                     @if($booking->payment)
                     <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 flex items-center gap-1">
                         <i class="bi bi-credit-card-2-front text-ocean-600"></i>
@@ -203,7 +221,7 @@
 
                     @if($booking->modified_at)
                     <p class="text-[11px] text-amber-700 font-semibold mb-0 flex items-center gap-1 mt-0.5">
-                        <i class="bi bi-arrow-repeat"></i> Modified on {{ $booking->modified_at->format('M d, Y') }}
+                        <i class="bi bi-arrow-repeat"></i> Modified on {{ $booking->modified_at->format('m/d/Y') }}
                         @if($booking->modification_notes)
                         — "{{ $booking->modification_notes }}"
                         @endif
@@ -257,7 +275,7 @@
                         @foreach($booking->extensions->sortByDesc('id') as $ext)
                         <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
                             <span>
-                                {{ $ext->extension_start?->format('M/j/y') }} → {{ $ext->extension_end?->format('M/j/y') }}
+                                {{ $ext->extension_start?->format('m/d/Y') }} → {{ $ext->extension_end?->format('m/d/Y') }}
                                 · {{ $ext->additional_nights }} night{{ $ext->additional_nights === 1 ? '' : 's' }}
                                 · ₱{{ number_format((float) $ext->amount_due, 2) }}
                                 @if($ext->isTransfer())
@@ -292,11 +310,11 @@
 
                 <div class="flex flex-wrap gap-4 text-xs text-slate-500 pt-1">
                     @if($booking->isHourly())
-                    <span><i class="bi bi-clock me-1 text-ocean-600"></i>{{ $booking->check_in_date?->format('M d, Y') }} · {{ $booking->time_slot }}</span>
+                    <span><i class="bi bi-clock me-1 text-ocean-600"></i>{{ $booking->check_in_date?->format('m/d/Y') }} · {{ $booking->time_slot }}</span>
                     @elseif($booking->check_in_date && $booking->check_out_date)
-                    <span><i class="bi bi-calendar-range me-1 text-ocean-600"></i>{{ $booking->check_in_date->format('M d, Y') }} to {{ $booking->check_out_date->format('M d, Y') }} ({{ $booking->nights_count }} Nights)</span>
+                    <span><i class="bi bi-calendar-range me-1 text-ocean-600"></i>{{ $booking->check_in_date->format('m/d/Y') }} to {{ $booking->check_out_date->format('m/d/Y') }} ({{ $booking->nights_count }} Nights)</span>
                     @else
-                    <span><i class="bi bi-calendar-event me-1 text-ocean-600"></i>{{ \Carbon\Carbon::parse($booking->booking_date)->format('M d, Y') }}</span>
+                    <span><i class="bi bi-calendar-event me-1 text-ocean-600"></i>{{ \Carbon\Carbon::parse($booking->booking_date)->format('m/d/Y') }}</span>
                     @endif
                     <span><i class="bi bi-people me-1 text-ocean-600"></i>{{ $booking->guests_count }} Guests</span>
                     @unless($booking->isHourly())
@@ -454,10 +472,19 @@
 
                     {{-- Cancel Stay Option --}}
                     @if(in_array($booking->status, ['pending', 'paid']))
-                    @php $cancelPreview = app(\App\Services\BookingService::class)->previewCancellation($booking); @endphp
+                    @php
+                        $cancelGate = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
+                        $cancelPreview = app(\App\Services\BookingService::class)->previewCancellation($booking);
+                    @endphp
+                    @if($cancelGate['allowed'])
                     <button type="button" onclick="openCancelModal({{ $booking->id }}, {{ Js::from($booking->reference_no) }}, {{ Js::from($cancelPreview['message']) }})" class="stay-action-btn is-muted">
                         <i class="bi bi-x-circle" aria-hidden="true"></i>Cancel
                     </button>
+                    @else
+                    <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg" title="{{ $cancelGate['reason'] }}">
+                        <i class="bi bi-lock-fill text-slate-400"></i>Cannot cancel (date arrived)
+                    </span>
+                    @endif
                     @endif
                 </div>
             </div>
@@ -1241,14 +1268,14 @@
                             <button type="button" class="modify-stay-card modify-pay-option text-left w-full" id="modifyPayOnlineBtn" data-pay-mode="online" aria-expanded="false" aria-haspopup="listbox">
                                 <span class="stay-ico"><i class="bi bi-phone-fill"></i></span>
                                 <strong id="modifyPayOnlineLabel">Online payment</strong>
-                                <em id="modifyPayOnlineHint">Choose Card or GCash <i class="bi bi-chevron-down text-[10px]"></i></em>
+                                <em id="modifyPayOnlineHint">Choose Card, GCash, or GoTyme <i class="bi bi-chevron-down text-[10px]"></i></em>
                             </button>
                             <div class="modify-dd-menu" id="modifyPayOnlineMenu" role="listbox">
                                 <button type="button" class="modify-dd-item" data-online-method="card" role="option">
                                     <span class="stay-ico" style="width:1.4rem;height:1.4rem;font-size:0.75rem;margin:0;"><i class="bi bi-credit-card-fill"></i></span>
                                     <span>
                                         <strong class="block text-[12px]">Card</strong>
-                                        <em class="block text-[10px] text-slate-500 not-italic">Card · reference + receipt</em>
+                                        <em class="block text-[10px] text-slate-500 not-italic">Auto-pay to Admin Card</em>
                                     </span>
                                 </button>
                                 <button type="button" class="modify-dd-item" data-online-method="gcash" role="option">
@@ -1258,6 +1285,13 @@
                                         <em class="block text-[10px] text-slate-500 not-italic">GCash + upload receipt</em>
                                     </span>
                                 </button>
+                                <button type="button" class="modify-dd-item" data-online-method="gotyme" role="option">
+                                    <span class="stay-ico" style="width:1.4rem;height:1.4rem;font-size:0.75rem;margin:0;"><i class="bi bi-bank"></i></span>
+                                    <span>
+                                        <strong class="block text-[12px]">GoTyme</strong>
+                                        <em class="block text-[10px] text-slate-500 not-italic">GoTyme + upload receipt</em>
+                                    </span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -1265,18 +1299,36 @@
 
                 @php
                     \App\Models\PaymentMethod::ensureGuestMethods();
+                    $modifyCard = \App\Models\PaymentMethod::lookup('card');
+                    $modifyCardName = $modifyCard?->receivingName() ?: \App\Models\PaymentMethod::DEFAULT_CARD_NAME;
+                    $modifyCardNumber = $modifyCard?->receivingNumber() ?: \App\Models\PaymentMethod::DEFAULT_CARD_NUMBER;
                     $modifyGcash = \App\Models\PaymentMethod::lookup('gcash');
                     $modifyGcashName = $modifyGcash?->receivingName() ?: \App\Models\PaymentMethod::DEFAULT_GCASH_NAME;
                     $modifyGcashNumber = $modifyGcash?->receivingNumber() ?: \App\Models\PaymentMethod::DEFAULT_GCASH_NUMBER;
                     $modifyGcashQr = $modifyGcash?->qrUrl();
+                    $modifyGotyme = \App\Models\PaymentMethod::lookup('gotyme');
+                    $modifyGotymeName = $modifyGotyme?->receivingName() ?: \App\Models\PaymentMethod::DEFAULT_GOTYME_NAME;
+                    $modifyGotymeNumber = $modifyGotyme?->receivingNumber() ?: \App\Models\PaymentMethod::DEFAULT_GOTYME_NUMBER;
+                    $modifyGotymeQr = $modifyGotyme?->qrUrl();
+                    $modifyScannableBase = \App\Support\PortalSites::mobileScannableBase();
                 @endphp
-                <div id="modifyPayDetails" class="hidden space-y-3" data-gcash-name="{{ $modifyGcashName }}" data-gcash-number="{{ $modifyGcashNumber }}" data-gcash-qr="{{ $modifyGcashQr }}">
+                <div id="modifyPayDetails" class="hidden space-y-3" data-scannable-base="{{ $modifyScannableBase }}" data-card-name="{{ $modifyCardName }}" data-card-number="{{ $modifyCardNumber }}" data-gcash-name="{{ $modifyGcashName }}" data-gcash-number="{{ $modifyGcashNumber }}" data-gcash-qr="{{ $modifyGcashQr }}" data-gotyme-name="{{ $modifyGotymeName }}" data-gotyme-number="{{ $modifyGotymeNumber }}" data-gotyme-qr="{{ $modifyGotymeQr }}">
                     <div id="modifyPayCardPanel" class="pay-panel pay-panel-card hidden">
-                        <div>
-                            <span><i class="bi bi-credit-card-fill" aria-hidden="true"></i></span>
-                            <strong>Card payment</strong>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+                            <div style="display:flex;align-items:center;gap:0.45rem;">
+                                <span><i class="bi bi-credit-card-fill" aria-hidden="true"></i></span>
+                                <strong>Card payment</strong>
+                            </div>
+                            <span style="display:inline-flex;align-items:center;gap:0.3rem;background:#ecfdf5;color:#15803d;border:1px solid #bbf7d0;border-radius:999px;padding:0.15rem 0.55rem;font-size:0.7rem;font-weight:700;">
+                                <i class="bi bi-shield-check"></i>Auto-pay to Admin Card
+                            </span>
                         </div>
-                        <p class="lp-pay-panel-copy">Enter the card details for <strong id="modifyPayCardDue">₱0.00</strong>, then upload the transaction reference and receipt below so the resort can verify it.</p>
+                        <div style="margin:0.55rem 0;padding:0.65rem 0.8rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:0.6rem;">
+                            <p style="margin:0;font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;">Credited to Resort Admin Card</p>
+                            <p style="margin:0.15rem 0 0;font-size:0.88rem;font-weight:800;color:#0f172a;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">{{ $modifyCardNumber }}</p>
+                            <p style="margin:0.05rem 0 0;font-size:0.78rem;font-weight:600;color:#334155;">{{ $modifyCardName }}</p>
+                        </div>
+                        <p class="lp-pay-panel-copy">Enter your card details below. <strong id="modifyPayCardDue">₱0.00</strong> will be paid automatically to the Admin Card when you press Pay &amp; confirm.</p>
                         <label>
                             <span>Card number <span class="req-star" aria-hidden="true">*</span></span>
                             <input type="text" id="modifyCardNumber" name="card_number_ui" inputmode="numeric" autocomplete="cc-number" placeholder="Card number" maxlength="23" aria-label="Card number" disabled>
@@ -1293,18 +1345,17 @@
                         </div>
                         <p>Only the last 4 digits are saved. The full card number and CVC are not stored.</p>
                         <ol class="lp-pay-steps">
-                            <li>Enter the card number, expiry, and CVC.</li>
-                            <li>Copy the transaction reference from your card receipt or bank confirmation.</li>
-                            <li>Upload a screenshot of that receipt, then press Pay &amp; confirm.</li>
+                            <li>Enter your card number, expiry (MM/YY), and CVC.</li>
+                            <li>Press <strong>Pay &amp; confirm</strong> to pay automatically to the Admin Card (<strong>{{ $modifyCardName }}</strong>).</li>
                         </ol>
                     </div>
 
                     <div id="modifyPayGcashPanel" class="pay-panel pay-panel-gcash hidden">
-                        <p class="lp-pay-panel-kicker">GCash account</p>
-                        <p class="lp-pay-account-name">{{ $modifyGcashName }}</p>
-                        <p class="lp-pay-account-number">{{ $modifyGcashNumber }}</p>
+                        <p class="lp-pay-panel-kicker" id="modifyPayAccountKicker">GCash account</p>
+                        <p class="lp-pay-account-name" id="modifyPayAccountName">{{ $modifyGcashName }}</p>
+                        <p class="lp-pay-account-number" id="modifyPayAccountNumber">{{ $modifyGcashNumber }}</p>
                         <p class="lp-pay-panel-copy">Send the amount shown, then upload the receipt below.</p>
-                        <ol class="lp-pay-steps">
+                        <ol class="lp-pay-steps" id="modifyPayAccountSteps">
                             <li>Open GCash and send the exact amount to the number above.</li>
                             <li>Copy the 13-digit reference from your GCash receipt.</li>
                             <li>Upload a screenshot of that receipt, then press Pay &amp; confirm.</li>
@@ -1312,20 +1363,30 @@
                     </div>
 
                     <div id="modifyPayQrPanel" class="pay-panel pay-panel-qr hidden">
-                        <p class="lp-pay-panel-title">GCash QR</p>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.45rem;">
+                            <p class="lp-pay-panel-title" id="modifyPayQrTitle" style="margin:0;">GCash QR</p>
+                            <span style="display:inline-flex;align-items:center;gap:0.25rem;background:#eff6ff;color:#0369a1;border:1px solid #bae6fd;border-radius:999px;padding:0.12rem 0.5rem;font-size:0.68rem;font-weight:700;">
+                                <i class="bi bi-phone"></i>Scan to auto-open app
+                            </span>
+                        </div>
                         <div class="pay-qr-row">
                             @if($modifyGcashQr)
-                                <img src="{{ $modifyGcashQr }}" alt="GCash QR" class="js-gcash-qr" width="168" height="168">
+                                <img src="{{ $modifyGcashQr }}" alt="Payment QR" class="js-gcash-qr" width="168" height="168">
                             @else
                                 <canvas id="modifyGcashQrCanvas" class="js-gcash-qr" width="168" height="168"></canvas>
                             @endif
                             <div class="pay-qr-meta">
                                 <p class="lp-pay-panel-kicker">Fixed amount</p>
                                 <p class="lp-pay-qr-amount" id="modifyPayQrAmount">₱0.00</p>
-                                <p class="lp-pay-panel-kicker">GCash number</p>
-                                <p class="lp-pay-account-number">{{ $modifyGcashNumber }}</p>
-                                <p class="lp-pay-account-name">{{ $modifyGcashName }}</p>
-                                <p class="lp-pay-panel-copy">Scan this code, or send the amount to the account above.</p>
+                                <p class="lp-pay-panel-kicker" id="modifyPayQrKicker">GCash number</p>
+                                <p class="lp-pay-account-number" id="modifyPayQrNumber">{{ $modifyGcashNumber }}</p>
+                                <p class="lp-pay-account-name" id="modifyPayQrName">{{ $modifyGcashName }}</p>
+                                <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.5rem;">
+                                    <a href="/pay/open/gcash" target="_blank" rel="noopener" id="modifyOpenWalletBtn" style="display:inline-flex;align-items:center;gap:0.3rem;background:#0284c7;color:#fff;font-size:0.72rem;font-weight:800;padding:0.38rem 0.7rem;border-radius:0.5rem;text-decoration:none;">
+                                        <i class="bi bi-box-arrow-up-right"></i><span id="modifyOpenWalletLabel">Open GCash App</span>
+                                    </a>
+                                </div>
+                                <p class="lp-pay-panel-copy" style="margin-top:0.45rem;">Scan this QR code with your phone camera to automatically open the app, or tap the button above.</p>
                             </div>
                         </div>
                     </div>
@@ -1464,13 +1525,13 @@
             @endif
             <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">GCash reference number <span class="req-star" aria-hidden="true">*</span></label>
-                <input type="text" name="reference_number" inputmode="numeric" maxlength="16" class="w-full form-control rounded-xl text-sm" placeholder="GCash reference number">
+                <input type="text" name="reference_number" inputmode="numeric" maxlength="16" class="w-full form-control rounded-xl text-sm" placeholder="GCash reference number" required>
             </div>
             <div class="border-2 border-dashed border-slate-200 rounded-2xl p-6 text-center hover:border-ocean-400 transition">
                 <i class="bi bi-cloud-arrow-up text-3xl text-ocean-600 block mb-2"></i>
                 <label class="block text-xs font-bold text-slate-700 mb-1 cursor-pointer">
                     Receipt screenshot <span class="req-star" aria-hidden="true">*</span>
-                    <input type="file" name="proof_image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" class="hidden" onchange="previewUpload(event)">
+                    <input type="file" name="proof_image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" class="hidden" onchange="previewUpload(event)" required>
                 </label>
                 <p class="text-[10px] text-slate-400 mb-0">Both the 13-digit reference and a JPG, PNG, or WEBP screenshot (up to 5 MB) are required.</p>
                 <p class="js-proof-status pay-lock-note" hidden></p>
@@ -1851,8 +1912,7 @@ function formatStayDate(iso) {
     if (!iso) return '—';
     const d = new Date(iso + 'T00:00:00');
     if (Number.isNaN(d.getTime())) return iso;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return months[d.getMonth()] + '/' + d.getDate() + '/' + String(d.getFullYear()).slice(-2);
+    return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0') + '/' + d.getFullYear();
 }
 
 function syncModifyStayCard(toggleId, cardId) {
@@ -1934,17 +1994,25 @@ function modifyGcashReady() {
 function renderModifyGcashQr() {
     const details = document.getElementById('modifyPayDetails');
     const canvas = document.getElementById('modifyGcashQrCanvas');
-    if (!details || !canvas || details.dataset.gcashQr || !window.QRCode) return;
+    if (!details) return;
+    const method = document.getElementById('modifyPaymentMethod')?.value === 'gotyme' ? 'gotyme' : 'gcash';
+    const isGotyme = method === 'gotyme';
     const due = modifyPayDueAmount();
-    const number = details.dataset.gcashNumber || '';
-    const name = details.dataset.gcashName || 'Talisay Beach Resort';
-    const text = [
-        'Talisay Beach Resort',
-        'GCash: ' + (number || 'Not set'),
-        'Name: ' + name,
-        'Amount: PHP ' + due.toFixed(2),
-        'This amount is fixed.'
-    ].join('\n');
+    const number = (isGotyme ? details.dataset.gotymeNumber : details.dataset.gcashNumber) || '';
+    const name = (isGotyme ? details.dataset.gotymeName : details.dataset.gcashName) || 'Talisay Beach Resort';
+    const base = (details.dataset.scannableBase || window.location.origin).replace(/\/+$/, '');
+    const params = new URLSearchParams({
+        amount: due.toFixed(2),
+        number: number,
+        name: name,
+        plan: 'full'
+    });
+    const text = base + '/pay/open/' + method + '?' + params.toString();
+    const openBtn = document.getElementById('modifyOpenWalletBtn');
+    const openLabel = document.getElementById('modifyOpenWalletLabel');
+    if (openBtn) openBtn.href = text;
+    if (openLabel) openLabel.textContent = isGotyme ? 'Open GoTyme App' : 'Open GCash App';
+    if (!canvas || !window.QRCode) return;
     try {
         if (typeof QRCode.toCanvas === 'function') {
             QRCode.toCanvas(canvas, text, { width: 168, margin: 1, errorCorrectionLevel: 'M' }, function () {});
@@ -1958,7 +2026,7 @@ function renderModifyGcashQr() {
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (drawn) ctx.drawImage(drawn, 0, 0, canvas.width, canvas.height);
     } catch (error) {
-        console.warn('Modify GCash QR could not be drawn', error);
+        console.warn('Modify QR could not be drawn', error);
     }
 }
 
@@ -1989,33 +2057,63 @@ function setModifyPaymentMethod(method) {
     const proofPanel = document.getElementById('modifyPayProofPanel');
     const gcashMethod = document.getElementById('modifyGcashMethod');
     const due = modifyPayDueAmount();
+    const isWallet = method === 'gcash' || method === 'gotyme';
+    const isOnline = method === 'card' || isWallet;
 
     if (field) {
         field.value = method || '';
         field.disabled = !method;
     }
-    onlineBtn?.classList.toggle('is-on', method === 'card' || method === 'gcash');
+    onlineBtn?.classList.toggle('is-on', isOnline);
     document.querySelectorAll('#modifyPayOnlineMenu [data-online-method]').forEach((item) => {
         item.classList.toggle('is-on', item.getAttribute('data-online-method') === method);
     });
 
     if (method === 'card') {
         if (onlineLabel) onlineLabel.textContent = 'Card';
-        if (onlineHint) onlineHint.innerHTML = 'Online payment · reference + receipt <i class="bi bi-chevron-down text-[10px]"></i>';
+        if (onlineHint) onlineHint.innerHTML = 'Online payment · auto-pay to Admin Card <i class="bi bi-chevron-down text-[10px]"></i>';
     } else if (method === 'gcash') {
         if (onlineLabel) onlineLabel.textContent = 'GCash';
         if (onlineHint) onlineHint.innerHTML = 'Online payment · upload receipt <i class="bi bi-chevron-down text-[10px]"></i>';
+    } else if (method === 'gotyme') {
+        if (onlineLabel) onlineLabel.textContent = 'GoTyme';
+        if (onlineHint) onlineHint.innerHTML = 'Online payment · upload receipt <i class="bi bi-chevron-down text-[10px]"></i>';
     } else {
         if (onlineLabel) onlineLabel.textContent = 'Online payment';
-        if (onlineHint) onlineHint.innerHTML = 'Choose Card or GCash <i class="bi bi-chevron-down text-[10px]"></i>';
+        if (onlineHint) onlineHint.innerHTML = 'Choose Card, GCash, or GoTyme <i class="bi bi-chevron-down text-[10px]"></i>';
     }
 
-    const showOnline = method === 'card' || method === 'gcash';
-    details?.classList.toggle('hidden', !showOnline);
+    details?.classList.toggle('hidden', !isOnline);
     cardPanel?.classList.toggle('hidden', method !== 'card');
-    gcashPanel?.classList.toggle('hidden', method !== 'gcash');
-    qrPanel?.classList.toggle('hidden', method !== 'gcash');
-    proofPanel?.classList.toggle('hidden', method !== 'card' && method !== 'gcash');
+    gcashPanel?.classList.toggle('hidden', !isWallet);
+    qrPanel?.classList.toggle('hidden', !isWallet);
+    proofPanel?.classList.toggle('hidden', !isWallet);
+
+    if (isWallet && details) {
+        const isGotyme = method === 'gotyme';
+        const accName = (isGotyme ? details.dataset.gotymeName : details.dataset.gcashName) || 'Talisay Beach Resort';
+        const accNum = (isGotyme ? details.dataset.gotymeNumber : details.dataset.gcashNumber) || '';
+        const kicker = document.getElementById('modifyPayAccountKicker');
+        const nameEl = document.getElementById('modifyPayAccountName');
+        const numEl = document.getElementById('modifyPayAccountNumber');
+        const stepsEl = document.getElementById('modifyPayAccountSteps');
+        const qrTitle = document.getElementById('modifyPayQrTitle');
+        const qrKicker = document.getElementById('modifyPayQrKicker');
+        const qrNum = document.getElementById('modifyPayQrNumber');
+        const qrName = document.getElementById('modifyPayQrName');
+        if (kicker) kicker.textContent = isGotyme ? 'GoTyme account' : 'GCash account';
+        if (nameEl) nameEl.textContent = accName;
+        if (numEl) numEl.textContent = accNum;
+        if (stepsEl) {
+            stepsEl.innerHTML = isGotyme
+                ? '<li>Open GoTyme and transfer the exact amount to the account above.</li><li>Copy the transaction reference from your GoTyme receipt.</li><li>Upload a screenshot of that receipt, then press Pay &amp; confirm.</li>'
+                : '<li>Open GCash and send the exact amount to the number above.</li><li>Copy the 13-digit reference from your GCash receipt.</li><li>Upload a screenshot of that receipt, then press Pay &amp; confirm.</li>';
+        }
+        if (qrTitle) qrTitle.textContent = isGotyme ? 'GoTyme QR' : 'GCash QR';
+        if (qrKicker) qrKicker.textContent = isGotyme ? 'GoTyme account' : 'GCash number';
+        if (qrNum) qrNum.textContent = accNum;
+        if (qrName) qrName.textContent = accName;
+    }
 
     document.getElementById('modifyPayCardDue') && (document.getElementById('modifyPayCardDue').textContent = peso(due));
     document.getElementById('modifyPayQrAmount') && (document.getElementById('modifyPayQrAmount').textContent = peso(due));
@@ -2025,16 +2123,19 @@ function setModifyPaymentMethod(method) {
     if (method === 'gcash') {
         if (proofCopy) proofCopy.textContent = 'Enter the 13-digit GCash reference and upload a photo of the receipt.';
         if (proofRef) proofRef.placeholder = 'GCash reference number';
+    } else if (method === 'gotyme') {
+        if (proofCopy) proofCopy.textContent = 'Enter the GoTyme transaction reference and upload a photo of the receipt.';
+        if (proofRef) proofRef.placeholder = 'GoTyme reference number';
     } else {
         if (proofCopy) proofCopy.textContent = 'Enter the transaction reference and upload a photo of the receipt.';
         if (proofRef) proofRef.placeholder = 'Transaction reference number';
     }
 
-    if (method === 'card' || method === 'gcash') {
+    if (isOnline) {
         if (method === 'card') {
             setModifyPayFieldState(
-                ['modifyPayReference', 'modifyPayProof', 'modifyCardNumber', 'modifyCardExpiry', 'modifyCardCvc'],
-                []
+                ['modifyCardNumber', 'modifyCardExpiry', 'modifyCardCvc'],
+                ['modifyPayReference', 'modifyPayProof']
             );
         } else {
             setModifyPayFieldState(
@@ -2043,12 +2144,12 @@ function setModifyPaymentMethod(method) {
             );
         }
         if (gcashMethod) {
-            gcashMethod.disabled = method !== 'gcash';
-            if (method === 'gcash') gcashMethod.value = 'qr';
+            gcashMethod.disabled = !isWallet;
+            if (isWallet) gcashMethod.value = 'qr';
         }
         const lastFour = document.getElementById('modifyCardLastFour');
         if (lastFour) lastFour.value = '';
-        if (method === 'gcash') renderModifyGcashQr();
+        if (isWallet) renderModifyGcashQr();
     } else {
         setModifyPayFieldState([], ['modifyPayReference', 'modifyPayProof', 'modifyCardNumber', 'modifyCardExpiry', 'modifyCardCvc']);
         if (gcashMethod) gcashMethod.disabled = true;
@@ -2671,28 +2772,27 @@ function submitModifyBooking(event) {
         const method = document.getElementById('modifyPaymentMethod')?.value;
         if (!method) {
             event.preventDefault();
-            alert('Choose Card or GCash to continue.');
+            alert('Choose Card, GCash, or GoTyme to continue.');
             return false;
         }
-        if (method === 'card' || method === 'gcash') {
-            if (method === 'card' && !modifyCardReady()) {
-                event.preventDefault();
-                alert('Enter the card number, expiry (MM/YY), and CVC.');
-                return false;
-            }
-            if (!modifyProofReady(method)) {
-                event.preventDefault();
-                alert(method === 'gcash'
-                    ? 'Enter the 13-digit GCash reference and upload a receipt screenshot (JPG, PNG, or WEBP, up to 5 MB).'
-                    : 'Enter the transaction reference and upload a receipt screenshot (JPG, PNG, or WEBP, up to 5 MB).');
-                return false;
-            }
+        if (['card', 'gcash', 'gotyme'].includes(method)) {
             if (method === 'card') {
+                if (!modifyCardReady()) {
+                    event.preventDefault();
+                    alert('Enter a valid card number, expiry (MM/YY), and CVC to pay automatically.');
+                    return false;
+                }
                 syncModifyCardLastFour();
                 ['modifyCardNumber', 'modifyCardExpiry', 'modifyCardCvc'].forEach((id) => {
                     const field = document.getElementById(id);
                     if (field) field.value = '';
                 });
+            } else if (!modifyProofReady(method)) {
+                event.preventDefault();
+                alert(method === 'gcash'
+                    ? 'Enter the 13-digit GCash reference and upload a receipt screenshot (JPG, PNG, or WEBP, up to 5 MB).'
+                    : 'Enter the transaction reference and upload a receipt screenshot (JPG, PNG, or WEBP, up to 5 MB).');
+                return false;
             }
         }
         document.getElementById('modifyPaymentMethod').disabled = false;
@@ -2734,7 +2834,7 @@ document.addEventListener('click', (event) => {
         if (willOpen) {
             menu?.classList.add('is-open');
             onlineBtn.setAttribute('aria-expanded', 'true');
-            if (!['card', 'gcash'].includes(document.getElementById('modifyPaymentMethod')?.value || '')) {
+            if (!['card', 'gcash', 'gotyme'].includes(document.getElementById('modifyPaymentMethod')?.value || '')) {
                 document.getElementById('modifyPayOnlineBtn')?.classList.add('is-on');
             }
         }

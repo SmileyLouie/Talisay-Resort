@@ -558,7 +558,7 @@
             }
         }
     </style>
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=107">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=114">
 </head>
 @php
     $cbUser = auth()->user();
@@ -678,12 +678,13 @@
                                 'rooms' => [__('Rooms'), 'bi-door-closed', route('accommodations.index')],
                                 'cottages' => [__('Cottages'), 'bi-house-door', route('accommodations.cottages')],
                                 'activities' => [__('Activities'), 'bi-water', route('activities.manage')],
-                                'variants' => [__('Variants'), 'bi-stars', route('maintenance.section', 'variants')],
+                                'variants' => [__('Room/Cottage Variants'), 'bi-stars', route('maintenance.section', 'variants')],
                                 'amenities' => [__('Amenities'), 'bi-check2-square', route('maintenance.section', 'amenities')],
                             ],
                             __('Bookings') => [
                                 'exclusive' => [__('Exclusive booking'), 'bi-gem', route('maintenance.section', 'exclusive')],
                                 'payments' => [__('Payments'), 'bi-wallet2', route('maintenance.section', 'payments')],
+                                'discounts' => [__('Discounts'), 'bi-tag', route('maintenance.section', 'discounts')],
                                 'vat' => [__('VAT / Tax'), 'bi-percent', route('maintenance.section', 'vat')],
                             ],
                             __('Operations') => [

@@ -59,11 +59,11 @@
                 <td>{{ $item->unit?->unit_number ?? '—' }}</td>
                 <td>{{ $item->typeLabel() }}</td>
                 <td>
-                    {{ $item->original_at?->format('M/j/y') }}
+                    {{ $item->original_at?->format('m/d/Y') }}
                     <div class="res-note">{{ $item->original_at?->format('g:i A') }}</div>
                 </td>
                 <td>
-                    {{ $item->requested_at?->format('M/j/y') }}
+                    {{ $item->requested_at?->format('m/d/Y') }}
                     <div class="res-note">{{ $item->requested_at?->format('g:i A') }}</div>
                 </td>
                 <td>{{ number_format((float) $item->additional_hours, 1) }}</td>

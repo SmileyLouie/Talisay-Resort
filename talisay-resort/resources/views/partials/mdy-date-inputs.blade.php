@@ -45,17 +45,14 @@
     (function () {
         if (window.__tbrMdyDatesInit) return;
         window.__tbrMdyDatesInit = true;
-        var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
         function formatMdy(iso) {
             if (!iso || typeof iso !== 'string') return '';
             var m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
             if (!m) return '';
             var mon = parseInt(m[2], 10);
             var day = parseInt(m[3], 10);
-            var yr = m[1].slice(-2);
             if (mon < 1 || mon > 12 || day < 1 || day > 31) return '';
-            return MONTHS[mon - 1] + '/' + day + '/' + yr;
+            return m[2] + '/' + m[3] + '/' + m[1];
         }
 
         function syncDateInput(el) {
@@ -66,7 +63,7 @@
                 el.setAttribute('data-mdy', formatted);
                 el.setAttribute('data-has-value', '1');
             } else {
-                el.setAttribute('data-mdy', 'Mon/D/YY');
+                el.setAttribute('data-mdy', 'mm/dd/yyyy');
                 el.removeAttribute('data-has-value');
             }
         }

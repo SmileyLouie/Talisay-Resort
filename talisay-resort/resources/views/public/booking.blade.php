@@ -174,9 +174,10 @@
                                 <i class="bi bi-chevron-down" aria-hidden="true"></i>
                             </button>
                             <div class="lp-style-menu" role="listbox" hidden>
-                                <button type="button" role="option" data-kind="room" data-style="all">All rooms</button>
-                                <button type="button" role="option" data-kind="room" data-style="normal">Normal</button>
-                                <button type="button" role="option" data-kind="room" data-style="deluxe">Deluxe</button>
+                                <button type="button" role="option" data-kind="room" data-style="all" data-label="All rooms">All rooms</button>
+                                @foreach(($roomVariants ?? collect()) as $rv)
+                                    <button type="button" role="option" data-kind="room" data-style="{{ $rv->slug }}" data-label="{{ $rv->label }}">{{ $rv->label }}</button>
+                                @endforeach
                             </div>
                         </div>
                         <div class="lp-style-pick" data-kind-pick="cottage">
@@ -185,10 +186,10 @@
                                 <i class="bi bi-chevron-down" aria-hidden="true"></i>
                             </button>
                             <div class="lp-style-menu" role="listbox" hidden>
-                                <button type="button" role="option" data-kind="cottage" data-style="all">All
-                                    cottages</button>
-                                <button type="button" role="option" data-kind="cottage" data-style="normal">Normal</button>
-                                <button type="button" role="option" data-kind="cottage" data-style="deluxe">Deluxe</button>
+                                <button type="button" role="option" data-kind="cottage" data-style="all" data-label="All cottages">All cottages</button>
+                                @foreach(($cottageVariants ?? collect()) as $cv)
+                                    <button type="button" role="option" data-kind="cottage" data-style="{{ $cv->slug }}" data-label="{{ $cv->label }}">{{ $cv->label }}</button>
+                                @endforeach
                             </div>
                         </div>
                         <div class="lp-acts-pick">
@@ -200,6 +201,14 @@
                         </div>
                     </div>
                     <p id="stayHint" class="lp-stay-hint"></p>
+                    <div id="sameDayNotice" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:13px;font-weight:600;display:flex;align-items:flex-start;gap:8px;">
+                        <i class="bi bi-bell-fill" style="color:#d97706;margin-top:2px;"></i>
+                        <span id="sameDayNoticeText"></span>
+                    </div>
+                    <div id="liveSameDayToast" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#eff6ff;border:1px solid #93c5fd;color:#1e40af;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <span><i class="bi bi-broadcast me-1"></i><span id="liveSameDayToastText"></span></span>
+                        <button type="button" onclick="this.parentElement.hidden=true" style="background:none;border:0;color:#1e40af;font-weight:800;cursor:pointer;">&times;</button>
+                    </div>
                     <div id="roomList"></div>
 
                     <div id="activityBlock">
@@ -315,9 +324,32 @@
                             <label for="payAdults"><span class="lp-field-label">Adults</span><small>Ages 18 or
                                     above</small><select id="payAdults"></select></label>
                             <label for="payChildren"><span class="lp-field-label">Children</span><small>Ages
-                                    0–17</small><select id="payChildren"></select></label>
+                                    0–17 · Free for ages {{ \App\Support\BookingRules::childFreeMaxAge() }} &amp; below</small><select id="payChildren"></select></label>
                         </div>
                         <p class="lp-guest-note" id="partyHint"></p>
+                        <p class="lp-guest-note" style="color:#0369a1;font-weight:600;margin-top:4px;">
+                            <i class="bi bi-info-circle"></i> {{ \App\Support\BookingRules::childFreePolicyText() }}
+                        </p>
+
+                        @if(isset($activeDiscounts) && $activeDiscounts->isNotEmpty())
+                        <div style="margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid #e2e8f0;background:#f8fafc;">
+                            <label for="bookDiscountSelect" style="display:block;font-size:12.5px;font-weight:700;color:#334155;margin-bottom:6px;">
+                                <i class="bi bi-tag-fill text-sky-600"></i> Apply Discount (Optional)
+                            </label>
+                            <select name="discount_id" id="bookDiscountSelect" class="lp-date-select" style="width:100%;">
+                                <option value="">No discount</option>
+                                @foreach($activeDiscounts as $disc)
+                                    <option value="{{ $disc->id }}"
+                                            data-type="{{ $disc->type }}"
+                                            data-value="{{ (float) $disc->value }}"
+                                            data-min="{{ (float) $disc->min_amount }}"
+                                            data-label="{{ $disc->name }} ({{ $disc->formattedValue() }})">
+                                        {{ $disc->name }} — {{ $disc->formattedValue() }}{{ $disc->code ? ' · Code: '.$disc->code : '' }}{{ $disc->requires_id ? ' (Valid ID required)' : '' }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </div>
+                        @endif
 
                         @php
                             $bookingTax = app(\App\Services\Tax\TaxConfigurationService::class)->current();
@@ -325,21 +357,35 @@
                             $bookingTaxRate = (float) ($bookingTax->vat_rate ?? 12);
                             $bookingTaxRateLabel = rtrim(rtrim(number_format($bookingTaxRate, 2), '0'), '.');
                             $bookingTaxExclusive = $bookingTax->pricing_method === \App\Models\TaxConfiguration::METHOD_EXCLUSIVE;
+                            $bookingTaxDivisor = number_format(1 + ($bookingTaxRate / 100), 2);
+                            $reviewDownPct = \App\Support\BookingRules::downPaymentEnabled() ? \App\Support\BookingRules::downPaymentPercent() : 0;
                         @endphp
                         <div class="lp-recap-total">
                             <div><span id="reviewBaseLabel">Rooms and cottages</span><strong id="reviewBase">₱0.00</strong>
                             </div>
                             <div id="reviewExtrasRow" hidden><span>Activities / add-ons</span><strong
                                     id="reviewExtras">₱0.00</strong></div>
+                            <div id="reviewDiscountRow" hidden><span id="reviewDiscountLabel">Discount</span><strong
+                                    id="reviewDiscount" style="color:#059669;">-₱0.00</strong></div>
                             @if($bookingTaxActive)
-                                <div id="reviewTaxableRow"><span>VATable sales</span><strong id="reviewTaxable">₱0.00</strong>
+                                <div id="reviewTaxableRow"><span>VATable sales <small style="color:#94a3b8;font-weight:500;">({{ $bookingTaxExclusive ? 'Subtotal' : 'Total ÷ '.$bookingTaxDivisor }})</small></span><strong id="reviewTaxable">₱0.00</strong>
                                 </div>
                                 <div id="reviewVatRow"><span>{{ $bookingTax->tax_name ?: 'VAT' }}
-                                        ({{ $bookingTaxRateLabel }}%){{ $bookingTaxExclusive ? '' : ' included' }}</span><strong
+                                        ({{ $bookingTaxRateLabel }}% of VATable sales){{ $bookingTaxExclusive ? '' : ' · included' }}</span><strong
                                         id="reviewVat">₱0.00</strong></div>
                             @endif
                             <div class="lp-recap-grand"><span>Full total</span><strong id="reviewTotal">₱0.00</strong></div>
                         </div>
+
+                        @if($reviewDownPct > 0)
+                        <div style="margin:14px 0;padding:12px 14px;border-radius:12px;border:1.5px solid #bae6fd;background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%);color:#0c4a6e;font-size:13px;">
+                            <strong style="display:flex;align-items:center;gap:6px;margin-bottom:4px;"><i class="bi bi-wallet2"></i> {{ $reviewDownPct }}% Downpayment Policy (Before You Pay)</strong>
+                            <p style="margin:0;line-height:1.45;color:#0369a1;">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</p>
+                            <p style="margin:6px 0 0;font-size:12.5px;font-weight:700;color:#0f172a;">
+                                {{ $reviewDownPct }}% Downpayment: <span id="reviewDownAmt">₱0.00</span> · Full Payment: <span id="reviewFullAmt">₱0.00</span>
+                            </p>
+                        </div>
+                        @endif
 
                         <h3 class="lp-guest-head"><label for="bookNote">Special Request</label></h3>
                         <textarea id="bookNote" name="special_requests" maxlength="900"
@@ -505,11 +551,10 @@
             document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshHours(); });
             const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
             const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-            const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
             const pretty = (s) => {
                 if (!s) return 'Select a date';
                 const d = parse(s);
-                return SHORT_MONTHS[d.getMonth()] + '/' + d.getDate() + '/' + String(d.getFullYear()).slice(-2);
+                return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0') + '/' + d.getFullYear();
             };
             const peso = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             const nightsBetween = (a, b) => Math.round((parse(b) - parse(a)) / 86400000);
@@ -806,8 +851,10 @@
                 }
                 return UNITS.filter((unit) => state.stay !== 'hour' || unit.hourly !== false).map((unit) => {
                     const total = state.stay === 'hour' ? unit.hour * hours : (start && end ? unit.night * nightsBetween(start, end) : Number(unit.night || 0));
-                    const open = !!(start && end) && !overlaps(unit, start, end) && !(state.stay === 'hour' && morningTaken(unit, start));
-                    return Object.assign({}, unit, { total, open });
+                    const isBooked = !!(start && end) && (overlaps(unit, start, end) || (state.stay === 'hour' && morningTaken(unit, start)));
+                    const mgmtUnavailable = unit.isAvailable === false;
+                    const open = !!(start && end) && !mgmtUnavailable && !isBooked;
+                    return Object.assign({}, unit, { total, open, isBooked, mgmtUnavailable });
                 });
             }
             function availableUnits() {
@@ -894,8 +941,20 @@
                     if (spareWhole < 0) return 9000;
                     return spareWhole * 10 + Number(unit.total || unit.night || 0) / 1000;
                 };
+                const matchesStyle = (unit, choice) => {
+                    if (choice === 'all') return true;
+                    if (unit.variantSlug !== undefined && unit.variantSlug !== null) {
+                        return String(unit.variantSlug) === String(choice);
+                    }
+                    return choice === 'deluxe' ? isDeluxe(unit) : !isDeluxe(unit);
+                };
+                const styleLabelFor = (kind, choice) => {
+                    if (choice === 'all') return 'All ' + (kind === 'cottage' ? 'cottages' : 'rooms');
+                    const btn = document.querySelector('#bookFilters [data-kind-pick="' + kind + '"] [data-style="' + CSS.escape(choice) + '"]');
+                    return btn ? (btn.dataset.label || choice) : choice;
+                };
                 const shown = kindPool
-                    .filter((unit) => mixed || style === 'all' || (style === 'deluxe' ? isDeluxe(unit) : !isDeluxe(unit)))
+                    .filter((unit) => mixed || matchesStyle(unit, style))
                     .sort((a, b) => Number(b.open) - Number(a.open)
                         || (PARTY_FROM_SEARCH ? fitScore(a) - fitScore(b) : 0)
                         || String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
@@ -919,12 +978,12 @@
                         const active = !actsView && state.kind === kind;
                         const pool = kind === 'cottage' ? cottages : rooms;
                         const chosen = kind === 'cottage' ? state.cottageStyle : state.roomStyle;
-                        const countFor = (choice) => pool.filter((unit) => choice === 'deluxe' ? isDeluxe(unit) : (choice === 'normal' ? !isDeluxe(unit) : true)).length;
+                        const countFor = (choice) => pool.filter((unit) => matchesStyle(unit, choice)).length;
                         const group = kind === 'cottage' ? 'cottages' : 'rooms';
-                        const labelFor = (choice, count) => (choice === 'all' ? 'All ' + group : (choice === 'deluxe' ? 'Deluxe' : 'Normal')) + ' (' + count + ')';
+                        const labelFor = (choice, count) => styleLabelFor(kind, choice) + ' (' + count + ')';
                         const buttonLabel = chosen === 'all'
                             ? labelFor(chosen, countFor(chosen))
-                            : ((kind === 'cottage' ? 'Cottages' : 'Rooms') + ' · ' + (chosen === 'deluxe' ? 'Deluxe' : 'Normal') + ' (' + countFor(chosen) + ')');
+                            : ((kind === 'cottage' ? 'Cottages' : 'Rooms') + ' · ' + styleLabelFor(kind, chosen) + ' (' + countFor(chosen) + ')');
                         pick.querySelector('.lp-style-trigger').classList.toggle('is-on', active);
                         pick.querySelector('span').textContent = buttonLabel;
                         pick.querySelectorAll('[data-style]').forEach((btn) => {
@@ -939,7 +998,7 @@
                     return;
                 }
                 const kindLabel = state.kind === 'cottage' ? 'cottages' : (mixed ? 'rooms and cottages' : 'rooms');
-                const variantLabel = style === 'deluxe' ? 'deluxe' : 'normal';
+                const variantLabel = styleLabelFor(state.kind === 'cottage' ? 'cottage' : 'room', style).toLowerCase();
                 const partyBits = [];
                 if (state.adults > 0) partyBits.push(state.adults + (state.adults === 1 ? ' adult' : ' adults'));
                 if (state.children > 0) partyBits.push(state.children + (state.children === 1 ? ' child' : ' children'));
@@ -954,6 +1013,21 @@
                     : (mixed || style === 'all'
                         ? (all.length && !mixed ? 'No ' + kindLabel + ' are free for those dates. Try the other button.' : 'Nothing is free for those dates. Try another day.')
                         : (kindList.length ? 'No ' + variantLabel + ' ' + kindLabel + ' are free for those dates. Try another choice.' : (all.length ? 'No ' + kindLabel + ' are free for those dates. Try the other button.' : 'Nothing is free for those dates. Try another day.')));
+                const occupiedOthers = catalog.filter((u) => u.isBooked && !u.mgmtUnavailable);
+                const sameDayBox = $('sameDayNotice');
+                const sameDayText = $('sameDayNoticeText');
+                if (sameDayBox && sameDayText) {
+                    if (occupiedOthers.length > 0 && all.length > 0) {
+                        const occNames = occupiedOthers.slice(0, 4).map((u) => u.name).join(', ') + (occupiedOthers.length > 4 ? ' +' + (occupiedOthers.length - 4) + ' more' : '');
+                        sameDayText.textContent = occupiedOthers.length + (occupiedOthers.length === 1 ? ' unit is' : ' units are')
+                            + ' already occupied on ' + pretty(state.inn) + ' (' + occNames + '). '
+                            + rooms.length + (rooms.length === 1 ? ' room' : ' rooms') + ' and '
+                            + cottages.length + (cottages.length === 1 ? ' cottage' : ' cottages') + ' are still available for your dates.';
+                        sameDayBox.hidden = false;
+                    } else {
+                        sameDayBox.hidden = true;
+                    }
+                }
                 $('roomList').innerHTML = '';
                 if (!shown.length) {
                     $('roomList').innerHTML = '<p class="lp-room-empty">' + (style === 'all' || !kindList.length ? 'Nothing in this group is free for those dates.' : 'Choose All ' + kindLabel + ' or the other style to see what is still open.') + '</p>';
@@ -962,16 +1036,29 @@
                 shown.forEach((unit) => {
                     const row = document.createElement('article');
                     row.className = 'lp-room-row' + (unit.open ? '' : ' is-unavailable') + (unit.open && String(unit.id) === bestId ? ' is-best' : '');
+                    const reasonText = unit.mgmtUnavailable
+                        ? (unit.statusReason || 'Temporarily unavailable by management.')
+                        : 'Already occupied / booked for these dates';
                     if (!unit.open) {
                         row.setAttribute('aria-disabled', 'true');
-                        row.title = 'Already booked for these dates';
+                        row.title = reasonText;
                     }
+                    const statusBadgeHtml = unit.open
+                        ? '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#dcfce7;color:#166534;border:1px solid #bbf7d0;margin-bottom:4px;"><i class="bi bi-check-circle-fill"></i> Available</span>'
+                        : (unit.mgmtUnavailable
+                            ? '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;margin-bottom:4px;"><i class="bi bi-tools"></i> ' + text(unit.unitStatusLabel || 'Unavailable') + '</span>'
+                            : '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;margin-bottom:4px;"><i class="bi bi-lock-fill"></i> Occupied / Not Available</span>');
+                    const reasonHtml = !unit.open
+                        ? '<p style="margin:4px 0 0;font-size:12px;color:#9a3412;font-weight:600;"><i class="bi bi-info-circle-fill"></i> ' + text(reasonText) + (unit.nextAvailable && !unit.mgmtUnavailable ? ' · Next open: ' + pretty(unit.nextAvailable) : '') + '</p>'
+                        : '';
                     row.innerHTML = (unit.image ? '<img src="' + unit.image + '" alt="">' : '<div class="lp-room-ph"><i class="bi bi-image"></i></div>')
                         + '<div>'
+                        + statusBadgeHtml + ' '
                         + (unit.open && String(unit.id) === bestId ? '<span class="lp-best" title="Closest fit for ' + partyText + roomsText + '">Best match</span>' : '')
-                        + '<h3>' + unit.name + '</h3><p>' + unit.variant + ' ' + unit.type + '</p>'
+                        + '<h3>' + text(unit.name) + '</h3><p>' + text(unit.variant + ' ' + unit.type) + '</p>'
                         + '<p><i class="bi bi-people"></i> ' + partyCaps(unit) + '</p>'
-                        + (unit.beds ? '<p><i class="bi bi-moon"></i> ' + unit.beds + '</p>' : '')
+                        + (unit.beds ? '<p><i class="bi bi-moon"></i> ' + text(unit.beds) + '</p>' : '')
+                        + reasonHtml
                         + '<p class="lp-price">' + peso(unit.total) + (state.stay === 'hour' ? ' · hourly' : '') + '</p></div>';
                     const button = document.createElement('button');
                     button.type = 'button';
@@ -988,12 +1075,16 @@
                         paintButton();
                         button.addEventListener('click', () => { togglePick(unit.id); paintButton(); });
                     } else {
-                        button.innerHTML = '<i class="bi bi-lock"></i> Booked';
+                        button.innerHTML = unit.mgmtUnavailable
+                            ? '<i class="bi bi-tools"></i> ' + text(unit.unitStatusLabel || 'Unavailable')
+                            : '<i class="bi bi-lock"></i> Occupied';
                         button.disabled = true;
                         button.setAttribute('aria-disabled', 'true');
                         const badge = document.createElement('span');
                         badge.className = 'lp-unavailable-badge';
-                        badge.innerHTML = '<i class="bi bi-lock-fill" aria-hidden="true"></i> Booked';
+                        badge.innerHTML = unit.mgmtUnavailable
+                            ? '<i class="bi bi-tools" aria-hidden="true"></i> ' + text(unit.unitStatusLabel || 'Unavailable')
+                            : '<i class="bi bi-lock-fill" aria-hidden="true"></i> Occupied';
                         row.appendChild(badge);
                     }
                     const actions = document.createElement('div');
@@ -1165,9 +1256,13 @@
                     .then((res) => res.ok ? res.json() : null)
                     .then((data) => {
                         if (!data || !data.units) return;
+                        const prevOpenIds = new Set(catalogUnits().filter((u) => u.open).map((u) => String(u.id)));
                         UNITS.forEach((unit) => {
                             const key = String(unit.id);
                             if (Array.isArray(data.units[key])) unit.ranges = data.units[key];
+                            if (data.unitStatuses && data.unitStatuses[key]) {
+                                Object.assign(unit, data.unitStatuses[key]);
+                            }
                         });
                         if (Array.isArray(data.exclusiveBusy)) {
                             EXCLUSIVE_BUSY.splice(0, EXCLUSIVE_BUSY.length, ...data.exclusiveBusy);
@@ -1175,11 +1270,26 @@
                         if (Array.isArray(data.fullResortDays)) {
                             FULL_RESORT.splice(0, FULL_RESORT.length, ...data.fullResortDays);
                         }
+                        if (data.activityUsage && typeof data.activityUsage === 'object') {
+                            Object.keys(ACTIVITY_USAGE).forEach((k) => delete ACTIVITY_USAGE[k]);
+                            Object.assign(ACTIVITY_USAGE, data.activityUsage);
+                        }
                         const catalog = catalogUnits();
+                        const newlyOccupied = catalog.filter((u) => !u.open && prevOpenIds.has(String(u.id)));
+                        if (newlyOccupied.length > 0 && state.inn) {
+                            const toast = $('liveSameDayToast');
+                            const toastText = $('liveSameDayToastText');
+                            if (toast && toastText) {
+                                const names = newlyOccupied.map((u) => u.name).join(', ');
+                                toastText.textContent = 'Live update: ' + names + ' just became occupied for ' + pretty(state.inn) + '. Other available rooms/cottages can still be booked.';
+                                toast.hidden = false;
+                            }
+                        }
                         const before = state.picked.length;
                         state.picked = state.picked.filter((id) => catalog.some((u) => String(u.id) === String(id) && u.open));
                         if (before !== state.picked.length && typeof paintBar === 'function') paintBar();
                         renderRooms();
+                        paintActivities();
                     })
                     .catch(() => {})
                     .finally(() => { liveAvailBusy = false; });
@@ -1221,7 +1331,26 @@
                     $(extraId).textContent = peso(extra);
                     $(rowId).hidden = extra <= 0;
                 });
-                const subtotal = Math.round((base + extra) * 100) / 100;
+                const grossSubtotal = Math.round((base + extra) * 100) / 100;
+                let discountAmt = 0;
+                const discSel = $('bookDiscountSelect');
+                const discOpt = discSel?.selectedOptions?.[0];
+                if (discOpt && discOpt.value) {
+                    const minAmt = parseFloat(discOpt.dataset.min || '0') || 0;
+                    const val = parseFloat(discOpt.dataset.value || '0') || 0;
+                    if (grossSubtotal >= minAmt) {
+                        discountAmt = discOpt.dataset.type === 'fixed'
+                            ? Math.min(grossSubtotal, val)
+                            : Math.round(grossSubtotal * (Math.min(100, val) / 100) * 100) / 100;
+                    }
+                }
+                const discRow = $('reviewDiscountRow');
+                if (discRow) {
+                    discRow.hidden = discountAmt <= 0;
+                    if ($('reviewDiscountLabel')) $('reviewDiscountLabel').textContent = discOpt?.dataset.label ? ('Discount (' + discOpt.dataset.label + ')') : 'Discount';
+                    if ($('reviewDiscount')) $('reviewDiscount').textContent = '-' + peso(discountAmt);
+                }
+                const subtotal = Math.max(0, Math.round((grossSubtotal - discountAmt) * 100) / 100);
                 let grandTotal = subtotal;
                 if (BOOKING_TAX.active && BOOKING_TAX.rate > 0) {
                     let taxable = subtotal;
@@ -1241,10 +1370,18 @@
                 }
                 $('reviewTotal').textContent = peso(grandTotal);
                 total.textContent = peso(grandTotal);
+                const downPctVal = Number(@json((int) (\App\Support\BookingRules::downPaymentEnabled() ? \App\Support\BookingRules::downPaymentPercent() : 0)));
+                if ($('reviewDownAmt') && downPctVal > 0) {
+                    $('reviewDownAmt').textContent = peso(Math.round(grandTotal * downPctVal) / 100);
+                }
+                if ($('reviewFullAmt')) {
+                    $('reviewFullAmt').textContent = peso(grandTotal);
+                }
                 document.querySelectorAll('#activityPicks .lp-act-card').forEach(paintActCard);
                 paintPickBar();
                 if (typeof refreshPayQuote === 'function') refreshPayQuote($('lpBookForm'));
             }
+            $('bookDiscountSelect')?.addEventListener('change', refreshActivityTotal);
             const ACTIVITY_USAGE = @json((object) ($activityUsage ?? []));
             function activitySpotsLeft(row, day) {
                 const limit = Number(row.dataset.limit || 0);

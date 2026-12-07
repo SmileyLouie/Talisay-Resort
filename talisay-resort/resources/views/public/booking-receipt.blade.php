@@ -165,6 +165,7 @@
     $payStatus = $pay?->status ?? 'pending';
     $methodLabel = match ($pay?->gateway) {
         'gcash' => 'GCash',
+        'gotyme' => 'GoTyme',
         'card' => 'Card',
         'cash' => 'Cash on arrival',
         default => ucfirst((string) ($pay?->gateway ?? '—')),
@@ -188,8 +189,8 @@
         ? trim(($booking->accommodationUnit->variant_label ?? '').' '.($booking->accommodationUnit->type_label ?? ''))
         : '';
     $stayLabel = $booking->isHourly()
-        ? ($booking->checkInDate()->format('M/j/y').' · '.$booking->time_slot)
-        : ($booking->checkInDate()->format('M/j/y').' – '.$booking->checkOutDate()->format('M/j/y').' · '.($booking->nights_count ?? 1).' '.(($booking->nights_count ?? 1) === 1 ? 'night' : 'nights'));
+        ? ($booking->checkInDate()->format('m/d/Y').' · '.$booking->time_slot)
+        : ($booking->checkInDate()->format('m/d/Y').' – '.$booking->checkOutDate()->format('m/d/Y').' · '.($booking->nights_count ?? 1).' '.(($booking->nights_count ?? 1) === 1 ? 'night' : 'nights'));
     $hasProofSubmitted = $pay && ((bool) $pay->proof_path || trim((string) ($pay->transaction_id ?? '')) !== '');
     $isFullPaidSubmitted = $hasProofSubmitted && (($pay->metadata['payment_plan'] ?? 'full') !== 'down') && $balance <= 0.009;
     $canContinuePay = $pay
@@ -267,10 +268,15 @@
                 <div class="rc-card {{ $paidOk ? 'is-ok' : 'is-sky' }}">
                     <span class="rc-ico"><i class="bi {{ $paidOk ? 'bi-patch-check-fill' : 'bi-wallet2' }}"></i></span>
                     <span class="rc-kicker">Payment</span>
+                    @php
+                        $cov = $booking->paymentCoverageStatus();
+                        $tim = $booking->paymentTimingStatus();
+                    @endphp
                     <div class="rc-facts">
                         <div class="rc-fact"><strong>Method</strong><span>{{ $methodLabel }}</span></div>
-                        <div class="rc-fact"><strong>Status</strong><span>{{ ucfirst(str_replace('_', ' ', $payStatus)) }}</span></div>
-                        <div class="rc-fact" style="grid-column: 1 / -1;"><strong>Transaction</strong><span>{{ $pay?->transaction_id ?: '—' }}</span></div>
+                        <div class="rc-fact"><strong>Payment Status</strong><span>{{ $cov['label'] }} · {{ $tim['label'] }}</span></div>
+                        <div class="rc-fact"><strong>Verification</strong><span>{{ ucfirst(str_replace('_', ' ', $payStatus)) }}</span></div>
+                        <div class="rc-fact"><strong>Transaction</strong><span>{{ $pay?->transaction_id ?: '—' }}</span></div>
                     </div>
                 </div>
 
@@ -336,12 +342,12 @@
                     <div class="rc-totals">
                         <div class="row"><span>Subtotal</span><span>₱{{ number_format($subtotalBase, 2) }}</span></div>
                         @if($discountAmt > 0)
-                            <div class="row"><span>Discount</span><span>-₱{{ number_format($discountAmt, 2) }}</span></div>
+                            <div class="row"><span>Discount{{ $booking->discount_label ? ' ('.$booking->discount_label.')' : '' }}</span><span>-₱{{ number_format($discountAmt, 2) }}</span></div>
                         @endif
                         @if($taxAmt > 0)
-                            <div class="row"><span>VATable sales</span><span>₱{{ number_format($taxableAmt, 2) }}</span></div>
+                            <div class="row"><span>VATable sales <small style="color:#94a3b8;font-weight:500;">({{ $taxPricing === 'inclusive' ? 'Total ÷ '.number_format(1 + ($taxRateVal / 100), 2) : 'Subtotal' }})</small></span><span>₱{{ number_format($taxableAmt, 2) }}</span></div>
                             <div class="row">
-                                <span>{{ $taxSnap['name'] ?? 'VAT' }} ({{ $taxRateLabel }}%){{ $taxIncludedLabel }}</span>
+                                <span>{{ $taxSnap['name'] ?? 'VAT' }} ({{ $taxRateLabel }}% of VATable sales){{ $taxIncludedLabel }}</span>
                                 <span>₱{{ number_format($taxAmt, 2) }}</span>
                             </div>
                         @endif

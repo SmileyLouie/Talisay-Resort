@@ -35,7 +35,7 @@
         <div class="rpt-panel-head"><h2>{{ __('System settings') }}</h2></div>
         <p>{{ __('Resort profile and legacy tax tab remain available under Settings.') }}</p>
         @if(auth()->user()->isAdmin())
-            <a href="{{ route('settings.index', ['tab' => 'tax']) }}" class="btn-secondary-clean">{{ __('Settings · Tax tab') }}</a>
+            <a href="{{ route('maintenance.section', 'vat') }}" class="btn-secondary-clean">{{ __('VAT / Tax Maintenance') }}</a>
         @endif
     </section>
 </div>

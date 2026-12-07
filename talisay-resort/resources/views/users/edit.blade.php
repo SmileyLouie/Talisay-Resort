@@ -104,13 +104,13 @@
                         <div class="col-md-6">
                             <div class="bg-gray-50 rounded-lg p-3 text-sm">
                                 <p class="text-gray-400 text-xs mb-1 uppercase tracking-wider">Joined</p>
-                                <p class="font-semibold text-gray-700 mb-0">{{ $user->created_at->format('F d, Y') }}</p>
+                                <p class="font-semibold text-gray-700 mb-0">{{ $user->created_at->format('m/d/Y') }}</p>
                             </div>
                         </div>
                         <div class="col-md-6">
                             <div class="bg-gray-50 rounded-lg p-3 text-sm">
                                 <p class="text-gray-400 text-xs mb-1 uppercase tracking-wider">Last Updated</p>
-                                <p class="font-semibold text-gray-700 mb-0">{{ $user->updated_at->format('F d, Y') }}</p>
+                                <p class="font-semibold text-gray-700 mb-0">{{ $user->updated_at->format('m/d/Y') }}</p>
                             </div>
                         </div>
                     </div>

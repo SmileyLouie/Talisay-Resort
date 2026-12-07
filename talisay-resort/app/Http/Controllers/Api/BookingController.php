@@ -217,6 +217,13 @@ class BookingController extends Controller
             return response()->json(['error' => $e->getMessage()], 409);
         }
 
+        if (PaymentMethod::isCard($request->input('payment_method')) && ! $request->hasFile('proof_image') && ! $request->filled('reference_number')) {
+            if ($cardPayment = $booking->payment()->first()) {
+                $this->bookings->completeCardPayment($cardPayment, $request->input('card_last_four'), $user->name);
+            }
+            $booking->refresh();
+        }
+
         AuditLog::log('booking_created_by_tourist', $booking, null, $booking->toArray());
 
         NotificationModel::notifyUser(
@@ -231,17 +238,20 @@ class BookingController extends Controller
             'booking',
             'New Reservation Received',
             $booking->isHourly()
-                ? "{$user->name} reserved {$unit->unit_number} on " . $booking->checkInDate()->format('M d, Y') . " {$booking->time_slot} (Ref: {$booking->reference_no})."
-                : "{$user->name} reserved {$unit->unit_number} from " . $booking->checkInDate()->format('M d') . ' to ' . $booking->checkOutDate()->format('M d, Y') . " (Ref: {$booking->reference_no}).",
+                ? "{$user->name} reserved {$unit->unit_number} on " . $booking->checkInDate()->format('m/d/Y') . " {$booking->time_slot} (Ref: {$booking->reference_no})."
+                : "{$user->name} reserved {$unit->unit_number} from " . $booking->checkInDate()->format('m/d/Y') . ' to ' . $booking->checkOutDate()->format('m/d/Y') . " (Ref: {$booking->reference_no}).",
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
         $booking->load(['accommodationUnit', 'payment', 'activities']);
+        $cardSettled = PaymentMethod::isCard($request->input('payment_method')) && $booking->payment?->status === 'success';
 
         return response()->json([
             'booking' => $this->withPaymentState($booking),
-            'checkout_url' => $this->checkoutUrlFor($booking),
-            'message' => 'Booking created successfully. Please proceed to payment.',
+            'checkout_url' => $cardSettled ? null : $this->checkoutUrlFor($booking),
+            'message' => $cardSettled
+                ? 'Booking confirmed! Your Card payment was automatically credited to the Admin Card (Ref: '.$booking->payment->transaction_id.').'
+                : 'Booking created successfully. Please proceed to payment.',
         ], 201);
     }
 
@@ -284,6 +294,13 @@ class BookingController extends Controller
             return response()->json(['error' => $e->getMessage()], 409);
         }
 
+        if (PaymentMethod::isCard($request->payment_method) && ! $request->hasFile('proof_image') && ! $request->filled('reference_number')) {
+            if ($cardPayment = $booking->payment()->first()) {
+                $this->bookings->completeCardPayment($cardPayment, $request->input('card_last_four'), $user->name);
+            }
+            $booking->refresh();
+        }
+
         AuditLog::log('special_resort_booking_requested', $booking, null, $booking->toArray());
 
         NotificationModel::notifyUser(
@@ -296,16 +313,19 @@ class BookingController extends Controller
         NotificationModel::notifyAdminsAndStaff(
             'booking',
             'New Exclusive Resort Booking Request',
-            "{$user->name} requested exclusive full-resort booking for {$booking->checkInDate()->format('M d')} to {$booking->checkOutDate()->format('M d, Y')} ({$booking->nights_count} nights).",
+            "{$user->name} requested exclusive full-resort booking for {$booking->checkInDate()->format('m/d/Y')} to {$booking->checkOutDate()->format('m/d/Y')} ({$booking->nights_count} nights).",
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
         $booking->load(['accommodationUnit', 'payment', 'activities']);
+        $cardSettled = PaymentMethod::isCard($request->payment_method) && $booking->payment?->status === 'success';
 
         return response()->json([
             'booking' => $this->withPaymentState($booking),
-            'checkout_url' => $this->checkoutUrlFor($booking),
-            'message' => 'Exclusive full-resort request submitted. Management will review it.',
+            'checkout_url' => $cardSettled ? null : $this->checkoutUrlFor($booking),
+            'message' => $cardSettled
+                ? 'Exclusive full-resort request submitted and Card payment credited to the Admin Card (Ref: '.$booking->payment->transaction_id.'). Management will review your dates.'
+                : 'Exclusive full-resort request submitted. Management will review it.',
         ], 201);
     }
 
@@ -415,8 +435,9 @@ class BookingController extends Controller
 
         $request->validate(['cancellation_reason' => 'nullable|string|max:255']);
 
-        if (!in_array($booking->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID], true)) {
-            return response()->json(['error' => 'Only pending or paid reservations can be cancelled.'], 422);
+        $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
+        if (! $check['allowed']) {
+            return response()->json(['error' => $check['reason'] ?? 'This reservation can no longer be cancelled.'], 422);
         }
 
         $booking = $this->bookings->cancel($booking, $request->cancellation_reason, 'booking_cancelled_by_tourist');
@@ -489,7 +510,9 @@ class BookingController extends Controller
             return response()->json(['ok' => false, 'error' => $e->getMessage()], 409);
         }
 
-        if ($extension->payment && PaymentMethod::needsProof($request->input('payment_method', $extension->payment->gateway))) {
+        if ($extension->payment && PaymentMethod::isCard($request->input('payment_method', $extension->payment->gateway)) && ! $request->hasFile('proof_image') && ! $request->filled('reference_number')) {
+            $this->bookings->completeCardPayment($extension->payment, $request->input('card_last_four'), $request->user()?->name);
+        } elseif ($extension->payment && (PaymentMethod::needsProof($request->input('payment_method', $extension->payment->gateway)) || (PaymentMethod::isCard($request->input('payment_method', $extension->payment->gateway)) && ($request->hasFile('proof_image') || $request->filled('reference_number'))))) {
             $updates = [];
             if ($request->hasFile('proof_image')) {
                 $updates['proof_path'] = $request->file('proof_image')->store('payments', 'public');
@@ -598,9 +621,13 @@ class BookingController extends Controller
             return response()->json(['ok' => false, 'error' => $e->getMessage()], 409);
         }
 
+        if ($schedule->payment && PaymentMethod::isCard($request->input('payment_method', $schedule->payment->gateway)) && ! $request->hasFile('proof_image') && ! $request->filled('reference_number')) {
+            $this->bookings->completeCardPayment($schedule->payment, $request->input('card_last_four'), $request->user()?->name);
+        }
+
         return response()->json([
             'ok' => true,
-            'schedule_request' => $schedule->load(['payment', 'unit']),
+            'schedule_request' => $schedule->fresh()->load(['payment', 'unit']),
             'message' => 'Schedule request submitted.',
         ], 201);
     }

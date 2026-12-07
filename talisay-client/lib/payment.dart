@@ -6,12 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:talisay_client/config.dart';
 import 'package:talisay_client/repository.dart';
 import 'package:talisay_client/theme.dart';
 import 'package:talisay_client/web_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 final _money = NumberFormat.currency(symbol: '₱', decimalDigits: 2);
-final _longDay = DateFormat('MMM/d/yy');
+final _longDay = DateFormat('MM/dd/yyyy');
 
 const _required = Color(0xFFDC2626);
 
@@ -268,11 +270,20 @@ Future<void> continueAfterBooking(
     return;
   }
 
+  final isPaid = payment?['status']?.toString() == 'success' || step == 'paid';
+  final txId = payment?['transaction_id']?.toString() ?? '';
+  final shownTitle = isPaid ? 'Card Payment Confirmed' : doneTitle;
+  final shownMessage = isPaid
+      ? (result['message']?.toString().isNotEmpty == true
+          ? result['message'].toString()
+          : 'Reference ${booking['reference_no'] ?? ''}. Your card payment${txId.isNotEmpty ? ' ($txId)' : ''} was automatically processed and credited to the Resort Admin Card.')
+      : doneMessage.replaceAll('{ref}', booking['reference_no']?.toString() ?? '');
+
   await showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
-      title: Text(doneTitle),
-      content: Text(doneMessage.replaceAll('{ref}', booking['reference_no']?.toString() ?? '')),
+      title: Text(shownTitle),
+      content: Text(shownMessage),
       actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
     ),
   );
@@ -451,7 +462,7 @@ class _ConfirmPaymentPageState extends State<ConfirmPaymentPage> with WidgetsBin
                           inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(11)],
                           decoration: const InputDecoration(
                             labelText: 'Your GCash mobile number',
-                            hintText: '09171230001',
+                            hintText: 'Mobile number',
                             prefixIcon: Icon(Icons.phone_android_rounded, size: 19),
                           ),
                         ),
@@ -765,13 +776,18 @@ class _ConfirmPaymentPageState extends State<ConfirmPaymentPage> with WidgetsBin
     final number = _state['account_number']?.toString().trim() ?? '';
     final gcashQrUrl = _state['gcash_qr_url']?.toString().trim() ?? '';
     final qr = _state['qr_url']?.toString() ?? '';
-    final fallbackPayload = [
-      'Talisay Beach Resort',
-      'GCash: ${number.isEmpty ? '09631180498' : number}',
-      'Name: ${name.isEmpty ? 'LOUIE JAY CALACAT' : name}',
-      'Amount: PHP ${_due.toStringAsFixed(2)}',
-      if (_ref.isNotEmpty) 'Ref: $_ref',
-    ].join('\n');
+    final methodLabel = _state['method_name']?.toString().trim().isNotEmpty == true
+        ? _state['method_name'].toString().trim()
+        : (_isGcash ? 'GCash' : 'Payment');
+    final gatewayCode = (_payment?['gateway']?.toString().toLowerCase() ?? '') == 'gotyme' ? 'gotyme' : 'gcash';
+    final fallbackPayload = Uri.parse('${AppConfig.apiBase}/pay/open/$gatewayCode').replace(
+      queryParameters: {
+        'amount': _due.toStringAsFixed(2),
+        'number': number.isEmpty ? '09631180498' : number,
+        'name': name.isEmpty ? 'LOUIE JAY CALACAT' : name,
+        if (_ref.isNotEmpty) 'ref': _ref,
+      },
+    ).toString();
 
     return _Card(
       title: _isGcash
@@ -864,10 +880,49 @@ class _ConfirmPaymentPageState extends State<ConfirmPaymentPage> with WidgetsBin
             ),
           ),
           const SizedBox(height: 12),
+        ] else ...[
+          Center(
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: QrImageView(
+                data: fallbackPayload,
+                size: 168,
+                padding: EdgeInsets.zero,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
         ],
         _CopyRow(label: 'Account number', value: number.isEmpty ? '09631180498' : number, copy: true),
         _CopyRow(label: 'Account name', value: name.isEmpty ? 'LOUIE JAY CALACAT' : name),
         _CopyRow(label: 'Exact amount', value: _money.format(_due), copy: true, copyValue: _due.toStringAsFixed(2)),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () async {
+              final numToCopy = number.isEmpty ? '09631180498' : number;
+              await Clipboard.setData(ClipboardData(text: numToCopy));
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('$methodLabel number ($numToCopy) copied! Opening $methodLabel app…')),
+                );
+              }
+              final schemeUri = Uri.parse(gatewayCode == 'gotyme' ? 'gotyme://' : 'gcash://');
+              try {
+                if (await launchUrl(schemeUri, mode: LaunchMode.externalApplication)) return;
+              } catch (_) {}
+              await launchUrl(Uri.parse(fallbackPayload), mode: LaunchMode.externalApplication);
+            },
+            icon: const Icon(Icons.open_in_new_rounded, size: 17),
+            label: Text('Open $methodLabel App on Phone', style: const TextStyle(fontWeight: FontWeight.w800)),
+          ),
+        ),
         if (!_isGcash && (_state['instructions'] ?? '').toString().trim().isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(_state['instructions'].toString(), style: const TextStyle(fontSize: 12.5, height: 1.4, color: ResortTheme.muted)),

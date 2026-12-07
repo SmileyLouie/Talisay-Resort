@@ -29,8 +29,8 @@ function markRequiredStars(root) {
         mark.textContent = '*';
 
         // Prefer an existing title wrapper so grid/flex labels keep "*" on the same line.
-        const title = label.querySelector(':scope > .lp-field-label, :scope > .lp-pay-option-copy > strong, :scope > span:not(.req-star)');
-        if (title && !title.matches('small, input, select, textarea, button, a, i')) {
+        const title = label.querySelector(':scope > .lp-field-label, :scope > .lp-pay-option-copy > strong, :scope > span:not(.req-star):not(.hint)');
+        if (title && !title.matches('small, input, select, textarea, button, a, i, .hint')) {
             title.appendChild(document.createTextNode(' '));
             title.appendChild(mark);
             return;
@@ -39,13 +39,13 @@ function markRequiredStars(root) {
         // Wrap leading text + star so CSS grid labels don't put "*" on its own row.
         const nodes = [];
         for (const node of Array.from(label.childNodes)) {
-            if (node.nodeType === Node.ELEMENT_NODE && node.matches('input, select, textarea, small, button, .lp-pay-wallet-list, .lp-pay-online')) break;
+            if (node.nodeType === Node.ELEMENT_NODE && node.matches('input, select, textarea, small, button, .lp-pay-wallet-list, .lp-pay-online, .hint')) break;
             if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() === '' && nodes.length === 0) continue;
             if (node.nodeType === Node.ELEMENT_NODE && node.matches('i.bi') && nodes.length === 0) {
                 nodes.push(node);
                 continue;
             }
-            if (node.nodeType === Node.TEXT_NODE || (node.nodeType === Node.ELEMENT_NODE && !node.matches('input, select, textarea, small, button'))) {
+            if (node.nodeType === Node.TEXT_NODE || (node.nodeType === Node.ELEMENT_NODE && !node.matches('input, select, textarea, small, button, .hint'))) {
                 nodes.push(node);
                 if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() !== '') break;
                 continue;

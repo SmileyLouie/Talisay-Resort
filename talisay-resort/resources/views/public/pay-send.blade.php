@@ -128,6 +128,10 @@
                                             <i class="bi bi-qr-code-scan"></i> Pay with GCash Now (Open Screen) <i
                                                 class="bi bi-box-arrow-up-right"></i>
                                         </a>
+                                        <a href="{{ route('wallet.app.launch', ['method' => 'gcash', 'amount' => $amount, 'number' => $account['number'], 'name' => $account['name'], 'ref' => $refs]) }}" target="_blank" rel="noopener"
+                                            style="display:inline-flex;align-items:center;justify-content:center;gap:8px;background:rgba(255,255,255,.22);color:#fff;border:1px solid rgba(255,255,255,.45);font-weight:800;font-size:.82rem;padding:10px 14px;border-radius:12px;text-decoration:none;">
+                                            <i class="bi bi-phone-fill"></i> Open GCash App on Phone <i class="bi bi-box-arrow-up-right"></i>
+                                        </a>
                                         <button type="button" class="lp-paysend-copy" data-copy="{{ $localGcash['checkout_url'] }}"
                                             style="background:rgba(255,255,255,.16);color:#fff;border:1px solid rgba(255,255,255,.32);border-radius:10px;padding:7px 12px;font-size:.74rem;font-weight:700;cursor:pointer;">
                                             <i class="bi bi-link-45deg"></i> Copy QR Payment Link
@@ -148,8 +152,31 @@
                             <img src="{{ $qr }}" alt="{{ $methodName }} QR code of {{ $account['name'] }}" class="lp-paysend-qr">
                             <p class="lp-paysend-tip">Scan this QR code in your {{ $methodName }} app, or send to the number below.
                             </p>
+                            @if(in_array($payment->gateway, ['gcash', 'gotyme'], true))
+                                @php
+                                    $scannableLaunch = rtrim(\App\Support\PortalSites::mobileScannableBase(), '/').route('wallet.app.launch', ['method' => $payment->gateway, 'amount' => $amount, 'number' => $account['number'], 'name' => $account['name'], 'ref' => $refs], false);
+                                @endphp
+                                <div style="margin:10px 0 14px;">
+                                    <a href="{{ $scannableLaunch }}" target="_blank" rel="noopener" class="lp-btn lp-btn-navy" style="width:100%;justify-content:center;">
+                                        <i class="bi bi-phone-fill"></i> Open {{ $methodName }} App <i class="bi bi-box-arrow-up-right"></i>
+                                    </a>
+                                </div>
+                            @endif
                         @else
-                            <p class="lp-paysend-tip">Send the money in your {{ $methodName }} app to this account.</p>
+                            @if(in_array($payment->gateway, ['gcash', 'gotyme'], true))
+                                @php
+                                    $walletLaunchLink = rtrim(\App\Support\PortalSites::mobileScannableBase(), '/').route('wallet.app.launch', ['method' => $payment->gateway, 'amount' => $amount, 'number' => $account['number'], 'name' => $account['name'], 'ref' => $refs], false);
+                                @endphp
+                                <div style="background:#f8fafc;border:1.5px solid #bae6fd;border-radius:16px;padding:16px;text-align:center;margin:10px 0 14px;">
+                                    <div id="localGcashQrBox" data-qr-url="{{ $walletLaunchLink }}" style="width:200px;height:200px;margin:0 auto 10px;display:flex;align-items:center;justify-content:center;background:#fff;padding:10px;border-radius:12px;border:1px solid #e2e8f0;"></div>
+                                    <p style="margin:0 0 10px;font-size:.78rem;color:#334155;">Scan this QR code with your phone camera to automatically open the <strong>{{ $methodName }}</strong> app.</p>
+                                    <a href="{{ $walletLaunchLink }}" target="_blank" rel="noopener" class="lp-btn lp-btn-navy" style="width:100%;justify-content:center;">
+                                        <i class="bi bi-box-arrow-up-right"></i> Open {{ $methodName }} App
+                                    </a>
+                                </div>
+                            @else
+                                <p class="lp-paysend-tip">Send the money in your {{ $methodName }} app to this account.</p>
+                            @endif
                         @endif
                         <dl class="lp-paysend-details">
                             <div>
@@ -178,7 +205,7 @@
                         @endif
                         @if($singleGcashQr)
                             @if($holdEnds)
-                                <p class="lp-paysend-tip" style="margin-top:10px;">Your dates are held until <strong>{{ $holdEnds->format('M/j/y · g:i A') }}</strong>. Complete payment before then or the booking is released.</p>
+                                <p class="lp-paysend-tip" style="margin-top:10px;">Your dates are held until <strong>{{ $holdEnds->format('m/d/Y · g:i A') }}</strong>. Complete payment before then or the booking is released.</p>
                             @endif
                             <div style="margin-top:14px;">
                                 <a href="{{ route('tourist.bookings') }}" class="lp-btn lp-btn-outline" style="width:100%;justify-content:center;">View my bookings <i class="bi bi-arrow-right"></i></a>
@@ -242,7 +269,7 @@
                             </div>
                         @endif
                         @if($holdEnds)
-                            <p class="lp-paysend-tip">Your dates are held until <strong>{{ $holdEnds->format('M/j/y · g:i A') }}</strong>. Complete payment before then or the booking is released.</p>
+                            <p class="lp-paysend-tip">Your dates are held until <strong>{{ $holdEnds->format('m/d/Y · g:i A') }}</strong>. Complete payment before then or the booking is released.</p>
                         @endif
                     <p class="lp-paysend-tip">Fields marked <span class="req-star" aria-hidden="true">*</span> are required. {{ $viaXendit ? 'The system checks them with Xendit before your payment is marked successful.' : 'Manual uploads are confirmed after the resort verifies the receipt.' }}</p>
 

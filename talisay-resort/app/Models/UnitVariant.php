@@ -47,31 +47,39 @@ class UnitVariant extends Model
 
     public static function labelFor(?string $slug): string
     {
-        $slug = (string) $slug;
+        $slug = trim((string) $slug);
+        if ($slug === '') {
+            return '';
+        }
+        if (static::ready()) {
+            $label = static::query()->where('slug', $slug)->value('label');
+
+            return $label !== null ? (string) $label : '';
+        }
         if ($slug === 'premium') {
             return 'Deluxe';
         }
         if ($slug === 'normal') {
             return 'Normal';
         }
-        if (! static::ready()) {
-            return $slug !== '' ? Str::headline($slug) : '';
-        }
 
-        return static::query()->where('slug', $slug)->value('label') ?: Str::headline($slug);
+        return Str::headline($slug);
     }
 
     public static function isDeluxe(?string $slug): bool
     {
-        $slug = (string) $slug;
+        $slug = trim((string) $slug);
+        if ($slug === '') {
+            return false;
+        }
+        if (static::ready()) {
+            return (bool) static::query()->where('slug', $slug)->value('is_deluxe');
+        }
         if ($slug === 'premium') {
             return true;
         }
-        if (! static::ready()) {
-            return (bool) preg_match('/deluxe|premium/i', $slug);
-        }
 
-        return (bool) static::query()->where('slug', $slug)->value('is_deluxe');
+        return (bool) preg_match('/deluxe|premium/i', $slug);
     }
 
     public static function activeSlugs(?string $kind = null): array

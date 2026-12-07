@@ -31,6 +31,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'nights_count',                     // Number of nights for multi-day bookings
     'stay_type',                        // 'night' or 'hour'
     'hours_count',                      // Length of an hourly stay
+    'extra_hours',                      // Extra hours granted via admin time extension
     'hour_start',                       // Start time of an hourly stay, HH:MM
     'time_slot',                        // Optional time slot string (e.g., '08:00 AM - 05:00 PM')
     'effective_check_in_time',          // Approved early check-in HH:MM (nullable)
@@ -50,6 +51,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'total_amount',                     // Total price in PHP
     'subtotal_amount',
     'discount_amount',
+    'discount_id',
+    'discount_label',
     'taxable_amount',
     'tax_amount',
     'tax_registration_type',
@@ -133,7 +136,11 @@ class Booking extends Model
 
     public static function occasions(): array
     {
-        $raw = (string) SystemSetting::get('exclusive_occasions', '');
+        $setting = SystemSetting::where('key', 'exclusive_occasions')->first();
+        if (! $setting) {
+            return self::EXCLUSIVE_OCCASIONS;
+        }
+        $raw = (string) $setting->value;
         $lines = collect(preg_split('/\r\n|\r|\n/', $raw))
             ->map(fn ($line) => trim((string) $line))
             ->filter()
@@ -141,7 +148,7 @@ class Booking extends Model
             ->values()
             ->all();
 
-        return $lines !== [] ? $lines : self::EXCLUSIVE_OCCASIONS;
+        return $lines;
     }
 
     public function activities()
@@ -861,5 +868,97 @@ class Booking extends Model
             ->unique(fn ($range) => $range['check_in'].'|'.$range['check_out'])
             ->values()
             ->all();
+    }
+
+    public function discount()
+    {
+        return $this->belongsTo(Discount::class);
+    }
+
+    /**
+     * Customer-facing payment coverage status: Fully Paid, 50% Downpayment, or Unpaid.
+     *
+     * @return array{key: string, label: string, paid: float, balance: float, percent: int}
+     */
+    public function paymentCoverageStatus(): array
+    {
+        $total = round((float) $this->total_amount, 2);
+        $payment = $this->payment;
+        $meta = is_array($payment?->metadata) ? $payment->metadata : [];
+        $plan = (string) ($meta['payment_plan'] ?? 'full');
+        $downPct = (int) ($meta['down_payment_percent'] ?? \App\Support\BookingRules::downPaymentPercent() ?: 50);
+
+        $paid = 0.0;
+        if ($payment && in_array($payment->status, ['success', 'paid'], true)) {
+            $paid = round((float) $payment->amountCollected(), 2);
+        } elseif (in_array($this->status, [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED], true) && ! $payment) {
+            $paid = $total;
+        }
+
+        $balance = round(max(0, $total - $paid), 2);
+        if ($payment && isset($meta['balance']) && (float) $meta['balance'] > 0 && $paid < $total - 0.01) {
+            $balance = round((float) $meta['balance'], 2);
+        }
+
+        if ($total > 0 && $paid >= $total - 0.01) {
+            return [
+                'key' => 'fully_paid',
+                'label' => 'Fully Paid',
+                'paid' => $paid,
+                'balance' => 0.0,
+                'percent' => 100,
+            ];
+        }
+
+        if ($plan === 'down' || ($paid > 0.01 && $balance > 0.01)) {
+            $pct = $total > 0 && $paid > 0 ? (int) round(($paid / $total) * 100) : $downPct;
+            $labelPct = $pct > 0 ? $pct : $downPct;
+
+            return [
+                'key' => 'downpayment',
+                'label' => $labelPct.'% Downpayment',
+                'paid' => $paid,
+                'balance' => $balance,
+                'percent' => $labelPct,
+            ];
+        }
+
+        return [
+            'key' => 'unpaid',
+            'label' => 'Unpaid',
+            'paid' => 0.0,
+            'balance' => $total,
+            'percent' => 0,
+        ];
+    }
+
+    /**
+     * Customer-facing payment timing status: Pay Now vs Pay Later.
+     *
+     * @return array{key: string, label: string}
+     */
+    public function paymentTimingStatus(): array
+    {
+        $payment = $this->payment;
+        $meta = is_array($payment?->metadata) ? $payment->metadata : [];
+        $coverage = $this->paymentCoverageStatus();
+
+        if (! $payment) {
+            return ['key' => 'pay_later', 'label' => 'Pay Later'];
+        }
+
+        if ($payment->is_cash_on_arrival || $payment->gateway === 'cash' || ($meta['pay_timing'] ?? '') === 'pay_later') {
+            return ['key' => 'pay_later', 'label' => 'Pay Later'];
+        }
+
+        if ($coverage['key'] === 'downpayment' && $coverage['balance'] > 0.01) {
+            return ['key' => 'pay_later', 'label' => 'Pay Later (Balance)'];
+        }
+
+        if ($payment->status === 'pending' && ! $payment->proof_path && ! $payment->guestReference()) {
+            return ['key' => 'pay_later', 'label' => 'Pay Later'];
+        }
+
+        return ['key' => 'pay_now', 'label' => 'Pay Now'];
     }
 }

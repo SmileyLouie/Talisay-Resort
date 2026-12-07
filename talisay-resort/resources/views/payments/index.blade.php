@@ -23,6 +23,10 @@
     </div>
     @if(auth()->user()->isAdmin())
     <div class="res-head-actions">
+        <a href="{{ route('settings.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
+            <i class="bi bi-shield-check"></i>
+            <span>{{ __('Downpayment policy') }}</span>
+        </a>
         <a href="{{ route('maintenance.section', 'payments') }}" class="btn-secondary-clean">
             <i class="bi bi-wallet2"></i>
             <span>{{ __('Payment methods') }}</span>
@@ -30,6 +34,20 @@
     </div>
     @endif
 </div>
+
+@if(\App\Support\BookingRules::downPaymentEnabled())
+<div class="mb-4 rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div class="text-xs text-sky-900">
+        <strong class="text-slate-900"><i class="bi bi-shield-check text-sky-600 me-1"></i>{{ \App\Support\BookingRules::downPaymentPolicyTitle() }} ({{ \App\Support\BookingRules::downPaymentPercent() }}%):</strong>
+        <span class="text-slate-700">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</span>
+    </div>
+    @if(auth()->user()->isAdmin())
+    <a href="{{ route('settings.index', ['tab' => 'downpayment']) }}" class="text-xs font-bold text-sky-700 hover:text-sky-900 no-underline whitespace-nowrap">
+        <i class="bi bi-pencil-square me-1"></i>{{ __('Edit in Settings') }}
+    </a>
+    @endif
+</div>
+@endif
 
 <div class="unit-stats pay-stats" data-live-region="payment-stats">
     <div>
@@ -219,7 +237,7 @@
                         @endswitch
                     </td>
                     <td>
-                        {{ $payment->created_at->format('M/j/y') }}
+                        {{ $payment->created_at->format('m/d/Y') }}
                         <div class="res-note">{{ $payment->created_at->format('g:i A') }}</div>
                     </td>
                     <td class="text-end">

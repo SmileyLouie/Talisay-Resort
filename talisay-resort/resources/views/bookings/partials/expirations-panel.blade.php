@@ -48,11 +48,11 @@
                 <td>{{ $hold->unit?->unit_number ?? '—' }}</td>
                 <td>{{ str_replace('_', ' ', $hold->hold_type) }}</td>
                 <td>
-                    {{ $hold->hold_start?->format('M/j/y') }}
+                    {{ $hold->hold_start?->format('m/d/Y') }}
                     <div class="res-note">{{ $hold->hold_start?->format('g:i A') }}</div>
                 </td>
                 <td>
-                    {{ $hold->hold_expiration?->format('M/j/y') }}
+                    {{ $hold->hold_expiration?->format('m/d/Y') }}
                     <div class="res-note">{{ $hold->hold_expiration?->format('g:i A') }}</div>
                 </td>
                 <td class="font-mono text-xs">{{ $hold->status === 'active' ? sprintf('%d:%02d', intdiv($remaining, 60), $remaining % 60) : '—' }}</td>
@@ -102,11 +102,11 @@
                 <td>{{ $event->booking?->reference_no ?? '—' }}</td>
                 <td>{{ $event->extension_id ? '#'.$event->extension_id : '—' }}</td>
                 <td>
-                    {{ $event->expiration_deadline?->format('M/j/y') }}
+                    {{ $event->expiration_deadline?->format('m/d/Y') }}
                     <div class="res-note">{{ $event->expiration_deadline?->format('g:i A') }}</div>
                 </td>
                 <td>
-                    {{ $event->expired_at?->format('M/j/y') }}
+                    {{ $event->expired_at?->format('m/d/Y') }}
                     <div class="res-note">{{ $event->expired_at?->format('g:i A') }}</div>
                 </td>
                 <td><span class="res-note">{{ $event->release_reason }}</span></td>

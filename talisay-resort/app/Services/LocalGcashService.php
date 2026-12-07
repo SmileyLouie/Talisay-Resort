@@ -64,7 +64,7 @@ class LocalGcashService
     public function checkoutUrl(Payment $payment, ?Request $request = null): string
     {
         $token = $this->ensureToken($payment);
-        $base = $request ? rtrim($request->getSchemeAndHttpHost(), '/') : rtrim((string) url('/'), '/');
+        $base = \App\Support\PortalSites::mobileScannableBase($request);
 
         return $base.'/gcash/pay/'.$token;
     }
@@ -171,7 +171,7 @@ class LocalGcashService
             $account['number'] ?: PaymentMethod::DEFAULT_GCASH_NUMBER,
             $maskedMobile,
             $guestName,
-            $paidAt->format('M/j/y · g:i A')
+            $paidAt->format('m/d/Y · g:i A')
         );
 
         $meta = $payer->metadata ?? [];

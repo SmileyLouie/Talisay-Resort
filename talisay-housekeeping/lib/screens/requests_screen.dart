@@ -172,7 +172,8 @@ class _RequestsScreenState extends State<RequestsScreen> {
                           children: [
                             Expanded(
                               child: DropdownButtonFormField<String>(
-                                value: _statusOptions.any((e) => e.key == selectedStatus) ? selectedStatus : 'pending',
+                                key: ValueKey('hk_req_${reqId}_$selectedStatus'),
+                                initialValue: _statusOptions.any((e) => e.key == selectedStatus) ? selectedStatus : 'pending',
                                 isDense: true,
                                 decoration: InputDecoration(
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

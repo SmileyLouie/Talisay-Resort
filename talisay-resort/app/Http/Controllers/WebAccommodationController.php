@@ -19,7 +19,7 @@ class WebAccommodationController extends WebControllers
         if ($request->query('filter') === 'cottages') {
             $params = [];
             $variant = (string) $request->query('variant');
-            if (in_array($variant, array_merge(['normal', 'premium'], UnitVariant::activeSlugs('cottage')), true)) {
+            if ($variant !== '' && in_array($variant, UnitVariant::activeSlugs('cottage'), true)) {
                 $params['variant'] = $variant;
             }
 
@@ -38,7 +38,7 @@ class WebAccommodationController extends WebControllers
     {
         $unitVariants = UnitVariant::forKind($kind);
         $variant = $request->query('variant', 'all');
-        $allowed = array_merge(['all', 'normal', 'premium'], $unitVariants->pluck('slug')->all());
+        $allowed = array_merge(['all'], $unitVariants->pluck('slug')->all());
         if (! in_array($variant, $allowed, true)) {
             $variant = 'all';
         }
@@ -49,11 +49,7 @@ class WebAccommodationController extends WebControllers
             ->orderBy('unit_number');
 
         $query = clone $scoped;
-        if ($variant === 'normal') {
-            $query->normal();
-        } elseif ($variant === 'premium') {
-            $query->premium();
-        } elseif ($variant !== 'all') {
+        if ($variant !== 'all') {
             $query->where('variant', $variant);
         }
 
@@ -93,10 +89,11 @@ class WebAccommodationController extends WebControllers
     // ─── Admin: Store new unit ────────────────────────────────────────
     public function store(Request $request)
     {
+        $allowedVariants = $this->variantSlugs($request->input('unit_type'));
         $data = $request->validate([
             'unit_number'       => 'required|string|max:50',
             'unit_type'         => 'required|in:room,cottage',
-            'variant'           => ['required', Rule::in($this->variantSlugs($request->input('unit_type')))],
+            'variant'           => $allowedVariants !== [] ? ['required', Rule::in($allowedVariants)] : ['nullable', 'string', 'max:40'],
             'floor_area_sqm'    => 'nullable|numeric|min:1',
             'bed_configuration' => 'nullable|string|max:100',
             'max_adults'        => 'exclude_if:unit_type,cottage|required|integer|min:1|max:50',
@@ -144,7 +141,7 @@ class WebAccommodationController extends WebControllers
         $unit = AccommodationUnit::create([
             'unit_number'       => $data['unit_number'],
             'unit_type'         => $data['unit_type'],
-            'variant'           => $data['variant'],
+            'variant'           => (string) ($data['variant'] ?? ''),
             'floor_area_sqm'    => filled($data['floor_area_sqm'] ?? null) ? $data['floor_area_sqm'] : null,
             'bed_configuration' => $data['bed_configuration'] ?? null,
             'max_adults'        => $data['max_adults'],
@@ -170,10 +167,11 @@ class WebAccommodationController extends WebControllers
     // ─── Admin: Update unit ───────────────────────────────────────────
     public function update(Request $request, AccommodationUnit $accommodation)
     {
+        $allowedVariants = $this->variantSlugs($request->input('unit_type'), $accommodation->variant);
         $data = $request->validate([
             'unit_number'       => 'required|string|max:50',
             'unit_type'         => 'required|in:room,cottage',
-            'variant'           => ['required', Rule::in($this->variantSlugs($request->input('unit_type'), $accommodation->variant))],
+            'variant'           => $allowedVariants !== [] ? ['required', Rule::in($allowedVariants)] : ['nullable', 'string', 'max:40'],
             'floor_area_sqm'    => 'nullable|numeric|min:1',
             'bed_configuration' => 'nullable|string|max:100',
             'max_adults'        => 'exclude_if:unit_type,cottage|required|integer|min:1|max:50',
@@ -219,7 +217,7 @@ class WebAccommodationController extends WebControllers
         $accommodation->update([
             'unit_number'       => $data['unit_number'],
             'unit_type'         => $data['unit_type'],
-            'variant'           => $data['variant'],
+            'variant'           => (string) ($data['variant'] ?? ''),
             'floor_area_sqm'    => filled($data['floor_area_sqm'] ?? null) ? $data['floor_area_sqm'] : null,
             'bed_configuration' => $data['bed_configuration'] ?? null,
             'max_adults'        => $data['max_adults'],
@@ -243,7 +241,7 @@ class WebAccommodationController extends WebControllers
     }
 
     // ─── Admin: Delete unit ───────────────────────────────────────────
-    public function destroy(AccommodationUnit $accommodation)
+    public function destroy(Request $request, AccommodationUnit $accommodation)
     {
         $upcoming = $accommodation->bookings()
             ->whereIn('status', \App\Models\Booking::ACTIVE_STATUSES)
@@ -257,12 +255,22 @@ class WebAccommodationController extends WebControllers
                 ->with('error', "{$accommodation->unit_number} cannot be deleted while it has {$count} upcoming or ongoing ".($count === 1 ? 'reservation' : 'reservations')." ({$refs}). Cancel or finish them first, or mark the unit unavailable.");
         }
 
+        $reason = trim((string) $request->input('deleted_reason', ''));
+        if ($request->has('deleted_reason') && mb_strlen($reason) < 3) {
+            return $this->redirectToUnitList($accommodation)
+                ->with('error', 'Please provide a clear reason (at least 3 characters) before deleting a room or cottage.');
+        }
+
         $name = $accommodation->unit_number;
         if ($accommodation->tour_video_path) {
             Storage::disk('public')->delete($accommodation->tour_video_path);
         }
         $mysqlId = $accommodation->id;
         try {
+            if ($reason !== '') {
+                $accommodation->deleted_reason = mb_substr($reason, 0, 500);
+                $accommodation->save();
+            }
             $accommodation->delete();
         } catch (\Throwable $e) {
             report($e);
@@ -271,56 +279,104 @@ class WebAccommodationController extends WebControllers
                 ->with('error', "{$name} could not be deleted because a reservation is still linked to it.");
         }
 
-        AuditLog::log('accommodation_unit_deleted', $accommodation);
+        AuditLog::log('accommodation_unit_deleted', $accommodation, null, $reason !== '' ? ['reason' => $reason] : null);
         app(\App\Services\SupabaseSyncService::class)->deleteUnit($mysqlId);
 
         return $this->redirectToUnitList($accommodation)
-            ->with('success', "Unit {$name} deleted.");
+            ->with('success', "Unit {$name} deleted.".($reason !== '' ? " Reason: {$reason}" : ''));
     }
 
-    // ─── Admin: Toggle availability ───────────────────────────────────
-    public function toggleAvailability(AccommodationUnit $accommodation)
+    // ─── Admin: Toggle / update unit availability & status with reason ─
+    public function toggleAvailability(Request $request, AccommodationUnit $accommodation)
     {
-        $accommodation->update(['is_available' => !$accommodation->is_available]);
+        $targetStatus = $request->input('status');
+        if (! in_array($targetStatus, AccommodationUnit::STATUSES, true)) {
+            $targetStatus = $accommodation->is_available
+                ? AccommodationUnit::STATUS_UNAVAILABLE
+                : AccommodationUnit::STATUS_AVAILABLE;
+        }
+        $makingAvailable = $targetStatus === AccommodationUnit::STATUS_AVAILABLE;
+        $reason = trim((string) $request->input('status_reason', ''));
+
+        if (! $makingAvailable) {
+            $upcoming = $accommodation->bookings()
+                ->whereIn('status', \App\Models\Booking::ACTIVE_STATUSES)
+                ->get()
+                ->reject(fn ($booking) => $booking->stayHasEnded());
+            if ($upcoming->isNotEmpty()) {
+                $refs = $upcoming->map(fn ($booking) => ($booking->reference_no ?: '#'.$booking->id).' ('.$booking->checkInDate()->format('m/d/Y').')')->take(3)->implode(', ');
+                $count = $upcoming->count();
+                $targetLabel = $targetStatus === AccommodationUnit::STATUS_UNDER_MAINTENANCE ? 'under maintenance' : 'unavailable';
+
+                return $this->redirectToUnitList($accommodation)
+                    ->with('error', "{$accommodation->unit_number} cannot be marked {$targetLabel} because it has {$count} active or upcoming ".($count === 1 ? 'booking' : 'bookings')." ({$refs}).");
+            }
+
+            if ($request->has('status') && mb_strlen($reason) < 3) {
+                return $this->redirectToUnitList($accommodation)
+                    ->with('error', 'Please enter a reason (at least 3 characters) explaining why this unit is unavailable or under maintenance so guests are informed.');
+            }
+        }
+
+        $oldStatus = $accommodation->effectiveStatus();
+        $accommodation->update([
+            'is_available' => $makingAvailable,
+            'status' => $targetStatus,
+            'status_reason' => $makingAvailable ? null : ($reason !== '' ? mb_substr($reason, 0, 500) : 'Temporarily unavailable by management.'),
+            'status_updated_at' => now(),
+        ]);
+        AuditLog::log('accommodation_unit_status_updated', $accommodation, ['status' => $oldStatus], [
+            'status' => $targetStatus,
+            'reason' => $accommodation->status_reason,
+        ]);
         app(\App\Services\SupabaseSyncService::class)->pushUnit($accommodation->fresh());
 
-        $status = $accommodation->is_available ? 'available' : 'unavailable';
+        $label = strtolower($accommodation->statusLabel());
         return $this->redirectToUnitList($accommodation)
-            ->with('success', "{$accommodation->unit_number} is now {$status}.");
+            ->with('success', "{$accommodation->unit_number} is now {$label}.".(! $makingAvailable && $accommodation->status_reason ? " Reason: {$accommodation->status_reason}" : ''));
     }
 
     // ─── Tourist: Browse all accommodations ───────────────────────────
     public function guestIndex(Request $request)
     {
         $filter = $request->filter ?? 'all';
-        $variant = $request->variant ?? 'all';
-
-        if ($filter === 'normal') {
-            $variant = 'normal';
-            $filter = 'all';
-        } elseif ($filter === 'premium') {
-            $variant = 'premium';
-            $filter = 'all';
-        }
+        $variant = (string) ($request->variant ?? 'all');
 
         if (! in_array($filter, ['all', 'rooms', 'cottages'], true)) {
             $filter = 'all';
         }
-        if (! in_array($variant, ['all', 'normal', 'premium'], true)) {
+
+        $activeVariants = UnitVariant::ready()
+            ? UnitVariant::active()
+                ->when($filter === 'rooms', fn ($q) => $q->whereIn('applies_to', ['both', 'room']))
+                ->when($filter === 'cottages', fn ($q) => $q->whereIn('applies_to', ['both', 'cottage']))
+                ->get()
+            : collect();
+
+        $allowedVariantSlugs = $activeVariants->pluck('slug')->all();
+        if ($variant !== 'all' && ! in_array($variant, $allowedVariantSlugs, true)) {
             $variant = 'all';
         }
 
         $query = AccommodationUnit::available()->orderBy('unit_type')->orderBy('sort_order');
         if ($filter === 'rooms') $query->rooms();
         elseif ($filter === 'cottages') $query->cottages();
-        if ($variant === 'normal') $query->normal();
-        elseif ($variant === 'premium') $query->premium();
+        if ($variant !== 'all') {
+            $query->where('variant', $variant);
+        }
 
         $units = $query->get();
 
         $inCategory = AccommodationUnit::available();
         if ($filter === 'rooms') $inCategory->rooms();
         elseif ($filter === 'cottages') $inCategory->cottages();
+
+        $variantFilters = $activeVariants->map(fn (UnitVariant $v) => [
+            'slug'      => $v->slug,
+            'label'     => $v->label,
+            'is_deluxe' => (bool) $v->is_deluxe,
+            'count'     => (clone $inCategory)->where('variant', $v->slug)->count(),
+        ])->values();
 
         $counts = [
             'all' => AccommodationUnit::available()->count(),
@@ -330,7 +386,7 @@ class WebAccommodationController extends WebControllers
             'deluxe' => (clone $inCategory)->premium()->count(),
         ];
 
-        return view('tourist.accommodations', compact('units', 'filter', 'variant', 'counts'));
+        return view('tourist.accommodations', compact('units', 'filter', 'variant', 'counts', 'variantFilters'));
     }
 
     // ─── Tourist: View individual unit detail ─────────────────────────
@@ -354,7 +410,7 @@ class WebAccommodationController extends WebControllers
             $slugs[] = $current;
         }
 
-        return $slugs ?: ['normal', 'premium'];
+        return $slugs;
     }
 
     public static function unitNumberPrefix(string $kind): string

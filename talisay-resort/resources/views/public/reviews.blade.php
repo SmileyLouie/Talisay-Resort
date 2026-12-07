@@ -76,7 +76,7 @@
                                 @endif
                                 <div>
                                     <strong>{{ $shown }}</strong>
-                                    <small>{{ $review->created_at?->format('M/j/y') }}</small>
+                                    <small>{{ $review->created_at?->format('m/d/Y') }}</small>
                                 </div>
                                 <span class="lp-stars" aria-label="{{ $review->rating }} out of 5">{!! str_repeat('<i class="bi bi-star-fill"></i>', (int) $review->rating) !!}</span>
                             </div>

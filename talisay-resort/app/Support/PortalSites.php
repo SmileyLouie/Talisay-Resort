@@ -58,6 +58,57 @@ class PortalSites
         return self::join(self::staffBase(), $uri);
     }
 
+    /**
+     * Base URL that a guest's mobile phone can actually reach when scanning a QR code
+     * shown on the PC screen (even if the PC browser is currently on 127.0.0.1 / localhost).
+     */
+    public static function mobileScannableBase(?Request $request = null): string
+    {
+        $request ??= request();
+        $host = strtolower((string) $request?->getHost());
+
+        // If the browser is already opened on a public domain or LAN IP, use that origin.
+        if ($host !== '' && ! in_array($host, ['127.0.0.1', 'localhost', '::1'], true)) {
+            return rtrim($request->getSchemeAndHttpHost(), '/');
+        }
+
+        // Otherwise, prefer the public Cloudflare tunnel if configured in .env.
+        $public = rtrim((string) (env('CLIENT_URL') ?: env('APP_URL') ?: ''), '/');
+        $publicHost = strtolower((string) parse_url($public, PHP_URL_HOST));
+        if ($public !== '' && $publicHost !== '' && ! in_array($publicHost, ['127.0.0.1', 'localhost', '::1'], true)) {
+            return $public;
+        }
+
+        // Fall back to the PC's Wi-Fi / LAN IPv4 address.
+        $lanIp = self::detectLanIp();
+        $port = (int) ($request?->getPort() ?: 8000);
+        if (! in_array($port, [8000, 8001], true)) {
+            $port = 8000;
+        }
+
+        return 'http://'.$lanIp.':'.$port;
+    }
+
+    public static function detectLanIp(): string
+    {
+        $serverAddr = (string) ($_SERVER['SERVER_ADDR'] ?? '');
+        if ($serverAddr !== '' && ! str_starts_with($serverAddr, '127.') && $serverAddr !== '::1') {
+            return $serverAddr;
+        }
+
+        $hostname = @gethostname();
+        if ($hostname) {
+            $ips = @gethostbynamel($hostname) ?: [];
+            foreach ($ips as $ip) {
+                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && ! str_starts_with($ip, '127.') && ! str_starts_with($ip, '169.254.')) {
+                    return $ip;
+                }
+            }
+        }
+
+        return '127.0.0.1';
+    }
+
     private static function configuredHost(string $key): string
     {
         $public = rtrim((string) env($key, ''), '/');

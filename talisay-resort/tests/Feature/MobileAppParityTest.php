@@ -122,11 +122,13 @@ class MobileAppParityTest extends TestCase
 
         $info = $this->getJson('/api/mobile/payment-info')->assertOk()->json();
 
-        $this->assertSame(['card', 'gcash'], collect($info['methods'])->pluck('code')->values()->all());
+        $this->assertSame(['card', 'gcash', 'gotyme'], collect($info['methods'])->pluck('code')->values()->all());
         $this->assertSame('Card', collect($info['methods'])->firstWhere('code', 'card')['name']);
-        $this->assertSame('Card payment · reference + receipt', collect($info['methods'])->firstWhere('code', 'card')['hint']);
+        $this->assertSame('Auto-pay to Admin Card', collect($info['methods'])->firstWhere('code', 'card')['hint']);
         $this->assertSame('GCash', collect($info['methods'])->firstWhere('code', 'gcash')['name']);
         $this->assertSame('Resort GCash account + receipt', collect($info['methods'])->firstWhere('code', 'gcash')['hint']);
+        $this->assertSame('GoTyme', collect($info['methods'])->firstWhere('code', 'gotyme')['name']);
+        $this->assertSame('Resort GoTyme account + receipt', collect($info['methods'])->firstWhere('code', 'gotyme')['hint']);
         $this->assertSame(3, $info['activities'][0]['daily_limit']);
         $this->assertSame(4, $info['activities'][0]['max_guests']);
         $this->assertNotEmpty($info['hour_options']);

@@ -171,23 +171,23 @@
                     <i class="bi bi-x-lg"></i>
                 </button>
             </div>
-            <form id="galleryEditForm" method="POST" action="" enctype="multipart/form-data" data-loading>
+            <form id="galleryEditForm" method="POST" action="{{ old('_photo_id') ? '/gallery-manage/'.old('_photo_id') : '' }}" enctype="multipart/form-data" data-loading>
                 @csrf
                 @method('PUT')
                 <input type="hidden" name="_form" value="edit_photo">
-                <input type="hidden" name="_photo_id" id="galleryEditId" value="">
+                <input type="hidden" name="_photo_id" id="galleryEditId" value="{{ old('_photo_id') }}">
                 <div class="manual-body">
                     @if($editOld && $errors->any())
                         <div class="unit-modal-error">{{ $errors->first() }}</div>
                     @endif
                     <img src="" alt="" id="galleryEditPreview" class="gal-edit-preview">
                     <div class="manual-row">
-                        <label for="galleryEditTitleInput">{{ __('Title') }}</label>
-                        <input type="text" name="title" id="galleryEditTitleInput" class="form-control-clean w-100" maxlength="80">
+                        <label for="galleryEditTitleInput">{{ __('Title') }} <span class="req-star">*</span></label>
+                        <input type="text" name="title" id="galleryEditTitleInput" class="form-control-clean w-100" minlength="2" maxlength="80" required>
                     </div>
                     <div class="manual-row">
-                        <label for="galleryEditCaption">{{ __('Caption') }}</label>
-                        <input type="text" name="caption" id="galleryEditCaption" class="form-control-clean w-100" maxlength="160">
+                        <label for="galleryEditCaption">{{ __('Caption') }} <span class="req-star">*</span></label>
+                        <input type="text" name="caption" id="galleryEditCaption" class="form-control-clean w-100" minlength="5" maxlength="160" required>
                     </div>
                     <div class="manual-row manual-row-top">
                         <label for="galleryEditFile">{{ __('Replace photo') }}</label>

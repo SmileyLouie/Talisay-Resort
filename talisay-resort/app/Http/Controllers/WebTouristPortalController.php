@@ -176,7 +176,7 @@ class WebTouristPortalController extends WebControllers
         if ($extension->status === BookingExtension::STATUS_AWAITING_PAYMENT && $payment && ! $payment->proof_path && ! $payment->guestReference()) {
             $msg .= ' Complete the additional payment of ₱'.number_format((float) $extension->amount_due, 2).'.';
         } elseif ($extension->status === BookingExtension::STATUS_CONFIRMED) {
-            $msg = "Your stay was extended. New check-out: {$extension->extension_end->format('M/j/y')}.";
+            $msg = "Your stay was extended. New check-out: {$extension->extension_end->format('m/d/Y')}.";
         } else {
             $msg .= ' The resort will review your request.';
         }
@@ -298,6 +298,8 @@ class WebTouristPortalController extends WebControllers
             'activity_people'       => 'nullable|array|max:12',
             'activity_people.*'     => 'nullable|integer|min:1|max:500',
             'payment_method'        => PaymentMethod::methodRule(),
+            'discount_id'           => 'nullable|integer|exists:discounts,id',
+            'discount_code'         => 'nullable|string|max:40',
             'agree_terms'           => 'accepted',
         ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE);
 
@@ -326,6 +328,8 @@ class WebTouristPortalController extends WebControllers
                 'activity_people'  => $request->input('activity_people', []),
                 'payment_method'   => $request->payment_method,
                 'payment_plan'     => $request->input('payment_plan', 'full'),
+                'discount_id'      => $request->input('discount_id') ?: null,
+                'discount_code'    => $request->input('discount_code') ?: null,
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
                 'card_last_four'   => PaymentMethod::isCard($request->payment_method) ? $request->card_last_four : null,
                 'booking_source'   => 'online',
@@ -340,6 +344,13 @@ class WebTouristPortalController extends WebControllers
 
         $this->attachOnlineProof($request, $booking);
 
+        if (PaymentMethod::isCard($request->payment_method) && ! $request->hasFile('proof_image')) {
+            if ($cardPayment = $booking->payment()->first()) {
+                $this->bookings->completeCardPayment($cardPayment, $request->input('card_last_four'), $user->name);
+            }
+            $booking->refresh();
+        }
+
         foreach ($group as $made) {
             AuditLog::log('booking_created_by_tourist', $made, null, $made->toArray() + ['terms_accepted_at' => now()->toDateTimeString()]);
         }
@@ -351,13 +362,40 @@ class WebTouristPortalController extends WebControllers
             "Your reservation for {$names} ({$refs}) has been received. Please complete payment to secure your stay.",
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
+
+        // Same-day different-room advisory: notify other registered guests who already have an active booking on the same date(s) in a different room.
+        try {
+            $bookedIn = $booking->checkInDate()->toDateString();
+            $bookedOut = $booking->checkOutDate()->toDateString();
+            $bookedUnitIds = collect($group)->pluck('accommodation_unit_id')->filter()->all();
+            $sameDayOtherBookings = Booking::query()
+                ->whereIn('status', Booking::ACTIVE_STATUSES)
+                ->whereNotNull('user_id')
+                ->where('user_id', '!=', $user->id)
+                ->whereNotIn('accommodation_unit_id', $bookedUnitIds)
+                ->whereDate('check_in_date', '<', $bookedOut)
+                ->whereDate('check_out_date', '>', $bookedIn)
+                ->get(['id', 'user_id', 'reference_no']);
+
+            foreach ($sameDayOtherBookings->unique('user_id') as $other) {
+                NotificationModel::notifyUser(
+                    $other->user_id,
+                    'booking',
+                    'Same-Day Room Occupancy Notice',
+                    "Note: {$names} was just reserved for ".$booking->checkInDate()->format('m/d/Y').". Your booked room ({$other->reference_no}) remains confirmed and unaffected.",
+                    ['booking_id' => $other->id, 'same_day_unit' => $names]
+                );
+            }
+        } catch (\Throwable) {
+            // Keep booking creation resilient if notice query fails.
+        }
         NotificationModel::notifyAdminsAndStaffIf(
             \App\Support\BookingRules::notifyNewBooking(),
             'booking',
             'New Reservation Received',
             $booking->isHourly()
-                ? "{$user->name} reserved {$names} on " . $booking->checkInDate()->format('M d, Y') . " {$booking->time_slot} (Ref: {$refs})."
-                : "{$user->name} reserved {$names} from " . $booking->checkInDate()->format('M d') . ' to ' . $booking->checkOutDate()->format('M d, Y') . " (Ref: {$refs}).",
+                ? "{$user->name} reserved {$names} on " . $booking->checkInDate()->format('m/d/Y') . " {$booking->time_slot} (Ref: {$refs})."
+                : "{$user->name} reserved {$names} from " . $booking->checkInDate()->format('m/d/Y') . ' to ' . $booking->checkOutDate()->format('m/d/Y') . " (Ref: {$refs}).",
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
@@ -370,7 +408,9 @@ class WebTouristPortalController extends WebControllers
             ? ' This is a ' . (int) ($meta['down_payment_percent'] ?? 50) . "% down payment of ₱{$due}. The remaining ₱{$balance} is due at the resort."
             : " The amount due now is ₱{$due}.";
         $hasProof = $request->hasFile('proof_image') || trim((string) $request->input('reference_number')) !== '';
+        $cardSettled = PaymentMethod::isCard($request->payment_method) && $booking->payment->status === 'success';
         $msg = match (true) {
+            $cardSettled => "{$made} created for {$names}. Card payment of ₱{$due} was automatically credited to the Admin Card (Ref: {$booking->payment->transaction_id}).",
             PaymentMethod::needsProof($request->payment_method) => ($request->input('gcash_method') === 'qr'
                 ? "{$made} created for {$names}. The payment QR is fixed at ₱{$due}."
                 : ($hasProof
@@ -385,11 +425,11 @@ class WebTouristPortalController extends WebControllers
             return $this->openXendit($booking->payment, $request->boolean('wizard') ? 'wizard' : 'portal');
         }
 
-        if ($request->boolean('wizard')) {
+        if ($request->boolean('wizard') && ! $proofLater) {
             return redirect()->route('public.booking', ['done' => $refs])->with('success', $msg);
         }
 
-        if (PaymentMethod::needsProof($request->payment_method) && $hasProof) {
+        if ((PaymentMethod::needsProof($request->payment_method) || PaymentMethod::isCard($request->payment_method)) && ($hasProof || $cardSettled)) {
             return redirect()->route('tourist.bookings.receipt', $booking)->with('success', $msg);
         }
 
@@ -739,7 +779,7 @@ class WebTouristPortalController extends WebControllers
                 'booking',
                 'Stay rescheduled',
                 "Your booking {$booking->reference_no} was moved to "
-                    .$booking->checkInDate()->format('M/j/y').' – '.$booking->checkOutDate()->format('M/j/y').'.',
+                    .$booking->checkInDate()->format('m/d/Y').' – '.$booking->checkOutDate()->format('m/d/Y').'.',
                 ['booking_id' => $booking->id]
             );
             NotificationModel::notifyAdminsAndStaff(
@@ -817,7 +857,7 @@ class WebTouristPortalController extends WebControllers
                 $messages[] = 'Extension add-on ₱'.number_format((float) $extension->amount_due, 2).' awaiting payment.';
                 $payNext = $payNext ?: Payment::find($extension->payment_id);
             } elseif ($extension->status === BookingExtension::STATUS_CONFIRMED) {
-                $messages[] = 'Stay extended through '.$extension->extension_end->format('M/j/y').'.';
+                $messages[] = 'Stay extended through '.$extension->extension_end->format('m/d/Y').'.';
             } else {
                 $messages[] = "Extension request #{$extension->id} submitted for review.";
             }
@@ -915,13 +955,12 @@ class WebTouristPortalController extends WebControllers
 
             $baseMsg = 'Payment started for '.$booking->reference_no.'. '.implode(' ', $messages);
 
-            // Card details collected in the Modify modal — receipt is enough.
-            if (PaymentMethod::isCard($paymentMethod) && filled($cardLastFour) && $payNext->booking) {
-                \App\Support\Realtime::bumpBookings();
-                \App\Support\Realtime::bumpPayments();
+            // Card details collected in the Modify modal — automatically credit Admin Card and go to receipt.
+            if (PaymentMethod::isCard($paymentMethod) && $payNext->booking && ! $request?->hasFile('proof_image')) {
+                $payNext = $this->bookings->completeCardPayment($payNext, $cardLastFour, Auth::user()->name);
 
                 return redirect()->route('tourist.bookings.receipt', $payNext->booking)
-                    ->with('success', $baseMsg.' Card ending '.$cardLastFour.' was recorded for ₱'.number_format((float) $payNext->chargeAmount(), 2).'.');
+                    ->with('success', $baseMsg.' Card payment of ₱'.number_format((float) $payNext->chargeAmount(), 2).' was automatically credited to the Admin Card (Ref: '.$payNext->transaction_id.').');
             }
 
             // GCash proof collected in the Modify modal — submit it now and go to receipt.
@@ -1070,6 +1109,17 @@ class WebTouristPortalController extends WebControllers
                 ->with('success', 'Cash on arrival selected. Show this receipt at the front desk when you pay.');
         }
 
+        if (PaymentMethod::isCard($method)) {
+            $paid = $this->bookings->completeCardPayment(
+                $payment->fresh(),
+                $data['card_last_four'] ?? $payment->card_last_four,
+                Auth::user()->name
+            );
+
+            return redirect()->route('tourist.bookings.receipt', $paid->booking)
+                ->with('success', 'Card payment of ₱'.number_format((float) $paid->chargeAmount(), 2).' was automatically processed and credited to the Admin Card (Ref: '.$paid->transaction_id.').');
+        }
+
         if (PaymentMethod::isGateway($method) || app(XenditService::class)->isXenditPayment($payment->fresh())) {
             return redirect()->route('tourist.payments.pay-online', $payment)
                 ->with('success', 'Continue to online payment to confirm your booking add-on.');
@@ -1083,8 +1133,9 @@ class WebTouristPortalController extends WebControllers
     {
         Gate::authorize('cancel', $booking);
 
-        if (!in_array($booking->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID], true)) {
-            return back()->with('error', 'Only pending or paid reservations can be cancelled.');
+        $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
+        if (! $check['allowed']) {
+            return back()->with('error', $check['reason'] ?? 'This reservation can no longer be cancelled.');
         }
 
         try {
@@ -1149,6 +1200,8 @@ class WebTouristPortalController extends WebControllers
                 'special_requests' => $this->occasionNote($request),
                 'payment_method'   => $request->payment_method,
                 'payment_plan'     => $request->input('payment_plan', 'full'),
+                'discount_id'      => $request->input('discount_id') ?: null,
+                'discount_code'    => $request->input('discount_code') ?: null,
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
                 'card_last_four'   => PaymentMethod::isCard($request->payment_method) ? $request->card_last_four : null,
             ]);
@@ -1157,6 +1210,13 @@ class WebTouristPortalController extends WebControllers
         }
 
         $this->attachOnlineProof($request, $booking);
+
+        if (PaymentMethod::isCard($request->payment_method) && ! $request->hasFile('proof_image')) {
+            if ($cardPayment = $booking->payment()->first()) {
+                $this->bookings->completeCardPayment($cardPayment, $request->input('card_last_four'), $user->name);
+            }
+            $booking->refresh();
+        }
 
         AuditLog::log('special_resort_booking_requested', $booking, null, $booking->toArray() + ['terms_accepted_at' => now()->toDateTimeString()]);
 
@@ -1170,11 +1230,15 @@ class WebTouristPortalController extends WebControllers
         NotificationModel::notifyAdminsOnly(
             'booking',
             'New Exclusive Resort Booking Request',
-            "{$user->name} requested exclusive full-resort booking for {$booking->checkInDate()->format('M d')} to {$booking->checkOutDate()->format('M d, Y')} ({$booking->nights_count} nights, ₱" . number_format($booking->total_amount, 2) . ').',
+            "{$user->name} requested exclusive full-resort booking for {$booking->checkInDate()->format('m/d/Y')} to {$booking->checkOutDate()->format('m/d/Y')} ({$booking->nights_count} nights, ₱" . number_format($booking->total_amount, 2) . ').',
             ['booking_id' => $booking->id, 'reference_no' => $booking->reference_no]
         );
 
-        $msg = "Exclusive full-resort request {$booking->reference_no} was sent. Management will review it before the whole resort is reserved for your dates.";
+        $booking->load('payment');
+        $cardSettled = PaymentMethod::isCard($request->payment_method) && $booking->payment?->status === 'success';
+        $msg = $cardSettled
+            ? "Exclusive full-resort request {$booking->reference_no} was sent and your Card payment was credited to the Admin Card (Ref: {$booking->payment->transaction_id}). Management will review and confirm your dates."
+            : "Exclusive full-resort request {$booking->reference_no} was sent. Management will review it before the whole resort is reserved for your dates.";
 
         if (PaymentMethod::isGateway($request->payment_method)) {
             return $this->openXendit($booking->payment()->first(), $request->boolean('wizard') ? 'wizard' : 'portal');
@@ -1185,7 +1249,7 @@ class WebTouristPortalController extends WebControllers
             return redirect()->route('public.booking', ['done' => $booking->reference_no])->with('success', $msg);
         }
 
-        if (PaymentMethod::needsProof($request->payment_method) && $hasProof) {
+        if ((PaymentMethod::needsProof($request->payment_method) || PaymentMethod::isCard($request->payment_method)) && ($hasProof || $cardSettled)) {
             return redirect()->route('tourist.bookings.receipt', $booking)->with('success', $msg);
         }
 
@@ -1285,7 +1349,8 @@ class WebTouristPortalController extends WebControllers
     /** Save optional card/GCash proof onto a pending charge and move add-on requests into review. */
     private function attachProofToPayment(Request $request, Payment $payment): void
     {
-        if (! PaymentMethod::needsProof($request->input('payment_method', $payment->gateway))) {
+        $method = (string) $request->input('payment_method', $payment->gateway);
+        if (! PaymentMethod::needsProof($method) && ! (PaymentMethod::isCard($method) && ($request->hasFile('proof_image') || $request->filled('reference_number')))) {
             return;
         }
 
@@ -1334,7 +1399,10 @@ class WebTouristPortalController extends WebControllers
     /** Allow GCash QR checkout to defer proof to the auto-generated localhost QR payment page. */
     private function proofLater(Request $request): bool
     {
-        return false;
+        return $request->input('payment_method') === 'gcash'
+            && $request->input('gcash_method') === 'qr'
+            && ! $request->hasFile('proof_image')
+            && ! $request->filled('reference_number');
     }
 
     public function sendPayment(Request $request, Payment $payment)

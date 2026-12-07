@@ -144,7 +144,7 @@
                         </div>
                         <div class="fm-actions text-xs">
                             <span class="text-slate-500">{{ $roleNames[$account->role] ?? ucfirst($account->role) }}</span>
-                            <span class="text-rose-600 font-semibold">Deleted {{ $account->deleted_at->timezone(config('app.timezone'))->format('M/j/y') }}</span>
+                            <span class="text-rose-600 font-semibold">Deleted {{ $account->deleted_at->timezone(config('app.timezone'))->format('m/d/Y') }}</span>
                             @if($bookingsHeld > 0)
                                 <a href="{{ route('bookings.index', ['search' => $account->email]) }}" class="font-semibold text-sky-700 no-underline">{{ $bookingsHeld }} {{ $bookingsHeld === 1 ? 'booking' : 'bookings' }}</a>
                             @endif
@@ -254,23 +254,23 @@
                 <div class="fm-panel">
                     <div class="fm-row">
                         <label>Resort name</label>
-                        <input type="text" name="settings[resort_name]" value="{{ $val('resort_name', 'Talisay Beach Resort') }}" class="form-control-clean">
+                        <input type="text" name="settings[resort_name]" value="{{ $val('resort_name', 'Talisay Beach Resort') }}" class="form-control-clean" maxlength="120" required>
                     </div>
                     <div class="fm-row">
                         <label>Address</label>
-                        <input type="text" name="settings[resort_address]" value="{{ $val('resort_address', 'Purok 2, Barangay Maslug, Baybay City, Leyte') }}" class="form-control-clean">
+                        <input type="text" name="settings[resort_address]" value="{{ $val('resort_address', 'Purok 2, Barangay Maslug, Baybay City, Leyte') }}" class="form-control-clean" maxlength="255" required>
                     </div>
                     <div class="fm-row">
                         <label>Phone</label>
-                        <input type="text" name="settings[contact_phone]" value="{{ $val('contact_phone', '') }}" class="form-control-clean">
+                        <input type="tel" name="settings[contact_phone]" value="{{ $val('contact_phone', '') }}" class="form-control-clean" maxlength="20">
                     </div>
                     <div class="fm-row">
                         <label>Public hotline<span class="hint">Shown on the website footer and Terms page. Leave blank to use the phone above.</span></label>
-                        <input type="text" name="settings[public_hotline]" value="{{ $val('public_hotline', '') }}" class="form-control-clean" placeholder="Mobile number">
+                        <input type="tel" name="settings[public_hotline]" value="{{ $val('public_hotline', '') }}" class="form-control-clean" maxlength="20" placeholder="Mobile number">
                     </div>
                     <div class="fm-row">
                         <label>Email</label>
-                        <input type="email" name="settings[contact_email]" value="{{ $val('contact_email', '') }}" class="form-control-clean">
+                        <input type="email" name="settings[contact_email]" value="{{ $val('contact_email', '') }}" class="form-control-clean" maxlength="120">
                     </div>
                 </div>
                 <h2 class="fm-title mt-6" style="font-size: 18px;">About page</h2>
@@ -323,11 +323,11 @@
                 <div class="fm-panel">
                     <div class="fm-row">
                         <label>{{ __('Check-in') }}<span class="hint">{{ __('Guests can arrive from this time.') }}</span></label>
-                        <input type="time" name="settings[check_in_time]" value="{{ $val('check_in_time', '14:00') }}" class="form-control-clean text-xs">
+                        <input type="time" name="settings[check_in_time]" value="{{ $val('check_in_time', '14:00') }}" class="form-control-clean text-xs" required>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Check-out') }}<span class="hint">{{ __('Rooms and cottages should be clear by this time.') }}</span></label>
-                        <input type="time" name="settings[check_out_time]" value="{{ $val('check_out_time', '12:00') }}" class="form-control-clean text-xs">
+                        <input type="time" name="settings[check_out_time]" value="{{ $val('check_out_time', '12:00') }}" class="form-control-clean text-xs" required>
                     </div>
                 </div>
             @elseif($tab === 'arrivals')
@@ -345,7 +345,7 @@
                     <div class="fm-row">
                         <label>Send links this far ahead</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="30" name="settings[precheckin_days]" value="{{ $val('precheckin_days', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="30" step="1" name="settings[precheckin_days]" value="{{ $val('precheckin_days', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">days</span>
                         </div>
                     </div>
@@ -359,7 +359,7 @@
                     </div>
                     <div class="fm-row">
                         <label>Access instructions</label>
-                        <textarea name="settings[access_instructions]" rows="3" class="form-control-clean text-xs" placeholder="Access instructions">{{ $val('access_instructions') }}</textarea>
+                        <textarea name="settings[access_instructions]" rows="3" maxlength="2000" class="form-control-clean text-xs" placeholder="Access instructions">{{ $val('access_instructions') }}</textarea>
                     </div>
                         </div>
             @elseif($tab === 'holds')
@@ -369,14 +369,14 @@
                     <div class="fm-row">
                         <label>Hold unconfirmed bookings</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[hold_minutes]" value="{{ $val('hold_minutes', '120') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="10080" step="1" name="settings[hold_minutes]" value="{{ $val('hold_minutes', '120') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>No-show grace<span class="hint">After check-in time, wait this long before marking a no-show.</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[noshow_grace_minutes]" value="{{ $val('noshow_grace_minutes', '60') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="1440" step="1" name="settings[noshow_grace_minutes]" value="{{ $val('noshow_grace_minutes', '60') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
@@ -389,7 +389,7 @@
                         <div class="fm-row">
                             <label>{{ $label }}</label>
                                 <div class="flex items-center gap-2">
-                                <input type="number" min="1" name="settings[{{ $key }}]" value="{{ $val($key, $default) }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                                <input type="number" min="1" max="10080" step="1" name="settings[{{ $key }}]" value="{{ $val($key, $default) }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                                 <span class="text-xs text-slate-400">min</span>
                             </div>
                         </div>
@@ -410,14 +410,14 @@
                     <div class="fm-row">
                         <label>Minimum nights<span class="hint">For overnight stays. Hourly stays are not affected.</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="1" name="settings[min_nights]" value="{{ $val('min_nights', '1') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="1" max="365" step="1" name="settings[min_nights]" value="{{ $val('min_nights', '1') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">nights</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>Down payment<span class="hint">Percent asked when a method allows a partial payment. 0 means full payment.</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="100" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="100" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">%</span>
                         </div>
                     </div>
@@ -429,7 +429,7 @@
                     <div class="fm-row">
                         <label>Keep booking records</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="1" name="settings[data_retention_months]" value="{{ $val('data_retention_months', '24') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="1" max="240" step="1" name="settings[data_retention_months]" value="{{ $val('data_retention_months', '24') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">months</span>
                         </div>
                     </div>

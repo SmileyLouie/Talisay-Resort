@@ -58,7 +58,7 @@ Future<void> editServerAddress(BuildContext context) async {
                 controller: field,
                 keyboardType: TextInputType.url,
                 autocorrect: false,
-                decoration: InputDecoration(labelText: 'Website address', hintText: 'https://….trycloudflare.com', errorText: problem, errorMaxLines: 3),
+                decoration: InputDecoration(labelText: 'Website address', hintText: 'Website URL', errorText: problem, errorMaxLines: 3),
               ),
             ],
           ),

@@ -9,7 +9,7 @@ import 'package:talisay_client/repository.dart';
 import 'package:talisay_client/theme.dart';
 
 final _money = NumberFormat.currency(symbol: '₱', decimalDigits: 2);
-final _day = DateFormat('MMM/d/yy');
+final _day = DateFormat('MM/dd/yyyy');
 
 const _openStatuses = {
   'requested',
@@ -961,6 +961,7 @@ class _ChargePayDraft {
       methods = [
         {'code': 'card', 'name': 'Card'},
         {'code': 'gcash', 'name': 'GCash'},
+        {'code': 'gotyme', 'name': 'GoTyme'},
       ];
     }
     method = methods.first['code']?.toString() ?? 'card';
@@ -1173,7 +1174,7 @@ class StayRequestSections extends StatelessWidget {
   String _formatDay(Object? value) {
     final date = _parseDate(value);
     if (date == null) return '—';
-    return DateFormat('MMM/d/yy').format(date);
+    return DateFormat('MM/dd/yyyy').format(date);
   }
 
   String _formatClock(Object? value) {

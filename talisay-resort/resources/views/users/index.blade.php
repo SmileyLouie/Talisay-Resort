@@ -165,7 +165,7 @@
                     </td>
 
                     <td>
-                        <span class="text-xs text-slate-500 font-medium">{{ $user->created_at->format('M d, Y') }}</span>
+                        <span class="text-xs text-slate-500 font-medium">{{ $user->created_at->format('m/d/Y') }}</span>
                     </td>
 
                     <td class="text-end">

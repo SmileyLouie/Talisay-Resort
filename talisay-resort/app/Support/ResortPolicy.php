@@ -10,9 +10,39 @@ use App\Models\SystemSetting;
  */
 class ResortPolicy
 {
+    public static function cancellationCutoffDays(): int
+    {
+        return max(1, min(30, (int) SystemSetting::get('cancellation_cutoff_days', 3)));
+    }
+
     public static function fullRefundHours(): int
     {
-        return max(1, min(720, (int) SystemSetting::get('full_refund_hours', 48)));
+        return max(1, min(720, (int) SystemSetting::get('full_refund_hours', 72)));
+    }
+
+    /**
+     * Check whether a guest is allowed to cancel the given booking.
+     * Guests can no longer cancel once the check-in date has arrived.
+     *
+     * @return array{allowed: bool, reason: ?string}
+     */
+    public static function canGuestCancelBooking(\App\Models\Booking $booking): array
+    {
+        if (! in_array($booking->status, [\App\Models\Booking::STATUS_PENDING, \App\Models\Booking::STATUS_PAID], true)) {
+            return ['allowed' => false, 'reason' => 'Only pending or paid reservations can be cancelled.'];
+        }
+
+        $checkInDay = $booking->checkInDate()->copy()->startOfDay();
+        $today = now()->startOfDay();
+
+        if ($today->gte($checkInDay)) {
+            return [
+                'allowed' => false,
+                'reason' => 'You can no longer cancel this booking because the check-in date ('.$checkInDay->format('m/d/Y').') has already arrived.',
+            ];
+        }
+
+        return ['allowed' => true, 'reason' => null];
     }
 
     /** Always below the full-refund cutoff so the three windows never overlap. */
@@ -44,16 +74,20 @@ class ResortPolicy
     public static function cancellationRules(): array
     {
         $full = self::fullRefundHours();
+        $days = self::cancellationCutoffDays();
         $late = self::lateRefundHours();
         $lastMinute = self::lastMinuteRefundPercent();
 
-        $rules = ["Cancel {$full} hours or more before your stay: a confirmed payment is refunded in full."];
+        $rules = [
+            "Cancel {$full} hours or more before your stay ({$days} days before check-in): a confirmed payment is refunded in full.",
+        ];
         if ($late > 0) {
             $rules[] = "Between {$late} and {$full} hours before: " . self::lateRefundPercent() . '% of the confirmed payment is refunded. The resort keeps the rest.';
-            $rules[] = "Within {$late} hours: " . ($lastMinute > 0 ? "{$lastMinute}% of the confirmed payment is refunded." : 'a confirmed payment is no longer refundable.');
+            $rules[] = "Within {$late} hours before check-in: " . ($lastMinute > 0 ? "{$lastMinute}% of the confirmed payment is refunded." : 'confirmed payments are non-refundable.');
         } else {
-            $rules[] = "Less than {$full} hours before: " . self::lateRefundPercent() . '% of the confirmed payment is refunded.';
+            $rules[] = "Less than {$full} hours ({$days} days) before check-in: " . self::lateRefundPercent() . '% of the confirmed payment is refunded.';
         }
+        $rules[] = 'You can no longer cancel once the check-in date arrives.';
         $rules[] = 'If the payment is still waiting for approval, or nothing has been paid yet, cancelling does not create a refund. The room or cottage is released for other guests.';
 
         return $rules;
@@ -62,16 +96,18 @@ class ResortPolicy
     public static function cancellationSummary(): string
     {
         $full = self::fullRefundHours();
+        $days = self::cancellationCutoffDays();
         $late = self::lateRefundHours();
         $lastMinute = self::lastMinuteRefundPercent();
 
         if ($late === 0) {
-            return "Cancel {$full} hours or more before your stay for a full refund of a confirmed payment. After that, " . self::lateRefundPercent() . '% is refunded.';
+            return "Cancel at least {$days} days ({$full} hours) before check-in for a full refund. You can no longer cancel once the check-in date arrives.";
         }
 
-        return "Cancel {$full} hours or more before your stay for a full refund of a confirmed payment. Between {$late} and {$full} hours, "
-            . self::lateRefundPercent() . "% is refunded. Within {$late} hours, "
-            . ($lastMinute > 0 ? "{$lastMinute}% is refunded." : 'the payment is no longer refundable.');
+        return "Cancel at least {$days} days ({$full} hours) before check-in for a full refund. Between {$late} and {$full} hours, "
+            . self::lateRefundPercent() . '% is refunded. Within ' . $late . ' hours, '
+            . ($lastMinute > 0 ? "{$lastMinute}% is refunded." : 'the payment is non-refundable.')
+            . ' You can no longer cancel once the check-in date arrives.';
     }
 
     public static function cancellationNote(): string
@@ -103,6 +139,7 @@ class ResortPolicy
             "Day and hourly guests leave the grounds by closing time, {$closes}.",
             'Present a valid ID and your booking reference at the front desk.',
             'Keep the number of guests within the capacity of your room or cottage.',
+            BookingRules::childFreePolicyText(),
             'Children must be watched by an adult at the beach at all times.',
             'Weapons, illegal drugs, and fireworks are not allowed in the resort.',
             'Guests pay for any damage to rooms, cottages, or resort property.',

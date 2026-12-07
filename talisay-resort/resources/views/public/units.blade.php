@@ -19,7 +19,9 @@
 <section class="lp-section lp-reveal is-in">
     <div class="lp-list-head">
         <div>
-            <div class="lp-label" id="unitCount">{{ $units->count() }} {{ Str::plural($isRoom ? 'room' : 'cottage', $units->count()) }} available</div>
+            <div class="lp-label" id="unitCount">
+                {{ $availableCount ?? $units->count() }} of {{ $units->count() }} {{ Str::plural($isRoom ? 'room' : 'cottage', $units->count()) }} available today
+            </div>
             <h2 class="lp-title">Pick your {{ $isRoom ? 'room' : 'cottage' }}</h2>
         </div>
         <div class="lp-list-meta">
@@ -30,8 +32,9 @@
                 </button>
                 <div class="lp-style-menu" role="listbox" hidden>
                     <button type="button" role="option" data-style="all" class="is-on">All {{ $isRoom ? 'rooms' : 'cottages' }}</button>
-                    <button type="button" role="option" data-style="normal">Normal</button>
-                    <button type="button" role="option" data-style="deluxe">Deluxe</button>
+                    @foreach(($unitVariants ?? collect()) as $variantOption)
+                        <button type="button" role="option" data-style="{{ $variantOption->slug }}" data-label="{{ $variantOption->label }}">{{ $variantOption->label }}</button>
+                    @endforeach
                 </div>
             </div>
             <a class="lp-btn lp-btn-outline" href="{{ $isRoom ? route('public.cottages') : route('public.rooms') }}">{{ $isRoom ? 'See cottages' : 'See rooms' }} <i class="bi bi-arrow-right"></i></a>
@@ -47,9 +50,21 @@
                     $photos = collect($unit->images ?? [])->map(fn ($p) => '/storage/'.ltrim($p, '/'))->values();
                     $video = $unit->tour_video_path ? '/storage/'.ltrim($unit->tour_video_path, '/') : null;
                     $amenities = collect($unit->amenities ?? [])->filter()->values();
+                    $availInfo = ($availabilityMap ?? collect())[$unit->id] ?? [
+                        'status' => $unit->effectiveStatus(),
+                        'status_label' => $unit->statusLabel(),
+                        'status_reason' => $unit->status_reason,
+                        'occupied_today' => false,
+                        'next_available' => $unit->nextAvailableDate(),
+                        'booked_ranges' => [],
+                    ];
+                    $isOpenUnit = (bool) $unit->is_available;
+                    $statusBg = ! $isOpenUnit
+                        ? ($availInfo['status'] === 'under_maintenance' ? 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;' : 'background:#fee2e2;color:#991b1b;border:1px solid #fecaca;')
+                        : ($availInfo['occupied_today'] ? 'background:#e0f2fe;color:#075985;border:1px solid #bae6fd;' : 'background:#dcfce7;color:#166534;border:1px solid #bbf7d0;');
                 @endphp
-                <article class="lp-unit-card" data-style="{{ $unit->isDeluxeVariant() ? 'deluxe' : 'normal' }}">
-                    <a class="lp-unit-media" href="{{ route('public.unit', $unit) }}">
+                <article class="lp-unit-card" data-style="{{ $unit->variant }}" style="{{ !$isOpenUnit ? 'opacity:0.82;' : '' }}">
+                    <a class="lp-unit-media" href="{{ $isOpenUnit ? route('public.unit', $unit) : 'javascript:void(0)' }}">
                         @if($photos->isNotEmpty())
                             <img src="{{ $photos->first() }}" alt="{{ $unit->unit_number }}" loading="lazy">
                         @elseif($video)
@@ -58,7 +73,9 @@
                         @else
                             <div class="lp-ph"><i class="bi {{ $isRoom ? 'bi-door-open' : 'bi-house-heart' }}"></i></div>
                         @endif
-                        <span class="lp-unit-tag {{ $unit->variant === 'premium' ? 'is-premium' : '' }}">{{ $unit->variant_label }}</span>
+                        @if(filled($unit->variant_label))
+                        <span class="lp-unit-tag {{ $unit->isDeluxeVariant() ? 'is-premium' : '' }}">{{ $unit->variant_label }}</span>
+                        @endif
                     </a>
                     <div class="lp-unit-body">
                         <div class="lp-unit-top">
@@ -90,9 +107,38 @@
                                 @endif
                             </div>
                         @endif
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0;">
+                            <span style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;{{ $statusBg }}">
+                                <i class="bi {{ !$isOpenUnit ? ($availInfo['status'] === 'under_maintenance' ? 'bi-tools' : 'bi-slash-circle') : ($availInfo['occupied_today'] ? 'bi-calendar-event' : 'bi-check-circle-fill') }}"></i>
+                                {{ $availInfo['status_label'] }}
+                            </span>
+                            @if($isOpenUnit && !empty($availInfo['next_available']))
+                                <span style="font-size:11.5px;font-weight:600;color:#0369a1;">
+                                    <i class="bi bi-calendar3"></i>
+                                    Available from {{ \Carbon\Carbon::parse($availInfo['next_available'])->format('m/d/Y') }}
+                                </span>
+                            @endif
+                        </div>
+                        @if(!$isOpenUnit)
+                            <p style="margin:0 0 8px;padding:7px 10px;border-radius:8px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12px;font-weight:600;">
+                                <i class="bi bi-info-circle-fill"></i>
+                                {{ $availInfo['status_reason'] ?: 'Temporarily unavailable by management.' }}
+                            </p>
+                        @elseif(!empty($availInfo['booked_ranges']))
+                            <p style="margin:0 0 8px;font-size:11.5px;color:#64748b;">
+                                <strong>Booked dates:</strong>
+                                {{ collect($availInfo['booked_ranges'])->map(fn ($r) => \Carbon\Carbon::parse($r['check_in'])->format('m/d/Y').'–'.\Carbon\Carbon::parse($r['check_out'])->format('m/d/Y'))->implode(', ') }}
+                            </p>
+                        @endif
                         <div class="lp-unit-actions">
-                            <a class="lp-btn lp-btn-outline" href="{{ route('public.unit', $unit) }}">View details</a>
-                            <a class="lp-btn lp-btn-navy" href="{{ route('public.booking', ['unit' => $unit->id]) }}" data-book><i class="bi bi-calendar-check"></i> Book</a>
+                            @if($isOpenUnit)
+                                <a class="lp-btn lp-btn-outline" href="{{ route('public.unit', $unit) }}">View details</a>
+                                <a class="lp-btn lp-btn-navy" href="{{ route('public.booking', ['unit' => $unit->id]) }}" data-book><i class="bi bi-calendar-check"></i> Book</a>
+                            @else
+                                <span class="lp-btn lp-btn-outline" style="opacity:.65;cursor:not-allowed;width:100%;justify-content:center;">
+                                    <i class="bi bi-lock-fill"></i> {{ $availInfo['status_label'] }}
+                                </span>
+                            @endif
                         </div>
                     </div>
                 </article>
@@ -148,7 +194,8 @@
             if (count) count.textContent = shown + ' ' + (shown === 1 ? singular : plural) + ' available';
             if (empty) {
                 empty.hidden = shown !== 0;
-                empty.textContent = 'No ' + (style === 'deluxe' ? 'deluxe' : 'normal') + ' ' + plural + ' to show.';
+                const chosenLabel = (item.dataset.label || item.textContent || style).trim().toLowerCase();
+                empty.textContent = style === 'all' ? ('No ' + plural + ' to show.') : ('No ' + chosenLabel + ' ' + plural + ' to show.');
             }
             closeMenu();
         });

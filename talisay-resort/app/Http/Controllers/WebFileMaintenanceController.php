@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AmenityItem;
 use App\Models\AuditLog;
 use App\Models\ChatbotIntent;
+use App\Models\Discount;
 use App\Models\GalleryPhoto;
 use App\Models\PaymentMethod;
 use App\Models\ResortActivity;
@@ -53,7 +54,7 @@ class WebFileMaintenanceController extends Controller
 
         if ($section === 'vat') {
             $taxConfig = app(\App\Services\Tax\TaxConfigurationService::class)->current();
-            $taxHistory = \App\Models\TaxConfiguration::query()->latest('id')->limit(15)->get();
+            $taxHistory = \App\Models\TaxConfiguration::query()->with('creator:id,name')->latest('id')->limit(20)->get();
             $vatBookings = \App\Models\Booking::query()
                 ->whereNotIn('status', [\App\Models\Booking::STATUS_CANCELLED, \App\Models\Booking::STATUS_EXPIRED])
                 ->get(['total_amount', 'taxable_amount', 'tax_amount']);
@@ -133,12 +134,63 @@ class WebFileMaintenanceController extends Controller
     {
         abort_unless($this->isSection($section), 404);
         $row = $this->model($section)::findOrFail($id);
-        if (($row->is_system ?? false) === true) {
+        if ($section !== 'variants' && ($row->is_system ?? false) === true) {
             return back()->with('error', 'Built-in records stay in the system.');
         }
         if ($section === 'activities' && $row->image_path) {
             Storage::disk('public')->delete($row->image_path);
         }
+
+        $reassignedSummary = '';
+        if ($section === 'variants') {
+            $deletedSlug = (string) $row->slug;
+            AuditLog::log('file_maintenance_removed', $row, ['section' => $section], null);
+            $row->delete();
+
+            $affectedUnits = \App\Models\AccommodationUnit::query()
+                ->where('variant', $deletedSlug)
+                ->get();
+
+            if ($affectedUnits->isNotEmpty()) {
+                $replacements = [];
+                foreach (['room', 'cottage'] as $kind) {
+                    $fallback = UnitVariant::query()
+                        ->where('is_active', true)
+                        ->where(fn ($q) => $q->where('applies_to', 'both')->orWhere('applies_to', $kind))
+                        ->orderBy('sort_order')
+                        ->orderBy('id')
+                        ->first();
+                    if (! $fallback) {
+                        $fallback = UnitVariant::query()
+                            ->where(fn ($q) => $q->where('applies_to', 'both')->orWhere('applies_to', $kind))
+                            ->orderBy('sort_order')
+                            ->orderBy('id')
+                            ->first();
+                    }
+                    $replacements[$kind] = $fallback;
+                }
+
+                $sync = app(\App\Services\SupabaseSyncService::class);
+                foreach ($affectedUnits as $unit) {
+                    $fallback = $replacements[$unit->unit_type] ?? null;
+                    $unit->variant = $fallback ? (string) $fallback->slug : '';
+                    $unit->save();
+                    try {
+                        $sync->pushUnit($unit);
+                    } catch (\Throwable) {
+                        // Keep local removal working even if Supabase sync is offline.
+                    }
+                }
+
+                $count = $affectedUnits->count();
+                $reassignedSummary = ' '.$count.' '.($count === 1 ? 'unit was' : 'units were').' updated across the system.';
+            }
+
+            return redirect()
+                ->to($this->listUrl($section))
+                ->with('success', $this->label($section).' removed.'.$reassignedSummary);
+        }
+
         AuditLog::log('file_maintenance_removed', $row, ['section' => $section], null);
         $row->delete();
 
@@ -200,7 +252,7 @@ class WebFileMaintenanceController extends Controller
 
     private function isSection(string $section): bool
     {
-        return in_array($section, ['variants', 'payments', 'amenities', 'replies'], true);
+        return in_array($section, ['variants', 'payments', 'amenities', 'replies', 'discounts'], true);
     }
 
     private function listUrl(string $section): string
@@ -217,6 +269,7 @@ class WebFileMaintenanceController extends Controller
             'variants'   => 'Variant',
             'payments'   => 'Payment method',
             'amenities'  => 'Amenity',
+            'discounts'  => 'Discount',
             'replies'    => 'Chat reply',
             default      => 'Record',
         };
@@ -229,6 +282,7 @@ class WebFileMaintenanceController extends Controller
             'variants'   => UnitVariant::class,
             'payments'   => PaymentMethod::class,
             'amenities'  => AmenityItem::class,
+            'discounts'  => Discount::class,
             'replies'    => ChatbotIntent::class,
         };
     }
@@ -242,6 +296,9 @@ class WebFileMaintenanceController extends Controller
         if ($section === 'amenities') {
             return $query->orderByRaw('LOWER(name) ASC')->get();
         }
+        if ($section === 'discounts') {
+            return $query->orderByDesc('is_active')->orderByDesc('id')->get();
+        }
 
         return $query->orderBy('sort_order')->orderBy('id')->get();
     }
@@ -253,6 +310,7 @@ class WebFileMaintenanceController extends Controller
             'variantCount'  => UnitVariant::query()->count(),
             'paymentCount'  => PaymentMethod::query()->count(),
             'amenityCount'  => AmenityItem::query()->count(),
+            'discountCount' => Discount::ready() ? Discount::query()->count() : 0,
             'replyCount'    => ChatbotIntent::query()->count(),
             'galleryCount'  => GalleryPhoto::query()->count(),
             'tourCount'     => TourAsset::query()->count(),
@@ -288,15 +346,32 @@ class WebFileMaintenanceController extends Controller
         }
 
         if ($section === 'variants') {
+            $request->merge([
+                'label' => trim((string) $request->input('label')),
+            ]);
             $slugRule = Rule::unique('unit_variants', 'slug');
             if ($row) {
                 $slugRule->ignore($row->id);
             }
             $data = $request->validate([
-                'label'      => 'required|string|max:80',
+                'label'      => [
+                    'required',
+                    'string',
+                    'max:80',
+                    function (string $attribute, mixed $value, \Closure $fail) use ($row) {
+                        $normalized = mb_strtolower(trim((string) $value));
+                        $exists = UnitVariant::query()
+                            ->whereRaw('LOWER(TRIM(label)) = ?', [$normalized])
+                            ->when($row, fn ($q) => $q->whereKeyNot($row->id))
+                            ->exists();
+                        if ($exists) {
+                            $fail('This variant already exists. Duplicate entries are not allowed.');
+                        }
+                    },
+                ],
                 'slug'       => ['nullable', 'string', 'max:40', 'alpha_dash', $slugRule],
                 'applies_to' => 'required|in:room,cottage,both',
-                'price_per_night' => 'nullable|numeric|min:0',
+                'price_per_night' => 'nullable|numeric|min:0|max:1000000',
                 'is_deluxe'  => 'nullable|boolean',
                 'sort_order' => 'nullable|integer|min:0',
                 'is_active'  => 'nullable|boolean',
@@ -360,7 +435,9 @@ class WebFileMaintenanceController extends Controller
                 $data['code'] = $code;
             }
             $data['is_active'] = $request->boolean('is_active', true);
-            $data['sort_order'] = (int) ($data['sort_order'] ?? 0);
+            $data['sort_order'] = $request->exists('sort_order')
+                ? (int) $request->input('sort_order')
+                : (int) ($row->sort_order ?? 0);
             $data['icon'] = ($data['icon'] ?? null) ?: match ($data['kind']) {
                 'cash' => 'bi-cash-stack',
                 'card' => 'bi-credit-card-fill',
@@ -368,6 +445,36 @@ class WebFileMaintenanceController extends Controller
                 'online' => 'bi-globe2',
                 default => 'bi-phone-fill',
             };
+
+            return $data;
+        }
+
+        if ($section === 'discounts') {
+            $codeInput = strtoupper(trim((string) $request->input('code', '')));
+            $request->merge([
+                'name' => trim((string) $request->input('name')),
+                'code' => $codeInput !== '' ? $codeInput : null,
+            ]);
+            $codeRule = Rule::unique('discounts', 'code');
+            if ($row) {
+                $codeRule->ignore($row->id);
+            }
+            $data = $request->validate([
+                'name'        => 'required|string|min:2|max:120',
+                'code'        => ['nullable', 'string', 'max:40', 'alpha_dash', $codeRule],
+                'type'        => 'required|in:percent,fixed',
+                'value'       => ['required', 'numeric', 'min:0.01', $request->input('type') === 'percent' ? 'max:100' : 'max:1000000'],
+                'applies_to'  => 'required|in:all,room,cottage,activity',
+                'min_amount'  => 'nullable|numeric|min:0|max:10000000',
+                'valid_from'  => 'nullable|date',
+                'valid_until' => 'nullable|date|after_or_equal:valid_from',
+                'requires_id' => 'nullable|boolean',
+                'description' => 'nullable|string|max:500',
+                'is_active'   => 'nullable|boolean',
+            ]);
+            $data['min_amount'] = (float) ($data['min_amount'] ?? 0);
+            $data['requires_id'] = $request->boolean('requires_id');
+            $data['is_active'] = $request->boolean('is_active', true);
 
             return $data;
         }
@@ -387,7 +494,7 @@ class WebFileMaintenanceController extends Controller
         }
 
         $request->merge([
-            'name' => trim((string) $request->input('name')),
+            'name' => \App\Support\AmenityDictionary::normalizeName((string) $request->input('name')),
         ]);
         $data = $request->validate([
             'name' => [
@@ -395,13 +502,15 @@ class WebFileMaintenanceController extends Controller
                 'string',
                 'max:80',
                 function (string $attribute, mixed $value, \Closure $fail) use ($row) {
-                    $normalized = mb_strtolower(trim((string) $value));
-                    $exists = AmenityItem::query()
-                        ->whereRaw('LOWER(TRIM(name)) = ?', [$normalized])
-                        ->when($row, fn ($q) => $q->whereKeyNot($row->id))
-                        ->exists();
-                    if ($exists) {
-                        $fail('This amenity already exists. Duplicate entries are not allowed.');
+                    $duplicate = AmenityItem::findDuplicate((string) $value, $row?->id);
+                    if ($duplicate) {
+                        $fail('This amenity already exists ("'.$duplicate->name.'"). Duplicate entries are not allowed.');
+
+                        return;
+                    }
+                    $badWord = \App\Support\AmenityDictionary::firstInvalidWord((string) $value);
+                    if ($badWord !== null) {
+                        $fail('"'.$badWord.'" is not a valid English dictionary word.');
                     }
                 },
             ],
@@ -409,7 +518,7 @@ class WebFileMaintenanceController extends Controller
             'sort_order' => 'nullable|integer|min:0',
             'is_active'  => 'nullable|boolean',
         ]);
-        $data['name'] = trim($data['name']);
+        $data['name'] = \App\Support\AmenityDictionary::normalizeName($data['name']);
         $data['is_active'] = $request->boolean('is_active', true);
         $data['icon'] = $request->filled('icon')
             ? $data['icon']
@@ -451,16 +560,32 @@ class WebFileMaintenanceController extends Controller
 
     private function syncGcashAccount(string $section, $row): void
     {
-        if ($section !== 'payments' || ($row->code ?? '') !== 'gcash') {
+        if ($section !== 'payments') {
             return;
         }
 
-        // Empty fields keep the saved GCash details; turn the method off to stop offering it.
-        if (filled($row->account_name ?? null)) {
-            SystemSetting::set('gcash_name', (string) $row->account_name);
-        }
-        if (filled($row->account_number ?? null)) {
-            SystemSetting::set('gcash_number', (string) $row->account_number);
+        $code = (string) ($row->code ?? '');
+        if ($code === 'gcash') {
+            if (filled($row->account_name ?? null)) {
+                SystemSetting::set('gcash_name', (string) $row->account_name);
+            }
+            if (filled($row->account_number ?? null)) {
+                SystemSetting::set('gcash_number', (string) $row->account_number);
+            }
+        } elseif ($code === 'gotyme') {
+            if (filled($row->account_name ?? null)) {
+                SystemSetting::set('gotyme_name', (string) $row->account_name);
+            }
+            if (filled($row->account_number ?? null)) {
+                SystemSetting::set('gotyme_number', (string) $row->account_number);
+            }
+        } elseif ($code === 'card') {
+            if (filled($row->account_name ?? null)) {
+                SystemSetting::set('card_name', (string) $row->account_name);
+            }
+            if (filled($row->account_number ?? null)) {
+                SystemSetting::set('card_number', (string) $row->account_number);
+            }
         }
     }
 }

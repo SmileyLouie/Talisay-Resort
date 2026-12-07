@@ -312,8 +312,8 @@ class ChatbotController extends Controller
         $bookingData = $myBookings->isEmpty() ? 'No bookings yet.'
             : $myBookings->map(function ($b) {
                 $unit = $b->booking_type === 'special_resort' ? 'Full-Resort' : ($b->accommodationUnit->unit_number ?? 'Room/Cottage');
-                $cin = $b->check_in_date?->format('M d, Y') ?? $b->booking_date->format('M d, Y');
-                $cout = $b->check_out_date?->format('M d, Y') ?? 'N/A';
+                $cin = $b->check_in_date?->format('m/d/Y') ?? $b->booking_date->format('m/d/Y');
+                $cout = $b->check_out_date?->format('m/d/Y') ?? 'N/A';
                 $status = ucfirst(str_replace('_', ' ', $b->status));
                 $pay = $b->payment ? ucfirst($b->payment->status) : 'Unpaid';
 
@@ -333,7 +333,7 @@ class ChatbotController extends Controller
             ."- Available Units: {$avail}\n"
             ."- Rooms: PHP{$minRoomFmt} to PHP{$maxRoomFmt} per night | Cottages: PHP{$minCotFmt} to PHP{$maxCotFmt} per day\n"
             .'- Check-In: '.BookingRules::display(BookingRules::checkInTime()).' | Check-Out: '.BookingRules::display(BookingRules::checkOutTime())."\n"
-            .'- Payment: '.PaymentMethod::guestCatalog()->pluck('name')->implode(', ').' (Card and GCash both need a transaction reference and receipt screenshot for the resort to verify)'."\n"
+            .'- Payment: '.PaymentMethod::guestCatalog()->pluck('name')->implode(', ').' (Card, GCash, and GoTyme all need a transaction reference and receipt screenshot for the resort to verify)'."\n"
             .'- Cancellation: '.ResortPolicy::cancellationSummary()." Full terms: /terms\n"
             .'- Open daily: '.BookingRules::display(BookingRules::openingTime()).' to '.BookingRules::display(BookingRules::closingTime())." (hourly stays must end by closing time)\n"
             ."- Location: Barangay Maslug, Baybay City, Leyte, Philippines\n"
@@ -509,10 +509,10 @@ class ChatbotController extends Controller
             $intent = 'rates';
             $chips = ['Book Now', 'Check-in Hours', 'Directions', '360 Virtual Tour'];
         } elseif ($this->matchesAny($message, ['availability', 'available', 'slots', 'capacity', 'how many open'])) {
-            $response = '**Live Availability '.now()->format('M d, Y').":**\n* Open Accommodations: {$avail} units\n* Visitor Cap: {$curr} of {$maxCap} ({$remaining} slots remaining)\n\nLog in or register to reserve your preferred date!";
+            $response = '**Live Availability '.now()->format('m/d/Y').":**\n* Open Accommodations: {$avail} units\n* Visitor Cap: {$curr} of {$maxCap} ({$remaining} slots remaining)\n\nLog in or register to reserve your preferred date!";
             $intent = 'availability';
             $chips = ['Room Rates', 'How to Book', 'Register', 'Login'];
-        } elseif ($this->matchesAny($message, ['gcash', 'payment', 'pay', 'cash', 'receipt', 'maya', 'xendit'])) {
+        } elseif ($this->matchesAny($message, ['gcash', 'gotyme', 'go tyme', 'payment', 'pay', 'cash', 'receipt', 'maya', 'xendit'])) {
             $response = $this->guestPaymentAnswer();
             $intent = 'payment';
             $chips = ['Register', 'Login', 'Room Rates', 'How to Book'];
@@ -591,6 +591,7 @@ class ChatbotController extends Controller
             $hint = match ($code) {
                 'cash', 'cash_on_arrival' => 'Pay at the front desk with your booking reference',
                 'gcash' => 'Send to the resort GCash account, then upload the reference and receipt',
+                'gotyme' => 'Transfer to the resort GoTyme account, then upload the reference and receipt',
                 'card', 'xendit', 'qrph' => 'Pay on the secure online checkout page',
                 default => 'Follow the on-screen payment steps after booking',
             };
@@ -612,8 +613,8 @@ class ChatbotController extends Controller
             $booking = Booking::where('reference_no', $refNo)->where('user_id', $user->id)->with(['accommodationUnit', 'payment'])->first();
             if ($booking) {
                 $unit = $booking->booking_type === 'special_resort' ? 'Full-Resort' : ($booking->accommodationUnit->unit_number ?? 'Room/Cottage');
-                $cin = $booking->check_in_date?->format('M d, Y') ?? $booking->booking_date->format('M d, Y');
-                $cout = $booking->check_out_date?->format('M d, Y') ?? 'N/A';
+                $cin = $booking->check_in_date?->format('m/d/Y') ?? $booking->booking_date->format('m/d/Y');
+                $cout = $booking->check_out_date?->format('m/d/Y') ?? 'N/A';
                 $status = ucfirst(str_replace('_', ' ', $booking->status));
                 $payStatus = $booking->payment ? ucfirst($booking->payment->status) : 'Unpaid';
                 $response = "**Booking {$refNo}:**\n* Unit: {$unit}\n* Stay: {$cin} to {$cout} ({$booking->nights_count} night".($booking->nights_count > 1 ? 's' : '').")\n* Guests: {$booking->guests_count} pax\n* Status: {$status}\n* Payment: {$payStatus} PHP".number_format($booking->total_amount, 2);
@@ -629,7 +630,7 @@ class ChatbotController extends Controller
                 $response = 'You do not have any bookings yet, '.first_name($user->name).'! Tap **Book Now** to explore available rooms and cottages!';
                 $chips = ['Check Availability', 'Room Rates', 'Book Now'];
             } else {
-                $list = $myBookings->map(fn ($b) => '* **'.($b->reference_no ?? 'N/A').'** — '.ucfirst(str_replace('_', ' ', $b->status)).' ('.$b->booking_date->format('M d').')')->join("\n");
+                $list = $myBookings->map(fn ($b) => '* **'.($b->reference_no ?? 'N/A').'** — '.ucfirst(str_replace('_', ' ', $b->status)).' ('.$b->booking_date->format('m/d/Y').')')->join("\n");
                 $response = '**Your Recent Bookings, '.first_name($user->name).":**\n{$list}\n\nFor full details, visit your **My Bookings** page.";
                 $chips = ['Check a Booking', 'My Payments', 'Leave a Review', 'Book Again'];
             }
@@ -689,7 +690,7 @@ class ChatbotController extends Controller
             $todayBookings = Booking::with(['user', 'accommodationUnit'])->whereDate('booking_date', $today)->orWhereDate('check_in_date', $today)->orderBy('check_in_date')->take(5)->get();
             $count = $todayBookings->count();
             if ($count === 0) {
-                $response = "**Today's Reservations (".now()->format('M d, Y').'):** No check-ins scheduled for today.';
+                $response = "**Today's Reservations (".now()->format('m/d/Y').'):** No check-ins scheduled for today.';
                 $chips = ['Check Availability', 'All Bookings', 'Guest Lookup'];
             } else {
                 $list = $todayBookings->map(fn ($b) => '* **'.($b->reference_no ?? 'N/A').'** — '.($b->user->name ?? 'Guest').' at '.($b->accommodationUnit->unit_number ?? 'TBA'))->join("\n");
@@ -707,7 +708,7 @@ class ChatbotController extends Controller
                 $unit = $booking->booking_type === 'special_resort' ? 'Full-Resort' : ($booking->accommodationUnit->unit_number ?? 'TBA');
                 $status = ucfirst(str_replace('_', ' ', $booking->status));
                 $pay = $booking->payment ? ucfirst($booking->payment->status) : 'Unpaid';
-                $cin = $booking->check_in_date?->format('M d, Y') ?? 'Not set';
+                $cin = $booking->check_in_date?->format('m/d/Y') ?? 'Not set';
                 $response = "**Reservation {$refNo}:**\n* Guest: ".($booking->user->name ?? 'N/A')."\n* Unit: {$unit} | Check-In: {$cin}\n* Guests: {$booking->guests_count} pax | Status: {$status}\n* Payment: {$pay} PHP".number_format($booking->total_amount, 2);
                 $chips = ['Confirm Check-In', 'Guest Lookup', "Today's Bookings"];
             } else {

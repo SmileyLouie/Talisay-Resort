@@ -46,6 +46,7 @@
                     <i class="bi bi-house-door me-1"></i>Cottages ({{ $counts['cottages'] }})
                 </a>
             </div>
+            @if(($variantFilters ?? collect())->isNotEmpty())
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
                     @if(($filter ?? 'all') === 'rooms') For rooms
@@ -53,15 +54,14 @@
                     @else For all units
                     @endif
                 </span>
-                <a href="{{ route('tourist.accommodations', $variant === 'normal' ? $variantParams : array_merge($variantParams, ['variant' => 'normal'])) }}"
-                   class="px-4 py-2 rounded-xl text-xs font-bold transition {{ $variant === 'normal' ? 'bg-ocean-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
-                    Normal ({{ $counts['standard'] }})
+                @foreach($variantFilters as $vf)
+                <a href="{{ route('tourist.accommodations', $variant === $vf['slug'] ? $variantParams : array_merge($variantParams, ['variant' => $vf['slug']])) }}"
+                   class="px-4 py-2 rounded-xl text-xs font-bold transition {{ $variant === $vf['slug'] ? ($vf['is_deluxe'] ? 'bg-amber-500 text-white shadow-sm' : 'bg-ocean-600 text-white shadow-sm') : 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+                    @if($vf['is_deluxe'])<i class="bi bi-star-fill me-1 text-xs"></i>@endif{{ $vf['label'] }} ({{ $vf['count'] }})
                 </a>
-                <a href="{{ route('tourist.accommodations', $variant === 'premium' ? $variantParams : array_merge($variantParams, ['variant' => 'premium'])) }}"
-                   class="px-4 py-2 rounded-xl text-xs font-bold transition {{ $variant === 'premium' ? 'bg-amber-500 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
-                    <i class="bi bi-star-fill me-1 text-xs"></i>Deluxe ({{ $counts['deluxe'] }})
-                </a>
+                @endforeach
             </div>
+            @endif
         </div>
         <div class="text-xs text-slate-500 font-semibold px-2">
             Showing {{ $units->count() }} unit{{ $units->count() === 1 ? '' : 's' }}
@@ -88,9 +88,11 @@
 
                 {{-- Badges on top of card --}}
                 <div class="absolute top-3 left-3 flex flex-wrap gap-1.5">
-                    <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider backdrop-blur-md shadow-sm {{ $unit->variant === 'premium' ? 'bg-amber-500/90 text-white' : 'bg-sky-600/90 text-white' }}">
+                    @if(filled($unit->variant_label))
+                    <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider backdrop-blur-md shadow-sm {{ $unit->isDeluxeVariant() ? 'bg-amber-500/90 text-white' : 'bg-sky-600/90 text-white' }}">
                         {{ $unit->variant_label }}
                     </span>
+                    @endif
                     <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-slate-900/80 backdrop-blur-md text-white shadow-sm">
                         {{ $unit->type_label }}
                     </span>

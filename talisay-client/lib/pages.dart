@@ -20,8 +20,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 final _money = NumberFormat.currency(symbol: '₱', decimalDigits: 2);
 final _peso = NumberFormat('#,##0', 'en_US');
-final _day = DateFormat('MMM/d/yy');
-final _memberSince = DateFormat('MMM/d/yy');
+final _day = DateFormat('MM/dd/yyyy');
+final _memberSince = DateFormat('MM/dd/yyyy');
 
 Future<void> openResortTour(BuildContext context, {String? videoUrl}) async {
   final target = (videoUrl != null && videoUrl.isNotEmpty) ? videoUrl : '${AppConfig.apiBase}${AppConfig.tourPath}';
@@ -1616,7 +1616,6 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
       final isStart = checkInIso != null && key == checkInIso;
       final isEnd = !_hourly && checkOutIso != null && key == checkOutIso;
       final isBetween = !_hourly && checkInIso != null && checkOutIso != null && key.compareTo(checkInIso) > 0 && key.compareTo(checkOutIso) < 0;
-      final isUnavailable = isPast || isLockedBeforeIn || resortRange != null || isClosed;
       final isBlurredBooked = !isPast && (resortRange != null || isClosed);
 
       Color bgColor = Colors.white;
@@ -1744,7 +1743,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
               children: [
                 Expanded(
                   child: _compactStyleChip(
-                    '1. Check-in${_checkIn != null ? ' (${DateFormat('MMM/d/yy').format(_checkIn!)})' : ''}',
+                    '1. Check-in${_checkIn != null ? ' (${DateFormat('MM/dd/yyyy').format(_checkIn!)})' : ''}',
                     !choosingOut,
                     () => setState(() => _pickingCheckOut = false),
                   ),
@@ -1752,7 +1751,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: _compactStyleChip(
-                    '2. Check-out${_checkOut != null ? ' (${DateFormat('MMM/d/yy').format(_checkOut!)})' : ''}',
+                    '2. Check-out${_checkOut != null ? ' (${DateFormat('MM/dd/yyyy').format(_checkOut!)})' : ''}',
                     choosingOut,
                     () {
                       if (_checkIn == null) {
@@ -2565,12 +2564,13 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                   }
                   if (!chargesVat || taxAmt <= 0) return const <Widget>[];
                   final rateLabel = rate == rate.roundToDouble() ? rate.toInt().toString() : rate.toStringAsFixed(2);
+                  final divisorLabel = (1 + rate / 100).toStringAsFixed(2);
                   return [
                     const SizedBox(height: 6),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('VATable sales', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                        Text('VATable sales (${inclusive ? 'Total ÷ $divisorLabel' : 'Subtotal'})', style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
                         Text(_money.format(taxableAmt), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.muted)),
                       ],
                     ),
@@ -2579,7 +2579,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'VAT ($rateLabel%${inclusive ? ' included' : ''})',
+                          'VAT ($rateLabel% of VATable sales${inclusive ? ' · included' : ''})',
                           style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted),
                         ),
                         Text(_money.format(taxAmt), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.muted)),
@@ -2598,6 +2598,29 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                     const Text('Full total', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep)),
                     Text(_money.format(totalCost), style: ResortTheme.title(19, color: ResortTheme.navyDeep)),
                   ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0F9FF),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFBAE6FD)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '50% Downpayment Policy (Before You Pay)',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF0C4A6E)),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'A 50% downpayment (${_money.format(totalCost * 0.5)}) is required to reserve. On the next step, choose either 50% Downpayment (Pay Later for balance at resort) or Full Payment (${_money.format(totalCost)}).',
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFF0369A1), height: 1.35),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -3235,6 +3258,7 @@ class ResortPayDraft {
       methods = [
         {'code': 'card', 'name': 'Card', 'kind': 'card'},
         {'code': 'gcash', 'name': 'GCash', 'kind': 'ewallet'},
+        {'code': 'gotyme', 'name': 'GoTyme', 'kind': 'bank'},
       ];
     }
     Map<String, dynamic>? current;
@@ -3244,24 +3268,27 @@ class ResortPayDraft {
     final chosen = current ?? methods.first;
     method = chosen['code']?.toString() ?? 'card';
     kind = chosen['kind']?.toString() ?? 'card';
-    onlineGroup = method == 'card' || method == 'gcash';
+    onlineGroup = method == 'card' || method == 'gcash' || method == 'gotyme';
   }
 
   void choose(Map<String, dynamic> row) {
     method = row['code']?.toString() ?? method;
     kind = row['kind']?.toString() ?? 'ewallet';
-    onlineGroup = method == 'card' || method == 'gcash';
+    onlineGroup = method == 'card' || method == 'gcash' || method == 'gotyme';
   }
 
   void openOnline() {
     onlineGroup = true;
-    if (method == 'card' || method == 'gcash') return;
+    if (method == 'card' || method == 'gcash' || method == 'gotyme') return;
     final card = methodBy('card');
     final gcash = methodBy('gcash');
+    final gotyme = methodBy('gotyme');
     if (card != null) {
       choose(Map<String, dynamic>.from(card));
     } else if (gcash != null) {
       choose(Map<String, dynamic>.from(gcash));
+    } else if (gotyme != null) {
+      choose(Map<String, dynamic>.from(gotyme));
     } else {
       method = '';
       kind = '';
@@ -3300,8 +3327,8 @@ class ResortPayDraft {
   bool get isGcashAutoQr => method == 'gcash' && !hasAnyProofInput;
 
   String? validate() {
-    if (method != 'card' && method != 'gcash') {
-      return 'Choose Card or GCash to continue.';
+    if (method != 'card' && method != 'gcash' && method != 'gotyme') {
+      return 'Choose Card, GCash, or GoTyme to continue.';
     }
     if (method == 'card') {
       final digits = cardDigits;
@@ -3347,7 +3374,7 @@ class ResortPayDraft {
   }
 
   bool get needsProofUpload =>
-      kind == 'card' || kind == 'ewallet' || kind == 'bank' || kind == 'online' || method == 'card' || method == 'gcash';
+      kind == 'ewallet' || kind == 'bank' || kind == 'online' || method == 'gcash' || method == 'gotyme';
 }
 
 class _CardNumberFormatter extends TextInputFormatter {
@@ -3402,25 +3429,50 @@ class ResortPaymentFields extends StatelessWidget {
     onChanged();
   }
 
+  String _walletLaunchUrl(double due) {
+    final code = draft.method == 'gotyme' ? 'gotyme' : 'gcash';
+    final numToUse = _accountNumber.isEmpty ? '09631180498' : _accountNumber;
+    return Uri.parse('${AppConfig.apiBase}/pay/open/$code').replace(
+      queryParameters: {
+        'amount': due.toStringAsFixed(2),
+        'number': numToUse,
+        'name': _accountName,
+        'plan': draft.plan,
+      },
+    ).toString();
+  }
+
+  Future<void> _openWalletApp(BuildContext context, double due) async {
+    final isGotyme = draft.method == 'gotyme';
+    final numToCopy = _accountNumber.isEmpty ? '09631180498' : _accountNumber;
+    await Clipboard.setData(ClipboardData(text: numToCopy));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${isGotyme ? 'GoTyme' : 'GCash'} number ($numToCopy) copied! Opening app…')),
+      );
+    }
+    final schemeUri = Uri.parse(isGotyme ? 'gotyme://' : 'gcash://');
+    try {
+      if (await launchUrl(schemeUri, mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {}
+    final fallbackUri = Uri.parse(_walletLaunchUrl(due));
+    await launchUrl(fallbackUri, mode: LaunchMode.externalApplication);
+  }
+
   @override
   Widget build(BuildContext context) {
     final due = draft.dueFor(stayTotal);
     final balance = ((stayTotal - due) * 100).roundToDouble() / 100;
-    final qrPayload = [
-      'Talisay Beach Resort',
-      'GCash: $_accountNumber',
-      'Name: $_accountName',
-      'Amount: PHP ${due.toStringAsFixed(2)}',
-      draft.plan == 'down' ? 'Down payment ${draft.downPercent}%' : 'Full payment',
-      'This amount is fixed.',
-    ].join('\n');
+    final qrPayload = _walletLaunchUrl(due);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         requiredLabel('Pay with'),
         const SizedBox(height: 4),
-        const Text('Choose Card or GCash', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+        const Text('Choose Card, GCash, or GoTyme', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
         const SizedBox(height: 8),
         ..._methodChoices(),
         if (draft.allowsDown) ...[
@@ -3491,22 +3543,58 @@ class ResortPaymentFields extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Icon(Icons.credit_card_rounded, size: 19, color: ResortTheme.azure),
-                    SizedBox(width: 8),
-                    Text('Card payment', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep)),
+                    const Row(
+                      children: [
+                        Icon(Icons.credit_card_rounded, size: 19, color: ResortTheme.azure),
+                        SizedBox(width: 8),
+                        Text('Card payment', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep)),
+                      ],
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFFBBF7D0)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.verified_user_rounded, size: 13, color: Color(0xFF15803D)),
+                          SizedBox(width: 4),
+                          Text('Auto-pay to Admin Card', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF15803D))),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                const Text('Enter the card details for', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('CREDITED TO RESORT ADMIN CARD', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: ResortTheme.muted)),
+                      const SizedBox(height: 3),
+                      Text(_accountNumber.isEmpty ? '4532 0198 7654 3210' : _accountNumber, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: ResortTheme.navyDeep, letterSpacing: 0.6)),
+                      const SizedBox(height: 1),
+                      Text(_accountName, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.ink)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text('Amount to charge automatically', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
                 const SizedBox(height: 2),
                 Text(_money.format(due), style: ResortTheme.title(22, color: ResortTheme.navyDeep)),
-                const SizedBox(height: 2),
-                const Text(
-                  ', then upload the transaction reference and receipt below so the resort can verify it.',
-                  style: TextStyle(fontSize: 12.5, height: 1.4, color: ResortTheme.muted),
-                ),
                 const SizedBox(height: 14),
                 requiredLabel('Card number'),
                 const SizedBox(height: 6),
@@ -3569,14 +3657,13 @@ class ResortPaymentFields extends StatelessWidget {
                   style: TextStyle(fontSize: 12, color: ResortTheme.muted, height: 1.4),
                 ),
                 const SizedBox(height: 10),
-                const Text('1. Enter the card number, expiry, and CVC.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
-                const Text('2. Copy the transaction reference from your card receipt or bank confirmation.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
-                const Text('3. Upload a screenshot of that receipt, then press Book now.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                const Text('1. Enter your card number, expiry (MM/YY), and CVC.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                Text('2. Tap Book now to pay ${_money.format(due)} automatically to the Admin Card ($_accountName).', style: const TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
               ],
             ),
           ),
         ],
-        if (draft.needsProofUpload && draft.method == 'gcash') ...[
+        if (draft.needsProofUpload && (draft.method == 'gcash' || draft.method == 'gotyme')) ...[
           const SizedBox(height: 14),
           Container(
             width: double.infinity,
@@ -3591,12 +3678,12 @@ class ResortPaymentFields extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.qr_code_2_rounded, size: 18, color: Color(0xFF007DFE)),
+                    Icon(draft.method == 'gotyme' ? Icons.account_balance_rounded : Icons.qr_code_2_rounded, size: 18, color: const Color(0xFF007DFE)),
                     const SizedBox(width: 6),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'GCash Auto-Generated QR',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep),
+                        draft.method == 'gotyme' ? 'GoTyme Account & QR' : 'GCash Auto-Generated QR',
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep),
                       ),
                     ),
                     TextButton.icon(
@@ -3609,7 +3696,7 @@ class ResortPaymentFields extends StatelessWidget {
                       onPressed: () {
                         final numToCopy = _accountNumber.isEmpty ? '09631180498' : _accountNumber;
                         Clipboard.setData(ClipboardData(text: numToCopy));
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('GCash number copied')));
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(draft.method == 'gotyme' ? 'GoTyme account copied' : 'GCash number copied')));
                       },
                       icon: const Icon(Icons.copy_rounded, size: 14),
                       label: const Text('Copy', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
@@ -3642,18 +3729,40 @@ class ResortPaymentFields extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(_money.format(due), style: ResortTheme.title(20, color: ResortTheme.navyDeep)),
                           const SizedBox(height: 10),
-                          const Text('GCASH NUMBER', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: ResortTheme.azure)),
+                          Text(draft.method == 'gotyme' ? 'GOTYME ACCOUNT' : 'GCASH NUMBER', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.7, color: ResortTheme.azure)),
                           const SizedBox(height: 2),
                           Text(_accountNumber.isEmpty ? '09631180498' : _accountNumber, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Color(0xFF075985))),
-                          Text(_accountName, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ResortTheme.ink)),
+                           Text(_accountName, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ResortTheme.ink)),
+                          const SizedBox(height: 8),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF0284C7),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () => _openWalletApp(context, due),
+                            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                            label: Text(
+                              draft.method == 'gotyme' ? 'Open GoTyme App' : 'Open GCash App',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                            ),
+                          ),
                         ],
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 12),
-                const Text('1. Tap Book & Pay with GCash below to open your live auto-generated QR checkout and confirm instantly.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
-                const Text('2. Or, if you already paid via GCash, enter your 13-digit reference and attach your receipt below.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                if (draft.method == 'gotyme') ...[
+                  const Text('1. Scan the QR code above with your phone camera (or tap Open GoTyme App) to automatically open GoTyme and transfer the exact amount.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                  const Text('2. Enter your GoTyme transaction reference and attach your receipt below, then tap Book now.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                ] else ...[
+                  const Text('1. Scan the QR code above with your phone camera (or tap Open GCash App) to automatically open GCash.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                  const Text('2. Or tap Book now below to open your live auto-generated QR checkout, or enter your 13-digit reference and attach your receipt.', style: TextStyle(fontSize: 12.5, color: ResortTheme.ink, height: 1.45)),
+                ],
               ],
             ),
           ),
@@ -3812,14 +3921,15 @@ class ResortPaymentFields extends StatelessWidget {
   String get _accountName {
     final saved = draft.selected?['account_name']?.toString().trim() ?? '';
     if (saved.isNotEmpty) return saved;
-    if (draft.method == 'gcash' && gcashName.trim().isNotEmpty) return gcashName.trim();
+    if ((draft.method == 'gcash' || draft.method == 'gotyme') && gcashName.trim().isNotEmpty) return gcashName.trim();
     return 'LOUIE JAY CALACAT';
   }
 
   String get _accountNumber {
     final saved = draft.selected?['account_number']?.toString().trim() ?? '';
     if (saved.isNotEmpty) return saved;
-    if (draft.method == 'gcash') {
+    if (draft.method == 'card') return '4532 0198 7654 3210';
+    if (draft.method == 'gcash' || draft.method == 'gotyme') {
       final number = gcashNumber.trim();
       return number.isEmpty ? '09631180498' : number;
     }
@@ -3829,11 +3939,12 @@ class ResortPaymentFields extends StatelessWidget {
   List<Widget> _methodChoices() {
     final card = draft.methodBy('card');
     final gcash = draft.methodBy('gcash');
+    final gotyme = draft.methodBy('gotyme');
     return [
       if (card != null) ...[
         _PayChoice(
           label: 'Card',
-          hint: 'Card payment · reference + receipt',
+          hint: 'Auto-pay to Admin Card',
           icon: Icons.credit_card,
           selected: draft.method == 'card',
           onTap: () {
@@ -3851,6 +3962,19 @@ class ResortPaymentFields extends StatelessWidget {
           selected: draft.method == 'gcash',
           onTap: () {
             draft.choose(Map<String, dynamic>.from(gcash));
+            onChanged();
+          },
+        ),
+        const SizedBox(height: 8),
+      ],
+      if (gotyme != null) ...[
+        _PayChoice(
+          label: 'GoTyme',
+          hint: 'Resort GoTyme account + receipt',
+          icon: Icons.account_balance_rounded,
+          selected: draft.method == 'gotyme',
+          onTap: () {
+            draft.choose(Map<String, dynamic>.from(gotyme));
             onChanged();
           },
         ),
@@ -5852,7 +5976,20 @@ class _TripPageState extends State<TripPage> {
                   const SizedBox(height: 6),
                   _Fact(icon: Icons.people_outline, text: '${trip['guests_count']} ${trip['guests_count'] == 1 ? 'guest' : 'guests'}'),
                   const SizedBox(height: 6),
-                  _Fact(icon: Icons.payments_outlined, text: 'Payment: ${(payment?['status'] ?? 'unpaid').toString().replaceAll('_', ' ')}'),
+                  _Fact(
+                    icon: Icons.payments_outlined,
+                    text: () {
+                      final pStatus = (payment?['status'] ?? 'unpaid').toString().toLowerCase();
+                      final isDown = plan['payment_plan'] == 'down' || _number(plan['balance']) > 0.01;
+                      final cov = (pStatus == 'success' || pStatus == 'paid')
+                          ? (isDown ? '50% Downpayment' : 'Fully Paid')
+                          : (isDown ? '50% Downpayment (Pending)' : 'Unpaid');
+                      final timing = (payment?['is_cash_on_arrival'] == true || payment?['gateway'] == 'cash' || isDown)
+                          ? 'Pay Later'
+                          : 'Pay Now';
+                      return 'Payment Status: $cov · $timing (${pStatus.replaceAll('_', ' ')})';
+                    }(),
+                  ),
                   StayRequestSections(
                     trip: trip,
                     onCancelExtension: _cancelExtension,
@@ -5887,11 +6024,12 @@ class _TripPageState extends State<TripPage> {
                     }
                     if (totalVal <= 0 || taxAmt <= 0) return const <Widget>[];
                     final rateLabel = taxRate == taxRate.roundToDouble() ? taxRate.toInt().toString() : taxRate.toStringAsFixed(2);
+                    final divisorLabel = (1 + taxRate / 100).toStringAsFixed(2);
                     return [
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('VATable sales', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                          Text('VATable sales (${taxInclusive ? 'Total ÷ $divisorLabel' : 'Subtotal'})', style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
                           Text(_money.format(taxableAmt), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.muted)),
                         ],
                       ),
@@ -5899,7 +6037,7 @@ class _TripPageState extends State<TripPage> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text('VAT ($rateLabel%${taxInclusive ? ' included' : ''})', style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                          Text('VAT ($rateLabel% of VATable sales${taxInclusive ? ' · included' : ''})', style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
                           Text(_money.format(taxAmt), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.muted)),
                         ],
                       ),
@@ -6118,7 +6256,7 @@ class _ChangeCodeDialogState extends State<_ChangeCodeDialog> {
               onSubmitted: (_) {
                 if (!_busy) _confirm();
               },
-              decoration: InputDecoration(hintText: '000000', counterText: '', errorText: _error, errorMaxLines: 3),
+              decoration: InputDecoration(hintText: 'Verification code', counterText: '', errorText: _error, errorMaxLines: 3),
             ),
             if (_note != null)
               Padding(
@@ -6441,7 +6579,7 @@ class _AccountPageState extends State<AccountPage> {
                       controller: _phone,
                       keyboardType: TextInputType.phone,
                       onChanged: (_) => _queueCheck('phone'),
-                      decoration: InputDecoration(labelText: 'Phone number', hintText: '0917 482 1937', prefixIcon: const Icon(Icons.phone_outlined), errorText: _errors['phone'], errorMaxLines: 3),
+                      decoration: InputDecoration(labelText: 'Phone number', hintText: 'Mobile number', prefixIcon: const Icon(Icons.phone_outlined), errorText: _errors['phone'], errorMaxLines: 3),
                     ),
                     const SizedBox(height: 8),
                     Text('Nothing changes until you enter the code we email you.', style: TextStyle(color: ResortTheme.muted, fontSize: 13.5, height: 1.4)),

@@ -13,7 +13,7 @@ class AppConfig {
   /// Live guest portal from `start-public.ps1` (changes when tunnels restart).
   static const publicGuestUrl = String.fromEnvironment(
     'PUBLIC_GUEST_URL',
-    defaultValue: 'https://forecasts-blogs-ministers-warming.trycloudflare.com',
+    defaultValue: 'https://mouse-motels-michel-corporations.trycloudflare.com',
   );
 
   static const apiBaseOverride = String.fromEnvironment('API_BASE', defaultValue: '');

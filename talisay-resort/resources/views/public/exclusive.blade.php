@@ -39,7 +39,7 @@
     if ($checkIn) {
         $places = $joinList(array_filter([$placePhrase($rooms, 'room', 'rooms'), $placePhrase($cottages, 'cottage', 'cottages')]));
         $actCount = $includedActivities->count();
-        $includeSentence = 'From <strong>'.e(\Carbon\Carbon::parse($checkIn)->format('M/j/y')).'</strong> to <strong>'.e(\Carbon\Carbon::parse($checkOut)->format('M/j/y')).'</strong> ('.$countOf($nights, 'night', 'nights').'), '
+        $includeSentence = 'From <strong>'.e(\Carbon\Carbon::parse($checkIn)->format('m/d/Y')).'</strong> to <strong>'.e(\Carbon\Carbon::parse($checkOut)->format('m/d/Y')).'</strong> ('.$countOf($nights, 'night', 'nights').'), '
             .'this exclusive booking reserves '.($places !== '' ? $places : 'the whole resort').' for your group only, so no other guest can book them on those days. '
             .($actCount
                 ? 'It also includes '.($actCount === 1 ? 'the ' : 'all ').'<strong>'.$countOf($actCount, 'activity', 'activities').'</strong> ('.$joinList($includedActivities->pluck('title')->map(fn ($title) => e($title))->all()).') for <strong>free</strong>. '
@@ -88,7 +88,7 @@
             @elseif($blocked)
                 <div class="lp-ex-card">
                     <h2>These dates are already in use</h2>
-                    <p style="color:#475569;">Another reservation uses a room or cottage between {{ \Carbon\Carbon::parse($checkIn)->format('M/j/y') }} and {{ \Carbon\Carbon::parse($checkOut)->format('M/j/y') }}, so the whole resort cannot be booked then.</p>
+                    <p style="color:#475569;">Another reservation uses a room or cottage between {{ \Carbon\Carbon::parse($checkIn)->format('m/d/Y') }} and {{ \Carbon\Carbon::parse($checkOut)->format('m/d/Y') }}, so the whole resort cannot be booked then.</p>
                     <a class="lp-btn lp-btn-sand" href="{{ $changeUrl }}" style="margin-top:16px;"><i class="bi bi-calendar-check"></i> Choose different dates</a>
                 </div>
             @else
@@ -118,8 +118,8 @@
                                     <h3 class="lp-ex-sub lp-ex-sub-row">Your booking summary <a href="{{ $changeUrl }}">Change dates</a></h3>
                                     <div class="lp-ex-summary">
                                         <dl>
-                                            <div><dt>Check in</dt><dd>{{ \Carbon\Carbon::parse($checkIn)->format('M/j/y') }}</dd></div>
-                                            <div><dt>Check out</dt><dd>{{ \Carbon\Carbon::parse($checkOut)->format('M/j/y') }}</dd></div>
+                                            <div><dt>Check in</dt><dd>{{ \Carbon\Carbon::parse($checkIn)->format('m/d/Y') }}</dd></div>
+                                            <div><dt>Check out</dt><dd>{{ \Carbon\Carbon::parse($checkOut)->format('m/d/Y') }}</dd></div>
                                             <div><dt>Nights</dt><dd>{{ $nights }}</dd></div>
                                             <div><dt>Guests</dt><dd data-ex-guests></dd></div>
                                             <div><dt>Occasion</dt><dd data-ex-occasion></dd></div>
@@ -183,7 +183,7 @@
                                 <article class="lp-ex-card">
                                     <h2>Your full total</h2>
                                     <p class="lp-recap-dates">
-                                        <span><i class="bi bi-calendar3"></i>{{ \Carbon\Carbon::parse($checkIn)->format('M/j/y') }} to {{ \Carbon\Carbon::parse($checkOut)->format('M/j/y') }}</span>
+                                        <span><i class="bi bi-calendar3"></i>{{ \Carbon\Carbon::parse($checkIn)->format('m/d/Y') }} to {{ \Carbon\Carbon::parse($checkOut)->format('m/d/Y') }}</span>
                                         <span><i class="bi bi-moon-stars"></i>{{ $nights }} {{ $nights === 1 ? 'night' : 'nights' }}</span>
                                         <span><i class="bi bi-people"></i><b data-ex-guests></b></span>
                                         <span><i class="bi bi-balloon-heart"></i><b data-ex-occasion></b></span>

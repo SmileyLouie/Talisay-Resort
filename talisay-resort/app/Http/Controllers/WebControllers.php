@@ -134,7 +134,7 @@ class WebControllers extends Controller
             $day = now()->addDays($ahead);
 
             return [
-                'date' => $ahead === 0 ? 'Today' : $day->format('D M d'),
+                'date' => $ahead === 0 ? 'Today' : $day->format('m/d/Y'),
                 'utilization' => $totalUnits > 0
                     ? round($this->unitsOccupiedOn($day->toDateString(), $totalUnits) / $totalUnits * 100, 1)
                     : 0,
@@ -145,7 +145,7 @@ class WebControllers extends Controller
             $month = now()->startOfMonth()->subMonthsNoOverflow($ago);
 
             return [
-                'month' => $month->format('M Y'),
+                'month' => $month->format('m/Y'),
                 'total' => $revenueIn($month->copy()->startOfMonth(), $month->copy()->endOfMonth()),
             ];
         });
@@ -480,6 +480,7 @@ class WebControllers extends Controller
         $query = Booking::with([
             'user' => fn ($q) => $q->withTrashed(),
             'accommodationUnit',
+            'activities',
             'payment',
             'extensions' => fn ($q) => $q->open()->latest('id'),
             'scheduleRequests' => fn ($q) => $q->open()->latest('id'),
@@ -752,6 +753,7 @@ class WebControllers extends Controller
             'children'              => 'nullable|integer|min:0|max:200',
             'guests_count'          => 'nullable|integer|min:1|max:200',
             'payment_method'        => PaymentMethod::methodRule(true, true),
+            'discount_id'           => 'nullable|integer|exists:discounts,id',
             'special_requests'      => 'nullable|string|max:1000',
             'activity_ids'          => 'nullable|array|max:12',
             'activity_ids.*'        => 'bail|integer|exists:resort_activities,id',
@@ -799,6 +801,7 @@ class WebControllers extends Controller
                 'status'              => 'paid',
                 'booking_source'      => 'manual',
                 'payment_method'      => $request->payment_method,
+                'discount_id'         => $request->input('discount_id') ?: null,
                 'created_by'          => Auth::id(),
             ]);
         } catch (BookingConflictException $e) {
@@ -973,24 +976,48 @@ class WebControllers extends Controller
     public function updateExclusiveBooking(Request $request, Booking $booking)
     {
         $request->validate([
-            'check_in'          => 'required|date',
-            'check_out'         => 'required|date|after:check_in',
-            'guests_count'      => 'required|integer|min:1|max:'.\App\Models\CapacitySchedule::visitorCap(),
-            'special_requests'  => 'nullable|string|max:1000',
-            'guest_name'        => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
-            'guest_contact'     => 'nullable|string|max:100',
+            'check_in'                 => 'required|date',
+            'check_out'                => 'required|date|after:check_in',
+            'extra_hours'              => 'nullable|integer|min:0|max:12',
+            'effective_check_out_time' => 'nullable|date_format:H:i',
+            'activity_ids'             => 'nullable|array',
+            'activity_ids.*'           => 'integer|exists:resort_activities,id',
+            'activity_quantities'      => 'nullable|array',
+            'activity_quantities.*'    => 'nullable|integer|min:1|max:50',
+            'keep_custom_addon_ids'    => 'nullable|array',
+            'keep_custom_addon_ids.*'  => 'integer',
+            'custom_addon_title'       => 'nullable|string|max:120',
+            'custom_addon_price'       => 'nullable|numeric|min:0|max:500000',
+            'custom_addon_qty'         => 'nullable|integer|min:1|max:50',
+            'guests_count'             => 'required|integer|min:1|max:'.\App\Models\CapacitySchedule::visitorCap(),
+            'special_requests'         => 'nullable|string|max:1000',
+            'guest_name'               => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
+            'guest_contact'            => 'nullable|string|max:100',
         ]);
 
         try {
-            $booking = app(BookingService::class)->updateSpecialResort($booking, [
-                'check_in'            => $request->check_in,
-                'check_out'           => $request->check_out,
-                'guests_count'        => $request->guests_count,
-                'special_requests'    => $request->special_requests,
-                'guest_name_manual'   => $request->guest_name,
-                'guest_contact_manual'=> $request->guest_contact,
-                'modification_notes'  => 'Exclusive stay updated by '.Auth::user()->name.'.',
-            ]);
+            $payload = [
+                'check_in'                 => $request->check_in,
+                'check_out'                => $request->check_out,
+                'extra_hours'              => $request->input('extra_hours'),
+                'effective_check_out_time' => $request->input('effective_check_out_time') ?: null,
+                'guests_count'             => $request->guests_count,
+                'special_requests'         => $request->special_requests,
+                'guest_name_manual'        => $request->guest_name,
+                'guest_contact_manual'     => $request->guest_contact,
+                'modification_notes'       => 'Exclusive stay updated by '.Auth::user()->name.'.',
+            ];
+            if ($request->boolean('sync_activities')) {
+                $payload['activity_ids'] = $request->input('activity_ids', []);
+                $payload['activity_quantities'] = $request->input('activity_quantities', []);
+                $payload['keep_custom_addon_ids'] = $request->input('keep_custom_addon_ids', []);
+            }
+            if ($request->filled('custom_addon_title') && (float) $request->input('custom_addon_price', 0) > 0) {
+                $payload['custom_addon_title'] = $request->input('custom_addon_title');
+                $payload['custom_addon_price'] = $request->input('custom_addon_price');
+                $payload['custom_addon_qty'] = $request->input('custom_addon_qty', 1);
+            }
+            $booking = app(BookingService::class)->updateSpecialResort($booking, $payload);
         } catch (BookingConflictException|InvalidBookingTransitionException $e) {
             return back()->with('error', $e->getMessage())->withInput();
         }
@@ -1000,7 +1027,7 @@ class WebControllers extends Controller
                 $booking->user_id,
                 'booking',
                 'Exclusive Stay Updated',
-                "Your exclusive stay {$booking->reference_no} was updated to ".$booking->checkInDate()->format('M d').' – '.$booking->checkOutDate()->format('M d, Y').'.',
+                "Your exclusive stay {$booking->reference_no} was updated to ".$booking->checkInDate()->format('m/d/Y').' – '.$booking->checkOutDate()->format('m/d/Y').'.',
                 ['booking_id' => $booking->id]
             );
         }
@@ -1012,33 +1039,72 @@ class WebControllers extends Controller
     public function updateRegularBooking(Request $request, Booking $booking)
     {
         $request->validate([
-            'check_in'         => 'nullable|date',
-            'check_out'        => 'nullable|required_with:check_in|date|after:check_in',
-            'guests_count'     => 'required|integer|min:1|max:200',
-            'special_requests' => 'nullable|string|max:1000',
-            'guest_name'       => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
-            'guest_contact'    => 'nullable|string|max:100',
+            'accommodation_unit_id'    => 'nullable|integer|exists:accommodation_units,id',
+            'check_in'                 => 'nullable|date',
+            'check_out'                => 'nullable|required_with:check_in|date|after:check_in',
+            'booking_date'             => 'nullable|date',
+            'hour_start'               => 'nullable|date_format:H:i',
+            'hours_count'              => 'nullable|integer|min:1|max:12',
+            'extra_hours'              => 'nullable|integer|min:0|max:12',
+            'effective_check_out_time' => 'nullable|date_format:H:i',
+            'activity_ids'             => 'nullable|array',
+            'activity_ids.*'           => 'integer|exists:resort_activities,id',
+            'activity_quantities'      => 'nullable|array',
+            'activity_quantities.*'    => 'nullable|integer|min:1|max:50',
+            'keep_custom_addon_ids'    => 'nullable|array',
+            'keep_custom_addon_ids.*'  => 'integer',
+            'custom_addon_title'       => 'nullable|string|max:120',
+            'custom_addon_price'       => 'nullable|numeric|min:0|max:500000',
+            'custom_addon_qty'         => 'nullable|integer|min:1|max:50',
+            'guests_count'             => 'required|integer|min:1|max:200',
+            'special_requests'         => 'nullable|string|max:1000',
+            'guest_name'               => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
+            'guest_contact'            => 'nullable|string|max:100',
         ], [
             'check_out.after' => 'Check-out must be after check-in.',
         ]);
 
         $oldTotal = (float) $booking->total_amount;
+        $hadMajorChange = ((int) $request->input('accommodation_unit_id') && (int) $request->input('accommodation_unit_id') !== (int) $booking->accommodation_unit_id)
+            || ($request->filled('check_in') && $request->check_in !== $booking->checkInDate()->format('Y-m-d'))
+            || ($request->filled('check_out') && $request->check_out !== $booking->checkOutDate()->format('Y-m-d'))
+            || ($request->filled('booking_date') && $request->booking_date !== $booking->checkInDate()->format('Y-m-d'))
+            || ($request->filled('hour_start') && $request->hour_start !== $booking->hour_start)
+            || ($request->filled('hours_count') && (int) $request->hours_count !== (int) ($booking->hours_count ?? 1))
+            || ((int) $request->input('extra_hours', $booking->extra_hours ?? 0) !== (int) ($booking->extra_hours ?? 0))
+            || ($request->filled('effective_check_out_time') && $request->effective_check_out_time !== $booking->effective_check_out_time);
 
         try {
-            $booking = app(BookingService::class)->updateRegular($booking, [
-                'check_in'             => $request->check_in,
-                'check_out'            => $request->check_out,
-                'guests_count'         => $request->guests_count,
-                'special_requests'     => $request->special_requests,
-                'guest_name_manual'    => $request->guest_name,
-                'guest_contact_manual' => $request->guest_contact,
-                'modification_notes'   => 'Booking updated by '.Auth::user()->name.'.',
-            ]);
+            $payload = [
+                'accommodation_unit_id'    => $request->input('accommodation_unit_id') ?: null,
+                'check_in'                 => $request->check_in,
+                'check_out'                => $request->check_out,
+                'booking_date'             => $request->booking_date,
+                'hour_start'               => $request->hour_start,
+                'hours_count'              => $request->input('hours_count'),
+                'extra_hours'              => $request->input('extra_hours'),
+                'effective_check_out_time' => $request->input('effective_check_out_time') ?: null,
+                'guests_count'             => $request->guests_count,
+                'special_requests'         => $request->special_requests,
+                'guest_name_manual'        => $request->guest_name,
+                'guest_contact_manual'     => $request->guest_contact,
+            ];
+            if ($request->boolean('sync_activities')) {
+                $payload['activity_ids'] = $request->input('activity_ids', []);
+                $payload['activity_quantities'] = $request->input('activity_quantities', []);
+                $payload['keep_custom_addon_ids'] = $request->input('keep_custom_addon_ids', []);
+            }
+            if ($request->filled('custom_addon_title') && (float) $request->input('custom_addon_price', 0) > 0) {
+                $payload['custom_addon_title'] = $request->input('custom_addon_title');
+                $payload['custom_addon_price'] = $request->input('custom_addon_price');
+                $payload['custom_addon_qty'] = $request->input('custom_addon_qty', 1);
+            }
+            $booking = app(BookingService::class)->updateRegular($booking, $payload);
         } catch (BookingConflictException|InvalidBookingTransitionException $e) {
             return back()->with('error', $e->getMessage());
         }
 
-        if ($booking->user_id) {
+        if ($booking->user_id && ! $hadMajorChange) {
             \App\Models\NotificationModel::notifyUser(
                 $booking->user_id,
                 'booking',
@@ -2151,8 +2217,8 @@ class WebControllers extends Controller
 
         $revenueRange = $from && $to
             ? ($from->isSameDay($to)
-                ? $from->format('M/j/y')
-                : $from->format('M/j/y').' – '.$to->format('M/j/y'))
+                ? $from->format('m/d/Y')
+                : $from->format('m/d/Y').' – '.$to->format('m/d/Y'))
             : 'All recorded activity';
 
         $revenueChartTitle = match ($period) {
@@ -2253,17 +2319,17 @@ class WebControllers extends Controller
         if ($group === 'day' && $from && $to) {
             for ($cursor = $from->copy()->startOfDay(); $cursor->lte($to); $cursor->addDay()) {
                 $key = $cursor->format('Y-m-d');
-                $points[] = (object) ['month' => $cursor->format('M/j/y'), 'total' => (float) ($rows[$key] ?? 0)];
+                $points[] = (object) ['month' => $cursor->format('m/d/Y'), 'total' => (float) ($rows[$key] ?? 0)];
             }
         } elseif ($from && $to) {
             for ($cursor = $from->copy()->startOfMonth(); $cursor->lte($to); $cursor->addMonth()) {
                 $key = $cursor->format('Y-m');
-                $points[] = (object) ['month' => $cursor->format('M Y'), 'total' => (float) ($rows[$key] ?? 0)];
+                $points[] = (object) ['month' => $cursor->format('m/Y'), 'total' => (float) ($rows[$key] ?? 0)];
             }
         } else {
             foreach ($rows as $key => $total) {
                 $label = strlen((string) $key) === 7
-                    ? \Carbon\Carbon::createFromFormat('Y-m', $key)->format('M Y')
+                    ? \Carbon\Carbon::createFromFormat('Y-m', $key)->format('m/Y')
                     : (string) $key;
                 $points[] = (object) ['month' => $label, 'total' => (float) $total];
             }
@@ -2935,7 +3001,7 @@ class WebControllers extends Controller
         }
 
         $secretKeys = ['stripe_secret', 'stripe_webhook_secret'];
-        $clearable  = ['public_hotline', 'cancellation_policy_note', 'resort_policies', 'terms_extra', 'about_story', 'about_vision', 'about_mission', 'access_instructions'];
+        $clearable  = ['public_hotline', 'cancellation_policy_note', 'resort_policies', 'terms_extra', 'about_story', 'about_vision', 'about_mission', 'access_instructions', 'exclusive_nightly_rate', 'exclusive_occasions', 'down_payment_policy_title', 'down_payment_policy_notice', 'down_payment_balance_rule', 'down_payment_policy_rules'];
         $saved      = [];
 
         foreach ($incoming as $key => $value) {
@@ -2963,8 +3029,12 @@ class WebControllers extends Controller
 
         AuditLog::log('settings_updated', null, null, $saved);
 
+        if ($request->input('return_section') === 'exclusive') {
+            return redirect()->route('maintenance.section', 'exclusive')->with('success', __('Exclusive booking updated.'));
+        }
+
         $tab = (string) $request->input('tab', '');
-        $allowedTabs = ['appearance', 'resort', 'property', 'hours', 'arrivals', 'holds', 'requests', 'engine', 'policies', 'privacy', 'notices'];
+        $allowedTabs = ['appearance', 'resort', 'property', 'downpayment', 'hours', 'arrivals', 'holds', 'requests', 'engine', 'policies', 'privacy', 'notices'];
         if (! in_array($tab, $allowedTabs, true)) {
             $tab = 'property';
         }

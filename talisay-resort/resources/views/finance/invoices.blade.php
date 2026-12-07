@@ -48,7 +48,7 @@
                             <td>{{ $payment->gateway }}</td>
                             <td class="text-end">₱{{ number_format($payment->amountCollected(), 2) }}</td>
                             <td class="text-end">₱{{ number_format((float) ($payment->booking?->balanceDue() ?? 0), 2) }}</td>
-                            <td>{{ optional($payment->paid_at ?? $payment->created_at)->format('M/j/y · g:i A') }}</td>
+                            <td>{{ optional($payment->paid_at ?? $payment->created_at)->format('m/d/Y · g:i A') }}</td>
                             <td>
                                 <a href="{{ route('payments.show', $payment) }}" class="pay-link">{{ __('Receipt') }}</a>
                                 @if($payment->booking && \Illuminate\Support\Facades\Route::has('tourist.bookings.receipt'))

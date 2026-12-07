@@ -28,6 +28,7 @@ class TaxConfiguration extends Model
         'business_address',
         'tin',
         'notes',
+        'change_summary',
         'taxable_items',
         'exempt_items',
         'zero_rated_items',

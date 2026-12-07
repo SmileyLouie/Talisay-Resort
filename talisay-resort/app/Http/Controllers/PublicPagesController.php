@@ -127,13 +127,16 @@ class PublicPagesController extends Controller
             'houseRules'        => ResortPolicy::houseRules(),
             'extraTerms'        => ResortPolicy::extraTerms(),
             'downPercent'       => BookingRules::downPaymentEnabled() ? BookingRules::downPaymentPercent() : 0,
+            'downPolicyTitle'   => BookingRules::downPaymentPolicyTitle(),
+            'downPolicyNotice'  => BookingRules::downPaymentPolicyNotice(),
+            'downPolicyRules'   => BookingRules::downPaymentPolicyRules(),
             'holdMinutes'       => BookingRules::holdMinutes(),
             'graceMinutes'      => BookingRules::noShowGraceMinutes(),
             'retentionMonths'   => BookingRules::retentionMonths(),
             'checkIn'           => BookingRules::display(BookingRules::checkInTime()),
             'checkOut'          => BookingRules::display(BookingRules::checkOutTime()),
             'updatedAt'         => \App\Models\SystemSetting::query()
-                ->whereIn('key', ['resort_policies', 'cancellation_policy_note', 'terms_extra', 'full_refund_hours', 'late_refund_hours', 'late_cancellation_refund_percent', 'same_day_cancellation_refund'])
+                ->whereIn('key', ['resort_policies', 'cancellation_policy_note', 'terms_extra', 'full_refund_hours', 'late_refund_hours', 'late_cancellation_refund_percent', 'same_day_cancellation_refund', 'down_payment_percent', 'down_payment_policy_title', 'down_payment_policy_notice', 'down_payment_balance_rule', 'down_payment_policy_rules'])
                 ->max('updated_at'),
         ]);
     }
@@ -227,12 +230,19 @@ class PublicPagesController extends Controller
 
     public function booking(Request $request)
     {
-        $units = $this->units()->map(function ($unit) {
+        $allUnits = AccommodationUnit::query()
+            ->orderByDesc('is_available')
+            ->orderBy('sort_order')
+            ->orderBy('unit_number')
+            ->get();
+
+        $units = $allUnits->map(function ($unit) {
             return [
                 'id' => $unit->id,
                 'name' => $unit->unit_number,
                 'type' => $unit->type_label,
                 'variant' => $unit->variant_label,
+                'variantSlug' => (string) $unit->variant,
                 'deluxe' => $unit->isDeluxeVariant(),
                 'kind' => $unit->unit_type,
                 'occupancy' => (int) $unit->max_occupancy,
@@ -249,22 +259,33 @@ class PublicPagesController extends Controller
                 'amenities' => collect($unit->amenities ?? [])->filter(fn ($item) => is_string($item) && trim($item) !== '')
                     ->map(fn ($item) => trim($item))->take(16)->values()->all(),
                 'area' => $unit->floor_area_sqm,
+                'isAvailable' => (bool) $unit->is_available,
+                'unitStatus' => $unit->effectiveStatus(),
+                'unitStatusLabel' => $unit->statusLabel(),
+                'statusReason' => $unit->status_reason ?: '',
+                'nextAvailable' => $unit->nextAvailableDate(),
                 'ranges' => Booking::getBookedDateRangesForUnit($unit->id),
             ];
         })->values();
 
         $user = $request->user();
         $exclusive = Booking::exclusiveCopy();
+        $activeDiscounts = \App\Models\Discount::ready()
+            ? \App\Models\Discount::activeValid()->orderBy('name')->get()
+            : collect();
 
         return view('public.booking', $this->shared('booking') + [
             'bannerImage' => '/images/hero-landing.jpg',
             'bookableActivities' => \App\Models\ResortActivity::bookable(),
             'activityUsage' => \App\Models\ResortActivity::upcomingUsage(),
+            'activeDiscounts' => $activeDiscounts,
             'exclusiveNightlyRate' => app(\App\Services\BookingService::class)->exclusiveNightlyRate(),
             'exclusiveTitle' => $exclusive['title'],
             'exclusiveInformation' => $exclusive['information'],
             'visitorCap' => CapacitySchedule::visitorCap(),
             'bookingUnits' => $units,
+            'roomVariants' => \App\Models\UnitVariant::forKind('room'),
+            'cottageVariants' => \App\Models\UnitVariant::forKind('cottage'),
             'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
             'fullResortDays' => Booking::fullResortRanges(),
             'checkOutTime' => \App\Support\BookingRules::checkOutTime(),
@@ -277,14 +298,25 @@ class PublicPagesController extends Controller
 
     public function bookingAvailability()
     {
-        $units = $this->units()->mapWithKeys(fn ($unit) => [
+        $all = AccommodationUnit::query()->get();
+        $units = $all->mapWithKeys(fn ($unit) => [
             (string) $unit->id => Booking::getBookedDateRangesForUnit($unit->id),
+        ]);
+        $unitStatuses = $all->mapWithKeys(fn ($unit) => [
+            (string) $unit->id => [
+                'isAvailable' => (bool) $unit->is_available,
+                'unitStatus' => $unit->effectiveStatus(),
+                'unitStatusLabel' => $unit->statusLabel(),
+                'statusReason' => $unit->status_reason ?: '',
+            ],
         ]);
 
         return response()->json([
             'units' => $units,
+            'unitStatuses' => $unitStatuses,
             'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
             'fullResortDays' => Booking::fullResortRanges(),
+            'activityUsage' => \App\Models\ResortActivity::upcomingUsage(),
         ])->header('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
 
@@ -366,20 +398,45 @@ class PublicPagesController extends Controller
 
     private function unitList(string $type)
     {
-        $units = AccommodationUnit::available()->where('unit_type', $type)
-            ->orderBy('sort_order')->orderBy('unit_number')->get();
+        $units = AccommodationUnit::query()->where('unit_type', $type)
+            ->orderByDesc('is_available')
+            ->orderBy('sort_order')
+            ->orderBy('unit_number')
+            ->get();
+
+        $today = now()->toDateString();
+        $availabilityMap = $units->mapWithKeys(function (AccommodationUnit $u) use ($today) {
+            $ranges = Booking::getBookedDateRangesForUnit($u->id);
+            $occupiedToday = collect($ranges)->contains(fn ($r) => ($r['check_in'] ?? '') <= $today && $today < ($r['check_out'] ?? ''));
+
+            return [$u->id => [
+                'status' => $u->effectiveStatus(),
+                'status_label' => $u->is_available ? ($occupiedToday ? 'Occupied Today' : 'Available') : $u->statusLabel(),
+                'status_reason' => $u->status_reason,
+                'occupied_today' => $occupiedToday,
+                'next_available' => $u->nextAvailableDate(),
+                'booked_ranges' => array_slice($ranges, 0, 3),
+            ]];
+        });
+
+        $availableCount = $units->filter(fn (AccommodationUnit $u) => $u->is_available && ! ($availabilityMap[$u->id]['occupied_today'] ?? false))->count();
+        $bookableCount = $units->where('is_available', true)->count();
 
         $isRoom = $type === 'room';
 
         return view('public.units', $this->shared($isRoom ? 'rooms' : 'cottages') + [
-            'units'       => $units,
-            'unitType'    => $type,
-            'pageTitle'   => $isRoom ? 'Our Rooms' : 'Our Cottages',
-            'pageLabel'   => $isRoom ? 'Time to reconnect' : 'By the water',
-            'pageIntro'   => $isRoom
-                ? 'Clean, quiet rooms a short walk from the sand. Every room lists its rate, occupancy, size, and amenities, with a 360° look inside before you book.'
-                : 'Open-air cottages for families and groups right on the beachfront. Book a nightly stay or a few hours of shade and sea.',
-            'bannerImage' => '/images/hero-landing.jpg',
+            'units'           => $units,
+            'availabilityMap' => $availabilityMap,
+            'availableCount'  => $availableCount,
+            'bookableCount'   => $bookableCount,
+            'unitType'        => $type,
+            'unitVariants'    => \App\Models\UnitVariant::forKind($type),
+            'pageTitle'       => $isRoom ? 'Our Rooms' : 'Our Cottages',
+            'pageLabel'       => $isRoom ? 'Time to reconnect' : 'By the water',
+            'pageIntro'       => $isRoom
+                ? 'Clean, quiet rooms a short walk from the sand. Every room lists its rate, live status, available dates, occupancy, and amenities.'
+                : 'Open-air cottages for families and groups right on the beachfront. Check live availability, open dates, and rates.',
+            'bannerImage'     => '/images/hero-landing.jpg',
         ]);
     }
 

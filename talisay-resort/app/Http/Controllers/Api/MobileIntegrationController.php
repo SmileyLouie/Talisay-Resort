@@ -150,6 +150,10 @@ class MobileIntegrationController extends Controller
         }
 
         if ($booking->status !== Booking::STATUS_CANCELLED) {
+            $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
+            if (! $check['allowed']) {
+                return response()->json(['message' => $check['reason'] ?? 'This reservation can no longer be cancelled.'], 422);
+            }
             $booking = $this->bookings->cancel($booking, $data['reason'] ?? 'Cancelled from the mobile app.', 'booking_cancelled_mobile');
         }
 

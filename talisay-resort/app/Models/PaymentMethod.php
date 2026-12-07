@@ -30,18 +30,26 @@ class PaymentMethod extends Model
         return Schema::hasTable((new static)->getTable());
     }
 
-    /** Guest / online booking offers: Card and resort GCash only. */
-    public const GUEST_CODES = ['card', 'gcash'];
+    /** Guest / online booking offers: Card, resort GCash, and GoTyme. */
+    public const GUEST_CODES = ['card', 'gcash', 'gotyme'];
 
     /** Front-desk Manual booking also allows Cash on arrival. */
-    public const DESK_CODES = ['cash', 'card', 'gcash'];
+    public const DESK_CODES = ['cash', 'card', 'gcash', 'gotyme'];
 
     /** Kinds shown in File Maintenance → Payments (not the full preset list). */
-    public const OFFERED_KINDS = ['gateway', 'cash', 'ewallet'];
+    public const OFFERED_KINDS = ['gateway', 'cash', 'ewallet', 'bank'];
 
     public const DEFAULT_GCASH_NAME = 'LOUIE JAY CALACAT';
 
     public const DEFAULT_GCASH_NUMBER = '09631180498';
+
+    public const DEFAULT_GOTYME_NAME = 'LOUIE JAY CALACAT';
+
+    public const DEFAULT_GOTYME_NUMBER = '09631180498';
+
+    public const DEFAULT_CARD_NAME = 'LOUIE JAY CALACAT';
+
+    public const DEFAULT_CARD_NUMBER = '4532 0198 7654 3210';
 
     /**
      * Payment methods guests can choose online (no cash on arrival).
@@ -146,18 +154,39 @@ class PaymentMethod extends Model
                 'kind' => 'card',
                 'icon' => 'bi-credit-card-fill',
                 'sort_order' => 20,
-                'instructions' => 'Pay by card, then upload the transaction reference and receipt screenshot for the resort to verify.',
+                'instructions' => 'Enter your card details to pay automatically to the resort admin card account.',
+                'account_name' => self::DEFAULT_CARD_NAME,
+                'account_number' => self::DEFAULT_CARD_NUMBER,
                 'is_system' => true,
                 'is_active' => true,
             ]
         );
-        if (! $card->is_active || $card->kind !== 'card') {
-            $card->forceFill(['is_active' => true, 'kind' => 'card', 'name' => $card->name ?: 'Card'])->save();
+        $cardDirty = false;
+        if ($card->kind !== 'card') {
+            $card->kind = 'card';
+            $card->name = $card->name ?: 'Card';
+            $cardDirty = true;
         }
-        if (str_contains((string) $card->instructions, 'last 4 digits')) {
-            $card->forceFill([
-                'instructions' => 'Pay by card, then upload the transaction reference and receipt screenshot for the resort to verify.',
-            ])->save();
+        if (trim((string) $card->account_name) === '') {
+            $card->account_name = self::DEFAULT_CARD_NAME;
+            $cardDirty = true;
+        }
+        if (trim((string) $card->account_number) === '') {
+            $card->account_number = self::DEFAULT_CARD_NUMBER;
+            $cardDirty = true;
+        }
+        if (str_contains((string) $card->instructions, 'last 4 digits') || str_contains((string) $card->instructions, 'upload the transaction reference')) {
+            $card->instructions = 'Enter your card details to pay automatically to the resort admin card account.';
+            $cardDirty = true;
+        }
+        if ($cardDirty) {
+            $card->save();
+        }
+        if (trim((string) SystemSetting::get('card_name', '')) === '') {
+            SystemSetting::set('card_name', (string) $card->account_name);
+        }
+        if (trim((string) SystemSetting::get('card_number', '')) === '') {
+            SystemSetting::set('card_number', (string) $card->account_number);
         }
 
         $gcash = static::query()->firstOrCreate(
@@ -184,10 +213,6 @@ class PaymentMethod extends Model
             $gcash->account_number = self::DEFAULT_GCASH_NUMBER;
             $dirty = true;
         }
-        if (! $gcash->is_active) {
-            $gcash->is_active = true;
-            $dirty = true;
-        }
         if ($dirty) {
             $gcash->save();
         }
@@ -197,6 +222,45 @@ class PaymentMethod extends Model
         }
         if (trim((string) SystemSetting::get('gcash_number', '')) === '') {
             SystemSetting::set('gcash_number', (string) $gcash->account_number);
+        }
+
+        $gotyme = static::query()->firstOrCreate(
+            ['code' => 'gotyme'],
+            [
+                'name' => 'GoTyme',
+                'kind' => 'bank',
+                'icon' => 'bi-bank',
+                'sort_order' => 15,
+                'instructions' => 'Send the exact amount to the resort GoTyme account, then upload the transaction reference and receipt.',
+                'account_name' => self::DEFAULT_GOTYME_NAME,
+                'account_number' => self::DEFAULT_GOTYME_NUMBER,
+                'is_system' => true,
+                'is_active' => true,
+            ]
+        );
+
+        $gotymeDirty = false;
+        if (trim((string) $gotyme->account_name) === '') {
+            $gotyme->account_name = self::DEFAULT_GOTYME_NAME;
+            $gotymeDirty = true;
+        }
+        if (trim((string) $gotyme->account_number) === '') {
+            $gotyme->account_number = self::DEFAULT_GOTYME_NUMBER;
+            $gotymeDirty = true;
+        }
+        if (! $gotyme->is_system) {
+            $gotyme->is_system = true;
+            $gotymeDirty = true;
+        }
+        if ($gotymeDirty) {
+            $gotyme->save();
+        }
+
+        if (trim((string) SystemSetting::get('gotyme_name', '')) === '') {
+            SystemSetting::set('gotyme_name', (string) $gotyme->account_name);
+        }
+        if (trim((string) SystemSetting::get('gotyme_number', '')) === '') {
+            SystemSetting::set('gotyme_number', (string) $gotyme->account_number);
         }
     }
 
@@ -235,7 +299,7 @@ class PaymentMethod extends Model
         $labels = static::query()->orderBy('sort_order')->pluck('name', 'code')->all();
         return $labels
             + static::catalogFallback()->mapWithKeys(fn ($row) => [$row->code => $row->name])->all()
-            + ['gcash' => 'GCash', 'card' => 'Card'];
+            + ['gcash' => 'GCash', 'card' => 'Card', 'gotyme' => 'GoTyme'];
     }
 
     public function offeredToGuests(): bool
@@ -253,9 +317,22 @@ class PaymentMethod extends Model
         $number = trim((string) $this->account_number);
         if ($number === '' && $this->code === 'gcash') {
             $number = trim((string) SystemSetting::get('gcash_number', self::DEFAULT_GCASH_NUMBER));
+        } elseif ($number === '' && $this->code === 'gotyme') {
+            $number = trim((string) SystemSetting::get('gotyme_number', self::DEFAULT_GOTYME_NUMBER));
+        } elseif ($number === '' && $this->code === 'card') {
+            $number = trim((string) SystemSetting::get('card_number', self::DEFAULT_CARD_NUMBER));
         }
 
-        return $number !== '' ? $number : ($this->code === 'gcash' ? self::DEFAULT_GCASH_NUMBER : '');
+        if ($number !== '') {
+            return $number;
+        }
+
+        return match ($this->code) {
+            'gcash' => self::DEFAULT_GCASH_NUMBER,
+            'gotyme' => self::DEFAULT_GOTYME_NUMBER,
+            'card' => self::DEFAULT_CARD_NUMBER,
+            default => '',
+        };
     }
 
     public function receivingName(): string
@@ -263,9 +340,22 @@ class PaymentMethod extends Model
         $name = trim((string) $this->account_name);
         if ($name === '' && $this->code === 'gcash') {
             $name = trim((string) SystemSetting::get('gcash_name', self::DEFAULT_GCASH_NAME));
+        } elseif ($name === '' && $this->code === 'gotyme') {
+            $name = trim((string) SystemSetting::get('gotyme_name', self::DEFAULT_GOTYME_NAME));
+        } elseif ($name === '' && $this->code === 'card') {
+            $name = trim((string) SystemSetting::get('card_name', self::DEFAULT_CARD_NAME));
         }
 
-        return $name !== '' ? $name : ($this->code === 'gcash' ? self::DEFAULT_GCASH_NAME : '');
+        if ($name !== '') {
+            return $name;
+        }
+
+        return match ($this->code) {
+            'gcash' => self::DEFAULT_GCASH_NAME,
+            'gotyme' => self::DEFAULT_GOTYME_NAME,
+            'card' => self::DEFAULT_CARD_NAME,
+            default => '',
+        };
     }
 
     public static function details(object $method): array
@@ -286,6 +376,16 @@ class PaymentMethod extends Model
             $number = $number !== '' ? $number : trim((string) SystemSetting::get('gcash_number', self::DEFAULT_GCASH_NUMBER));
             $name = $name !== '' ? $name : self::DEFAULT_GCASH_NAME;
             $number = $number !== '' ? $number : self::DEFAULT_GCASH_NUMBER;
+        } elseif (($method->code ?? '') === 'gotyme') {
+            $name = $name !== '' ? $name : trim((string) SystemSetting::get('gotyme_name', self::DEFAULT_GOTYME_NAME));
+            $number = $number !== '' ? $number : trim((string) SystemSetting::get('gotyme_number', self::DEFAULT_GOTYME_NUMBER));
+            $name = $name !== '' ? $name : self::DEFAULT_GOTYME_NAME;
+            $number = $number !== '' ? $number : self::DEFAULT_GOTYME_NUMBER;
+        } elseif (($method->code ?? '') === 'card') {
+            $name = $name !== '' ? $name : trim((string) SystemSetting::get('card_name', self::DEFAULT_CARD_NAME));
+            $number = $number !== '' ? $number : trim((string) SystemSetting::get('card_number', self::DEFAULT_CARD_NUMBER));
+            $name = $name !== '' ? $name : self::DEFAULT_CARD_NAME;
+            $number = $number !== '' ? $number : self::DEFAULT_CARD_NUMBER;
         }
 
         return [
@@ -361,8 +461,9 @@ class PaymentMethod extends Model
     {
         $all = collect([
             (object) ['code' => 'cash', 'name' => 'Cash on arrival', 'kind' => 'cash', 'icon' => 'bi-cash-stack', 'account_name' => null, 'account_number' => null, 'instructions' => 'Pay in full at the front desk when you check in.'],
-            (object) ['code' => 'card', 'name' => 'Card', 'kind' => 'card', 'icon' => 'bi-credit-card-fill', 'account_name' => null, 'account_number' => null, 'instructions' => 'Pay by card, then upload the transaction reference and receipt screenshot for the resort to verify.'],
+            (object) ['code' => 'card', 'name' => 'Card', 'kind' => 'card', 'icon' => 'bi-credit-card-fill', 'account_name' => self::DEFAULT_CARD_NAME, 'account_number' => self::DEFAULT_CARD_NUMBER, 'instructions' => 'Enter your card details to pay automatically to the resort admin card account.'],
             (object) ['code' => 'gcash', 'name' => 'GCash', 'kind' => 'ewallet', 'icon' => 'bi-phone-fill', 'account_name' => self::DEFAULT_GCASH_NAME, 'account_number' => self::DEFAULT_GCASH_NUMBER, 'instructions' => 'Pay the resort GCash account, then upload the 13-digit reference and receipt.'],
+            (object) ['code' => 'gotyme', 'name' => 'GoTyme', 'kind' => 'bank', 'icon' => 'bi-bank', 'account_name' => self::DEFAULT_GOTYME_NAME, 'account_number' => self::DEFAULT_GOTYME_NUMBER, 'instructions' => 'Send the exact amount to the resort GoTyme account, then upload the transaction reference and receipt.'],
         ]);
 
         $codes = $forDesk ? self::DESK_CODES : self::GUEST_CODES;
@@ -408,7 +509,7 @@ class PaymentMethod extends Model
 
     public static function needsProof(?string $code): bool
     {
-        return in_array(static::kindOf($code), ['card', 'ewallet', 'bank', 'online'], true);
+        return in_array(static::kindOf($code), ['ewallet', 'bank', 'online'], true);
     }
 
     public static function allowsDownPayment(?string $code): bool

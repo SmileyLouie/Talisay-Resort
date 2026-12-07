@@ -8,8 +8,8 @@
         'appearance' => ['Appearance', 'bi-palette', 'You'],
         'resort'    => ['Resort profile', 'bi-building', 'Property'],
         'property'  => ['Booking rules', 'bi-calendar-check', 'Property'],
+        'downpayment' => ['Downpayment policy', 'bi-wallet2', 'Property'],
         'hours'     => ['Hours & capacity', 'bi-sun', 'Property'],
-        'tax'       => ['Tax & pricing', 'bi-receipt', 'Property'],
         'arrivals'  => ['Arrivals', 'bi-box-arrow-in-right', 'Property'],
         'holds'     => ['Holds & selling', 'bi-hourglass', 'Property'],
         'requests'  => ['Guest requests', 'bi-inboxes', 'Operations'],
@@ -18,7 +18,6 @@
         'privacy'   => ['Privacy & data', 'bi-shield-lock', 'Operations'],
         'notices'   => ['Notifications', 'bi-bell', 'Operations'],
     ];
-    $taxConfig = $taxConfig ?? app(\App\Services\Tax\TaxConfigurationService::class)->current();
     $tab = request('tab', 'property');
     if (! array_key_exists($tab, $tabs)) {
         $tab = 'property';
@@ -50,7 +49,7 @@
         @if($errors->any())
             <div class="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{{ $errors->first() }}</div>
         @endif
-        <form method="POST" action="{{ $tab === 'tax' ? route('settings.tax.save') : route('settings.save') }}">
+        <form method="POST" action="{{ route('settings.save') }}">
             @csrf
             @method('PUT')
             <input type="hidden" name="tab" value="{{ $tab }}">
@@ -82,23 +81,23 @@
                 <div class="fm-panel">
                     <div class="fm-row">
                         <label for="setResortName">{{ __('Resort name') }}</label>
-                        <input type="text" id="setResortName" name="settings[resort_name]" value="{{ $val('resort_name', 'Talisay Beach Resort') }}" class="form-control-clean">
+                        <input type="text" id="setResortName" name="settings[resort_name]" value="{{ $val('resort_name', 'Talisay Beach Resort') }}" class="form-control-clean" maxlength="120" required>
                     </div>
                     <div class="fm-row">
                         <label for="setResortAddress">{{ __('Address') }}</label>
-                        <input type="text" id="setResortAddress" name="settings[resort_address]" value="{{ $val('resort_address', 'Purok 2, Barangay Maslug, Baybay City, Leyte') }}" class="form-control-clean">
+                        <input type="text" id="setResortAddress" name="settings[resort_address]" value="{{ $val('resort_address', 'Purok 2, Barangay Maslug, Baybay City, Leyte') }}" class="form-control-clean" maxlength="255" required>
                     </div>
                     <div class="fm-row">
                         <label for="setContactPhone">{{ __('Phone') }}</label>
-                        <input type="text" id="setContactPhone" name="settings[contact_phone]" value="{{ $val('contact_phone', '') }}" class="form-control-clean">
+                        <input type="tel" id="setContactPhone" name="settings[contact_phone]" value="{{ $val('contact_phone', '') }}" class="form-control-clean" maxlength="20">
                     </div>
                     <div class="fm-row">
                         <label for="setPublicHotline">{{ __('Public hotline') }}<span class="hint">{{ __('Shown on the website footer and Terms page. Leave blank to use the phone above.') }}</span></label>
-                        <input type="text" id="setPublicHotline" name="settings[public_hotline]" value="{{ $val('public_hotline', '') }}" class="form-control-clean" placeholder="Mobile number">
+                        <input type="tel" id="setPublicHotline" name="settings[public_hotline]" value="{{ $val('public_hotline', '') }}" class="form-control-clean" maxlength="20" placeholder="Mobile number">
                     </div>
                     <div class="fm-row">
                         <label for="setContactEmail">{{ __('Email') }}</label>
-                        <input type="email" id="setContactEmail" name="settings[contact_email]" value="{{ $val('contact_email', '') }}" class="form-control-clean">
+                        <input type="email" id="setContactEmail" name="settings[contact_email]" value="{{ $val('contact_email', '') }}" class="form-control-clean" maxlength="120">
                     </div>
                 </div>
                 <h2 class="fm-title mt-6">{{ __('About page') }}</h2>
@@ -123,67 +122,70 @@
                 <div class="fm-panel">
                     <div class="fm-row">
                         <label>{{ __('Check-in') }}<span class="hint">{{ __('Guests can arrive from this time.') }}</span></label>
-                        <input type="time" name="settings[check_in_time]" value="{{ $val('check_in_time', '14:00') }}" class="form-control-clean text-xs">
+                        <input type="time" name="settings[check_in_time]" value="{{ $val('check_in_time', '14:00') }}" class="form-control-clean text-xs" required>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Check-out') }}<span class="hint">{{ __('Rooms and cottages should be clear by this time.') }}</span></label>
-                        <input type="time" name="settings[check_out_time]" value="{{ $val('check_out_time', '12:00') }}" class="form-control-clean text-xs">
+                        <input type="time" name="settings[check_out_time]" value="{{ $val('check_out_time', '12:00') }}" class="form-control-clean text-xs" required>
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Free admission age for children') }}<span class="hint">{{ __('Children at or below this age stay/enter free of charge. Shown to guests on booking and Terms.') }}</span></label>
+                        <div class="flex items-center gap-2">
+                            <input type="number" min="0" max="17" step="1" name="settings[child_free_max_age]" value="{{ $val('child_free_max_age', '7') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
+                            <span class="text-xs text-slate-400">{{ __('years old and below') }}</span>
+                        </div>
                     </div>
                 </div>
-            @elseif($tab === 'tax')
-                <h1 class="fm-title">{{ __('Tax & pricing') }}</h1>
-                <p class="fm-lead">{{ __('Configure the resort’s BIR registration and how guest prices show VAT. Non-VAT resorts must not charge guests 12% VAT. Business percentage tax is not added as a guest surcharge.') }}</p>
+            @elseif($tab === 'downpayment')
+                <h1 class="fm-title">{{ __('Payment & Downpayment Policy') }}</h1>
+                <p class="fm-lead">{!! __('Edit the downpayment rules and payment policy shown to guests before payment, on checkout, and on the :link page.', ['link' => '<a href="'.\App\Support\PortalSites::clientUrl('/terms').'#payment" target="_blank" rel="noopener">'.e(__('Terms & Conditions')).'</a>']) !!}</p>
                 @if(session('success'))
-                    <div class="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{{ session('success') }}</div>
+                    <div class="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">{{ session('success') }}</div>
                 @endif
                 <div class="fm-panel">
                     <div class="fm-row">
-                        <label for="taxRegistration">{{ __('Business tax registration') }}</label>
-                        <select id="taxRegistration" name="registration_type" class="form-select-clean text-xs" style="max-width:320px;">
-                            <option value="non_vat" @selected(old('registration_type', $taxConfig->registration_type) === 'non_vat')>{{ __('Non-VAT registered') }}</option>
-                            <option value="vat" @selected(old('registration_type', $taxConfig->registration_type) === 'vat')>{{ __('VAT registered') }}</option>
-                            <option value="other" @selected(old('registration_type', $taxConfig->registration_type) === 'other')>{{ __('Other classification') }}</option>
-                        </select>
+                        <label>{{ __('Enable downpayment policy') }}<span class="hint">{{ __('Show the downpayment requirement before paying and offer Downpayment vs. Full Payment options.') }}</span></label>
+                        <label class="flex items-center gap-2 text-sm text-slate-600 mb-0">
+                            <input type="hidden" name="settings[down_payment_required]" value="0">
+                            <input type="checkbox" name="settings[down_payment_required]" value="1" @checked($on('down_payment_required', '1'))>
+                            {{ __('Require / display downpayment policy') }}
+                        </label>
                     </div>
                     <div class="fm-row">
-                        <label for="taxName">{{ __('Tax name') }}</label>
-                        <input type="text" id="taxName" name="tax_name" value="{{ old('tax_name', $taxConfig->tax_name) }}" class="form-control-clean" maxlength="120">
+                        <label for="dpPercentInput">{{ __('Downpayment percentage') }}<span class="hint">{{ __('Standard resort requirement is 50%. Guests can choose this downpayment or Full Payment.') }}</span></label>
+                        <div class="flex items-center gap-2">
+                            <input type="number" id="dpPercentInput" min="1" max="99" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
+                            <span class="text-xs text-slate-400">%</span>
+                        </div>
                     </div>
                     <div class="fm-row">
-                        <label for="vatRate">{{ __('VAT rate (%)') }}<span class="hint">{{ __('Used only when VAT registered. Default 12.') }}</span></label>
-                        <input type="number" id="vatRate" name="vat_rate" step="0.01" min="0" max="100" value="{{ old('vat_rate', $taxConfig->vat_rate) }}" class="form-control-clean text-xs" style="max-width:160px;">
+                        <label for="dpTitleInput">{{ __('Policy heading') }}<span class="hint">{{ __('Title displayed on the guest payment policy banner and Terms page.') }}</span></label>
+                        <input type="text" id="dpTitleInput" name="settings[down_payment_policy_title]" value="{{ $val('down_payment_policy_title', \App\Support\BookingRules::downPaymentPolicyTitle()) }}" class="form-control-clean text-xs" maxlength="120">
                     </div>
                     <div class="fm-row">
-                        <label for="pricingMethod">{{ __('Advertised price method') }}<span class="hint">{{ __('Inclusive: VAT is inside the listed price. Exclusive: VAT is added on top.') }}</span></label>
-                        <select id="pricingMethod" name="pricing_method" class="form-select-clean text-xs" style="max-width:320px;">
-                            <option value="inclusive" @selected(old('pricing_method', $taxConfig->pricing_method) === 'inclusive')>{{ __('VAT-inclusive prices') }}</option>
-                            <option value="exclusive" @selected(old('pricing_method', $taxConfig->pricing_method) === 'exclusive')>{{ __('VAT-exclusive prices') }}</option>
-                        </select>
+                        <label for="dpNoticeInput">{{ __('Pre-payment summary notice') }}<span class="hint">{{ __('Shown to customers before making a payment. Leave blank for the default text. You may use {percent}.') }}</span></label>
+                        <textarea id="dpNoticeInput" name="settings[down_payment_policy_notice]" rows="3" maxlength="1000" class="form-control-clean text-xs">{{ $val('down_payment_policy_notice') }}</textarea>
                     </div>
                     <div class="fm-row">
-                        <label for="taxEffective">{{ __('Effective from') }}</label>
-                        <input type="date" id="taxEffective" name="effective_from" value="{{ old('effective_from', optional($taxConfig->effective_from)->format('Y-m-d') ?? now()->format('Y-m-d')) }}" class="form-control-clean text-xs" style="max-width:200px;">
+                        <label for="dpBalanceInput">{{ __('Remaining balance rule') }}<span class="hint">{{ __('Explains when and how the remaining balance is settled (Pay Later).') }}</span></label>
+                        <input type="text" id="dpBalanceInput" name="settings[down_payment_balance_rule]" value="{{ $val('down_payment_balance_rule', \App\Support\BookingRules::downPaymentBalanceRule()) }}" class="form-control-clean text-xs" maxlength="500">
+                    </div>
+                    <div class="fm-row">
+                        <label for="dpRulesInput">{{ __('Payment & downpayment policy rules') }}<span class="hint">{{ __('One rule per line. Leave blank to use the default rules. You may use {percent} for the downpayment percentage.') }}</span></label>
+                        <textarea id="dpRulesInput" name="settings[down_payment_policy_rules]" rows="6" maxlength="5000" class="form-control-clean text-xs">{{ $val('down_payment_policy_rules') }}</textarea>
                     </div>
                 </div>
-                <h2 class="fm-title mt-6">{{ __('Business details for receipts') }}</h2>
-                <p class="fm-lead">{{ __('Shown on payment receipts and billing statements. This is not an official BIR VAT invoice number series.') }}</p>
-                <div class="fm-panel">
-                    <div class="fm-row">
-                        <label for="taxBizName">{{ __('Registered business name') }}</label>
-                        <input type="text" id="taxBizName" name="business_name" value="{{ old('business_name', $taxConfig->business_name) }}" class="form-control-clean" maxlength="180">
+                <div class="mt-4 rounded-2xl border border-sky-200 bg-sky-50/70 p-4 text-xs text-sky-900">
+                    <div class="font-bold uppercase tracking-wider text-[11px] text-sky-700 mb-1.5">
+                        <i class="bi bi-eye me-1"></i>{{ __('Live Customer Preview (Shown Before Payment & On Terms)') }}
                     </div>
-                    <div class="fm-row">
-                        <label for="taxBizAddress">{{ __('Business address') }}</label>
-                        <input type="text" id="taxBizAddress" name="business_address" value="{{ old('business_address', $taxConfig->business_address) }}" class="form-control-clean" maxlength="255">
-                    </div>
-                    <div class="fm-row">
-                        <label for="taxTin">{{ __('TIN') }}</label>
-                        <input type="text" id="taxTin" name="tin" value="{{ old('tin', $taxConfig->tin) }}" class="form-control-clean" maxlength="40">
-                    </div>
-                    <div class="fm-row">
-                        <label for="taxNotes">{{ __('Notes') }}<span class="hint">{{ __('Internal note about exemptions or special treatments.') }}</span></label>
-                        <textarea id="taxNotes" name="notes" rows="3" maxlength="2000" class="form-control-clean">{{ old('notes', $taxConfig->notes) }}</textarea>
-                    </div>
+                    <div class="font-extrabold text-sm text-slate-900 mb-1">{{ \App\Support\BookingRules::downPaymentPolicyTitle() }} ({{ \App\Support\BookingRules::downPaymentPercent() }}%)</div>
+                    <p class="mb-2 text-slate-700">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</p>
+                    <ul class="mb-0 pl-4 space-y-1 text-slate-700">
+                        @foreach(\App\Support\BookingRules::downPaymentPolicyRules() as $dpRule)
+                            <li>{{ $dpRule }}</li>
+                        @endforeach
+                    </ul>
                 </div>
             @elseif($tab === 'hours')
                 <h1 class="fm-title">{{ __('Hours & capacity') }}</h1>
@@ -191,16 +193,16 @@
                 <div class="fm-panel">
                     <div class="fm-row">
                         <label>{{ __('Opening time') }}<span class="hint">{{ __('Shown on the website. Hourly stays cannot start earlier.') }}</span></label>
-                        <input type="time" name="settings[opening_time]" value="{{ $val('opening_time', '06:00') }}" class="form-control-clean text-xs">
+                        <input type="time" name="settings[opening_time]" value="{{ $val('opening_time', '06:00') }}" class="form-control-clean text-xs" aria-label="Opening time" required>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Closing time') }}<span class="hint">{{ __('Hourly stays must end by this time.') }}</span></label>
-                        <input type="time" name="settings[closing_time]" value="{{ $val('closing_time', '22:00') }}" class="form-control-clean text-xs">
+                        <input type="time" name="settings[closing_time]" value="{{ $val('closing_time', '22:00') }}" class="form-control-clean text-xs" aria-label="Closing time" required>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Daily visitor cap') }}<span class="hint">{{ __('Most guests the resort accepts in one day. Exclusive bookings use it too.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="1" max="10000" name="settings[daily_visitor_cap]" value="{{ $val('daily_visitor_cap', '100') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="1" max="10000" step="1" name="settings[daily_visitor_cap]" value="{{ $val('daily_visitor_cap', '100') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Daily visitor cap" required>
                             <span class="text-xs text-slate-400">{{ __('guests') }}</span>
                         </div>
                     </div>
@@ -210,40 +212,47 @@
                 <p class="fm-lead">{!! __('Refund rules and resort policies. Guests see them on the booking form and the :link page.', ['link' => '<a href="'.\App\Support\PortalSites::clientUrl('/terms').'" target="_blank" rel="noopener">'.e(__('Terms & Conditions')).'</a>']) !!}</p>
                 <div class="fm-panel">
                     <div class="fm-row">
-                        <label>{{ __('Full refund') }}<span class="hint">{{ __('Cancelling at least this long before the stay refunds the whole payment.') }}</span></label>
+                        <label>{{ __('Cancellation advance notice') }}<span class="hint">{{ __('Guests should cancel at least this many days before check-in (default: 3 days). Guests can no longer cancel once the check-in date arrives.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="1" max="720" name="settings[full_refund_hours]" value="{{ $val('full_refund_hours', '48') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="1" max="30" step="1" name="settings[cancellation_cutoff_days]" value="{{ $val('cancellation_cutoff_days', '3') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Cancellation advance days" required>
+                            <span class="text-xs text-slate-400">{{ __('days before check-in') }}</span>
+                        </div>
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Full refund') }}<span class="hint">{{ __('Cancelling at least this long before the stay refunds the whole payment (72 hours = 3 days).') }}</span></label>
+                        <div class="flex items-center gap-2">
+                            <input type="number" min="1" max="720" step="1" name="settings[full_refund_hours]" value="{{ $val('full_refund_hours', '72') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Full refund hours" required>
                             <span class="text-xs text-slate-400">{{ __('hours before') }}</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Partial refund window') }}<span class="hint">{{ __('Between this and the full-refund cutoff, the partial percent below is refunded.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="719" name="settings[late_refund_hours]" value="{{ $val('late_refund_hours', '24') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="719" step="1" name="settings[late_refund_hours]" value="{{ $val('late_refund_hours', '24') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Partial refund window hours" required>
                             <span class="text-xs text-slate-400">{{ __('hours before') }}</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Partial refund') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="100" name="settings[late_cancellation_refund_percent]" value="{{ $val('late_cancellation_refund_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="100" step="1" name="settings[late_cancellation_refund_percent]" value="{{ $val('late_cancellation_refund_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Partial refund percent" required>
                             <span class="text-xs text-slate-400">%</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Last-minute refund') }}<span class="hint">{{ __('Inside the partial window. 0 means no refund.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="100" name="settings[same_day_cancellation_refund]" value="{{ $val('same_day_cancellation_refund', '0') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="100" step="1" name="settings[same_day_cancellation_refund]" value="{{ $val('same_day_cancellation_refund', '0') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Last-minute refund percent" required>
                             <span class="text-xs text-slate-400">%</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Cancellation note') }}<span class="hint">{{ __('Optional. Shown under the refund rules.') }}</span></label>
-                        <textarea name="settings[cancellation_policy_note]" rows="3" maxlength="2000" class="form-control-clean text-xs" placeholder="{{ __('Example: Refunds are sent within 7 days to the account you paid from.') }}">{{ $val('cancellation_policy_note') }}</textarea>
+                        <textarea name="settings[cancellation_policy_note]" rows="3" maxlength="2000" class="form-control-clean text-xs">{{ $val('cancellation_policy_note') }}</textarea>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Resort policies') }}<span class="hint">{{ __('One rule per line. Leave blank to use the default list.') }}</span></label>
-                        <textarea name="settings[resort_policies]" rows="8" maxlength="5000" class="form-control-clean text-xs" placeholder="{{ implode("\n", \App\Support\ResortPolicy::defaultHouseRules()) }}">{{ $val('resort_policies') }}</textarea>
+                        <textarea name="settings[resort_policies]" rows="8" maxlength="5000" class="form-control-clean text-xs">{{ $val('resort_policies') }}</textarea>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Other terms') }}<span class="hint">{{ __('Optional. Added to the end of the Terms & Conditions.') }}</span></label>
@@ -262,16 +271,16 @@
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Minimum nights') }}</label>
-                        <input type="number" min="1" max="30" name="settings[min_extension_nights]" value="{{ $val('min_extension_nights', '1') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                        <input type="number" min="1" max="30" step="1" name="settings[min_extension_nights]" value="{{ $val('min_extension_nights', '1') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Minimum extension nights" required>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Maximum nights') }}</label>
-                        <input type="number" min="1" max="30" name="settings[max_extension_nights]" value="{{ $val('max_extension_nights', '7') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                        <input type="number" min="1" max="30" step="1" name="settings[max_extension_nights]" value="{{ $val('max_extension_nights', '7') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Maximum extension nights" required>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Request deadline') }}<span class="hint">{{ __('Hours before check-out when guests may still request an extension. 0 = until check-out.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="720" name="settings[extension_deadline_hours]" value="{{ $val('extension_deadline_hours', '6') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="720" step="1" name="settings[extension_deadline_hours]" value="{{ $val('extension_deadline_hours', '6') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Request deadline hours" required>
                             <span class="text-xs text-slate-400">{{ __('hours') }}</span>
                         </div>
                     </div>
@@ -324,7 +333,7 @@
                     <div class="fm-row">
                         <label>{{ __('Send links this far ahead') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="30" name="settings[precheckin_days]" value="{{ $val('precheckin_days', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="30" step="1" name="settings[precheckin_days]" value="{{ $val('precheckin_days', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Pre-check-in days" required>
                             <span class="text-xs text-slate-400">{{ __('days') }}</span>
                         </div>
                     </div>
@@ -338,7 +347,7 @@
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Access instructions') }}</label>
-                        <textarea name="settings[access_instructions]" rows="3" class="form-control-clean text-xs" placeholder="{{ __('Access instructions') }}">{{ $val('access_instructions') }}</textarea>
+                        <textarea name="settings[access_instructions]" rows="3" maxlength="2000" class="form-control-clean text-xs" placeholder="{{ __('Access instructions') }}">{{ $val('access_instructions') }}</textarea>
                     </div>
                 </div>
             @elseif($tab === 'holds')
@@ -355,63 +364,63 @@
                     <div class="fm-row">
                         <label>{{ __('Booking payment deadline') }}<span class="hint">{{ __('Minutes before a pending online booking expires. Falls back to the legacy hold setting if left blank.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[booking_payment_deadline_minutes]" value="{{ $val('booking_payment_deadline_minutes', $val('hold_minutes', '120')) }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="10080" step="1" name="settings[booking_payment_deadline_minutes]" value="{{ $val('booking_payment_deadline_minutes', $val('hold_minutes', '120')) }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Booking payment deadline" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Legacy hold (fallback)') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[hold_minutes]" value="{{ $val('hold_minutes', '120') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="10080" step="1" name="settings[hold_minutes]" value="{{ $val('hold_minutes', '120') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Legacy hold minutes" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Extension payment deadline') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[extension_payment_deadline_minutes]" value="{{ $val('extension_payment_deadline_minutes', '30') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="10080" step="1" name="settings[extension_payment_deadline_minutes]" value="{{ $val('extension_payment_deadline_minutes', '30') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Extension payment deadline" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Extension approval deadline') }}<span class="hint">{{ __('For unpaid cash-on-arrival extension requests waiting for staff. Paid requests awaiting approval are not auto-expired.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[extension_approval_deadline_minutes]" value="{{ $val('extension_approval_deadline_minutes', '1440') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="10080" step="1" name="settings[extension_approval_deadline_minutes]" value="{{ $val('extension_approval_deadline_minutes', '1440') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Extension approval deadline" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Temporary accommodation hold') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[temporary_hold_minutes]" value="{{ $val('temporary_hold_minutes', $val('hold_minutes', '120')) }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="10080" step="1" name="settings[temporary_hold_minutes]" value="{{ $val('temporary_hold_minutes', $val('hold_minutes', '120')) }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Temporary accommodation hold" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Reminder before expiration') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[expiration_reminder_minutes]" value="{{ $val('expiration_reminder_minutes', '15') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="1440" step="1" name="settings[expiration_reminder_minutes]" value="{{ $val('expiration_reminder_minutes', '15') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Reminder minutes" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Final reminder before expiration') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[expiration_final_reminder_minutes]" value="{{ $val('expiration_final_reminder_minutes', '5') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="1440" step="1" name="settings[expiration_final_reminder_minutes]" value="{{ $val('expiration_final_reminder_minutes', '5') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Final reminder minutes" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Grace period') }}<span class="hint">{{ __('Extra minutes after the deadline before the scheduler expires a request (helps delayed payment webhooks).') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[expiration_grace_minutes]" value="{{ $val('expiration_grace_minutes', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="1440" step="1" name="settings[expiration_grace_minutes]" value="{{ $val('expiration_grace_minutes', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Grace period minutes" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('No-show grace') }}<span class="hint">{{ __('After check-in time, wait this long before marking a no-show.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" name="settings[noshow_grace_minutes]" value="{{ $val('noshow_grace_minutes', '60') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="1440" step="1" name="settings[noshow_grace_minutes]" value="{{ $val('noshow_grace_minutes', '60') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="No-show grace minutes" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>
@@ -424,7 +433,7 @@
                         <div class="fm-row">
                             <label>{{ __($label) }}</label>
                             <div class="flex items-center gap-2">
-                                <input type="number" min="1" name="settings[{{ $key }}]" value="{{ $val($key, $default) }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                                <input type="number" min="1" max="10080" step="1" name="settings[{{ $key }}]" value="{{ $val($key, $default) }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="{{ $label }} deadline" required>
                                 <span class="text-xs text-slate-400">{{ __('min') }}</span>
                             </div>
                         </div>
@@ -445,14 +454,14 @@
                     <div class="fm-row">
                         <label>{{ __('Minimum nights') }}<span class="hint">{{ __('For overnight stays. Hourly stays are not affected.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="1" name="settings[min_nights]" value="{{ $val('min_nights', '1') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="1" max="365" step="1" name="settings[min_nights]" value="{{ $val('min_nights', '1') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Minimum nights" required>
                             <span class="text-xs text-slate-400">{{ __('nights') }}</span>
                         </div>
                     </div>
                     <div class="fm-row">
                         <label>{{ __('Down payment') }}<span class="hint">{{ __('Percent asked when a method allows a partial payment. 0 means full payment.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="100" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="0" max="100" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Down payment percent" required>
                             <span class="text-xs text-slate-400">%</span>
                         </div>
                     </div>
@@ -464,7 +473,7 @@
                     <div class="fm-row">
                         <label>{{ __('Keep booking records') }}</label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="1" name="settings[data_retention_months]" value="{{ $val('data_retention_months', '24') }}" class="form-control-clean text-xs" style="max-width: 120px;">
+                            <input type="number" min="1" max="240" step="1" name="settings[data_retention_months]" value="{{ $val('data_retention_months', '24') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Data retention months" required>
                             <span class="text-xs text-slate-400">{{ __('months') }}</span>
                         </div>
                     </div>

@@ -14,6 +14,7 @@ use App\Models\BookingExtension;
 use App\Models\BookingScheduleRequest;
 use App\Models\CapacitySchedule;
 use App\Models\CashFlowEntry;
+use App\Models\Discount;
 use App\Models\NotificationModel;
 use App\Models\Payment;
 use App\Models\PaymentMethod;
@@ -134,6 +135,10 @@ class BookingService
         }
 
         $addons = $this->activityAddons($data['activity_ids'] ?? [], $data['activity_people'] ?? []);
+        $resolvedDiscount = $this->resolveDiscountModel($data, $unit->unit_type);
+        if ($resolvedDiscount) {
+            $data['_discount_model'] = $resolvedDiscount;
+        }
         $breakdown = $this->breakdownForStay($unit, $hourly, $hours ?? 0, $nights, $addons, $data);
         $total = $breakdown->grandTotal;
 
@@ -179,6 +184,10 @@ class BookingService
                 'guests_count' => $guests,
                 'status' => $status,
                 'special_requests' => $data['special_requests'] ?? null,
+                'discount_id' => ($breakdown->discount > 0 && isset($data['_discount_model'])) ? $data['_discount_model']->id : null,
+                'discount_label' => ($breakdown->discount > 0 && isset($data['_discount_model']))
+                    ? $data['_discount_model']->name.' ('.$data['_discount_model']->formattedValue().')'
+                    : null,
             ], $breakdown->snapshotColumns()));
 
             $this->saveActivities($booking, $addons);
@@ -361,7 +370,7 @@ class BookingService
         }
 
         if ($newStatus === Booking::STATUS_CHECKED_IN && $booking->checkInDate()->gt(now()->startOfDay())) {
-            throw new InvalidBookingTransitionException('This guest can check in from '.$booking->checkInDate()->format('M/j/y').'.');
+            throw new InvalidBookingTransitionException('This guest can check in from '.$booking->checkInDate()->format('m/d/Y').'.');
         }
 
         DB::transaction(function () use ($booking, $newStatus, $oldStatus, $context) {
@@ -679,27 +688,101 @@ class BookingService
 
         [$checkIn, $checkOut, $nights] = Booking::normaliseStay($data['check_in'], $data['check_out']);
         $guests = max(1, min(200, (int) $data['guests_count']));
+        $oldExtraHours = (int) ($booking->extra_hours ?? 0);
+        $extraHours = array_key_exists('extra_hours', $data) && $data['extra_hours'] !== '' && $data['extra_hours'] !== null
+            ? max(0, min(12, (int) $data['extra_hours']))
+            : $oldExtraHours;
+        $oldEffOut = $booking->effective_check_out_time;
+        $effOut = array_key_exists('effective_check_out_time', $data)
+            ? (filled($data['effective_check_out_time']) ? substr((string) $data['effective_check_out_time'], 0, 5) : null)
+            : $oldEffOut;
+        $syncActivities = array_key_exists('activity_ids', $data)
+            || array_key_exists('keep_custom_addon_ids', $data)
+            || ! empty($data['custom_addon_title']);
+        $activityIds = array_key_exists('activity_ids', $data)
+            ? collect((array) $data['activity_ids'])->map(fn ($v) => (int) $v)->filter()->unique()->values()->all()
+            : null;
+        $activityQtys = (array) ($data['activity_quantities'] ?? []);
+        $keepCustomIds = array_key_exists('keep_custom_addon_ids', $data)
+            ? collect((array) $data['keep_custom_addon_ids'])->map(fn ($v) => (int) $v)->filter()->values()->all()
+            : null;
+        $newCustomTitle = trim((string) ($data['custom_addon_title'] ?? ''));
+        $newCustomPrice = (float) ($data['custom_addon_price'] ?? 0);
+        $newCustomQty = max(1, (int) ($data['custom_addon_qty'] ?? 1));
 
-        DB::transaction(function () use ($booking, $checkIn, $checkOut, $nights, $guests, $data) {
+        DB::transaction(function () use ($booking, $checkIn, $checkOut, $nights, $guests, $extraHours, $effOut, $syncActivities, $activityIds, $activityQtys, $keepCustomIds, $newCustomTitle, $newCustomPrice, $newCustomQty, $data) {
             if (Booking::hasSpecialResortConflict($checkIn, $checkOut, $booking->id)) {
                 throw new BookingConflictException(
                     'Those dates overlap another reservation. Choose other dates for this exclusive stay.'
                 );
             }
 
-            $total = $this->exclusiveStayTotal($nights);
+            if ($syncActivities) {
+                $existingCustom = $booking->activities()
+                    ->whereNull('resort_activity_id')
+                    ->when($keepCustomIds !== null, fn ($q) => $q->whereIn('id', $keepCustomIds))
+                    ->get();
+
+                if ($activityIds !== null) {
+                    $booking->activities()->whereNotNull('resort_activity_id')->delete();
+                    if (! empty($activityIds)) {
+                        $chosenActs = ResortActivity::query()->whereIn('id', $activityIds)->get();
+                        foreach ($chosenActs as $act) {
+                            BookingActivity::create([
+                                'booking_id' => $booking->id,
+                                'resort_activity_id' => $act->id,
+                                'title' => $act->title,
+                                'price' => $act->price,
+                                'quantity' => max(1, min(50, (int) ($activityQtys[$act->id] ?? 1))),
+                            ]);
+                        }
+                    }
+                }
+
+                if ($keepCustomIds !== null) {
+                    $booking->activities()
+                        ->whereNull('resort_activity_id')
+                        ->whereNotIn('id', $existingCustom->pluck('id')->all())
+                        ->delete();
+                }
+
+                if ($newCustomTitle !== '' && $newCustomPrice > 0) {
+                    BookingActivity::create([
+                        'booking_id' => $booking->id,
+                        'resort_activity_id' => null,
+                        'title' => mb_substr($newCustomTitle, 0, 120),
+                        'price' => round($newCustomPrice, 2),
+                        'quantity' => min(50, $newCustomQty),
+                    ]);
+                }
+
+                $booking->unsetRelation('activities');
+                $booking->load('activities');
+            }
+
+            $breakdown = $this->breakdownForExclusive($nights, array_merge($data, [
+                'extra_hours' => $extraHours,
+                'activities' => $booking->activities,
+            ]));
+            $total = $breakdown->grandTotal;
             $old = $booking->toArray();
-            $updates = [
+            $updates = array_merge([
                 'booking_date' => $checkIn,
                 'check_in_date' => $checkIn,
                 'check_out_date' => $checkOut,
                 'nights_count' => $nights,
                 'guests_count' => $guests,
-                'total_amount' => $total,
+                'extra_hours' => $extraHours,
+                'effective_check_out_time' => $effOut,
                 'special_requests' => $data['special_requests'] ?? $booking->special_requests,
                 'modified_at' => now(),
                 'modification_notes' => $data['modification_notes'] ?? 'Exclusive stay updated by staff.',
-            ];
+            ], $breakdown->snapshotColumns());
+            if ($effOut) {
+                $inLbl = Carbon::createFromFormat('H:i', substr((string) ($booking->effective_check_in_time ?: BookingRules::checkInTime()), 0, 5))->format('g:i A');
+                $outLbl = Carbon::createFromFormat('H:i', $effOut)->format('g:i A');
+                $updates['time_slot'] = "{$inLbl} Check-in · {$outLbl} Check-out (Extended)";
+            }
             if (array_key_exists('guest_name_manual', $data)) {
                 $updates['guest_name_manual'] = $data['guest_name_manual'] ?: $booking->guest_name_manual;
             }
@@ -707,6 +790,7 @@ class BookingService
                 $updates['guest_contact_manual'] = $data['guest_contact_manual'] ?: $booking->guest_contact_manual;
             }
             $booking->update($updates);
+            app(PriceBreakdownService::class)->persist($booking, $breakdown);
 
             if ($booking->payment) {
                 $meta = $booking->payment->metadata ?? [];
@@ -755,7 +839,17 @@ class BookingService
             throw new InvalidBookingTransitionException('This booking is closed and can no longer be edited.');
         }
 
-        $unit = $booking->accommodationUnit;
+        $oldUnit = $booking->accommodationUnit;
+        $unit = $oldUnit;
+        $unitChanged = false;
+        if (! empty($data['accommodation_unit_id']) && (int) $data['accommodation_unit_id'] !== (int) $booking->accommodation_unit_id) {
+            $unit = AccommodationUnit::findOrFail((int) $data['accommodation_unit_id']);
+            if (! $unit->is_available) {
+                throw new BookingConflictException("{$unit->unit_number} is currently unavailable ({$unit->statusLabel()}).");
+            }
+            $unitChanged = true;
+        }
+
         $guests = max(1, (int) $data['guests_count']);
         if ($unit && $guests > (int) $unit->max_occupancy) {
             throw new BookingConflictException("{$unit->unit_number} holds up to {$unit->max_occupancy} guests.");
@@ -767,6 +861,38 @@ class BookingService
         $checkOut = $oldOut;
         $nights = (int) $booking->nights_count;
         $datesChanged = false;
+
+        $oldExtraHours = (int) ($booking->extra_hours ?? 0);
+        $extraHours = array_key_exists('extra_hours', $data) && $data['extra_hours'] !== '' && $data['extra_hours'] !== null
+            ? max(0, min(12, (int) $data['extra_hours']))
+            : $oldExtraHours;
+        $oldEffOut = $booking->effective_check_out_time;
+        $effOut = array_key_exists('effective_check_out_time', $data) && filled($data['effective_check_out_time'])
+            ? (string) $data['effective_check_out_time']
+            : $oldEffOut;
+
+        $hourlyHours = (int) ($booking->hours_count ?? 1);
+        $hourStart = $booking->hour_start;
+        $timeChanged = $extraHours !== $oldExtraHours || $effOut !== $oldEffOut;
+
+        if ($booking->isHourly()) {
+            if (! empty($data['booking_date']) && $data['booking_date'] !== $oldIn) {
+                $checkIn = Carbon::parse($data['booking_date'])->format('Y-m-d');
+                $checkOut = $checkIn;
+                $datesChanged = true;
+            }
+            if (! empty($data['hour_start']) && $data['hour_start'] !== $booking->hour_start) {
+                $hourStart = substr((string) $data['hour_start'], 0, 5);
+                $timeChanged = true;
+            }
+            if (! empty($data['hours_count']) && (int) $data['hours_count'] !== $hourlyHours) {
+                $hourlyHours = max(1, min(12, (int) $data['hours_count']));
+                $timeChanged = true;
+            } elseif ($extraHours > $oldExtraHours) {
+                $hourlyHours = min(12, $hourlyHours + ($extraHours - $oldExtraHours));
+                $timeChanged = true;
+            }
+        }
 
         if (! $booking->isHourly() && ! empty($data['check_in']) && ! empty($data['check_out'])) {
             [$newIn, $newOut, $newNights] = Booking::normaliseStay($data['check_in'], $data['check_out']);
@@ -785,54 +911,250 @@ class BookingService
             }
         }
 
-        $oldDates = $booking->occupiedDates();
+        $syncActivities = array_key_exists('activity_ids', $data)
+            || array_key_exists('keep_custom_addon_ids', $data)
+            || ! empty($data['custom_addon_title']);
+        $activityIds = array_key_exists('activity_ids', $data)
+            ? collect((array) $data['activity_ids'])->map(fn ($v) => (int) $v)->filter()->unique()->values()->all()
+            : null;
+        $activityQtys = (array) ($data['activity_quantities'] ?? []);
+        $keepCustomIds = array_key_exists('keep_custom_addon_ids', $data)
+            ? collect((array) $data['keep_custom_addon_ids'])->map(fn ($v) => (int) $v)->filter()->values()->all()
+            : null;
+        $newCustomTitle = trim((string) ($data['custom_addon_title'] ?? ''));
+        $newCustomPrice = (float) ($data['custom_addon_price'] ?? 0);
+        $newCustomQty = max(1, (int) ($data['custom_addon_qty'] ?? 1));
 
-        DB::transaction(function () use ($booking, $unit, $guests, $checkIn, $checkOut, $nights, $datesChanged, $oldDates, $data) {
-            if ($datesChanged) {
+        $existingActMap = $booking->activities
+            ->filter(fn ($a) => $a->resort_activity_id !== null)
+            ->mapWithKeys(fn ($a) => [(int) $a->resort_activity_id => max(1, (int) $a->quantity)])
+            ->sortKeys()
+            ->all();
+        $newActMap = $activityIds !== null
+            ? collect($activityIds)
+                ->mapWithKeys(fn ($aid) => [$aid => max(1, min(50, (int) ($activityQtys[$aid] ?? 1)))])
+                ->sortKeys()
+                ->all()
+            : $existingActMap;
+        $existingCustomIds = $booking->activities
+            ->filter(fn ($a) => $a->resort_activity_id === null)
+            ->pluck('id')
+            ->map(fn ($v) => (int) $v)
+            ->sort()
+            ->values()
+            ->all();
+        $keptCustomSorted = $keepCustomIds !== null
+            ? collect($keepCustomIds)->sort()->values()->all()
+            : $existingCustomIds;
+        $activitiesChanged = $syncActivities && (
+            $newActMap !== $existingActMap
+            || $keptCustomSorted !== $existingCustomIds
+            || ($newCustomTitle !== '' && $newCustomPrice > 0)
+        );
+
+        $oldDates = $booking->occupiedDates();
+        $needsRecalc = $datesChanged || $unitChanged || $timeChanged || $activitiesChanged;
+
+        DB::transaction(function () use ($booking, $oldUnit, $unit, $guests, $checkIn, $checkOut, $nights, $datesChanged, $unitChanged, $timeChanged, $activitiesChanged, $syncActivities, $activityIds, $activityQtys, $keepCustomIds, $newCustomTitle, $newCustomPrice, $newCustomQty, $extraHours, $effOut, $hourStart, $hourlyHours, $needsRecalc, $oldDates, $data) {
+            if ($datesChanged || $unitChanged || ($booking->isHourly() && $timeChanged)) {
                 AccommodationUnit::whereKey($unit->id)->lockForUpdate()->first();
-                $this->assertUnitAvailable($unit, $checkIn, $checkOut, $booking->id);
+                $this->assertUnitAvailable(
+                    $unit,
+                    $checkIn,
+                    $checkOut,
+                    $booking->id,
+                    $booking->isHourly() ? $hourStart : null,
+                    $booking->isHourly() ? $hourlyHours : null
+                );
             }
             if ($datesChanged || $guests > (int) $booking->guests_count) {
                 $this->assertDailyCapacity($checkIn, $checkOut, $guests, $booking->id);
             }
 
+            if ($activitiesChanged) {
+                if ($activityIds !== null) {
+                    $booking->activities()->whereNotNull('resort_activity_id')->delete();
+                    if (! empty($activityIds)) {
+                        $chosenActs = ResortActivity::query()->whereIn('id', $activityIds)->get();
+                        foreach ($chosenActs as $act) {
+                            BookingActivity::create([
+                                'booking_id' => $booking->id,
+                                'resort_activity_id' => $act->id,
+                                'title' => $act->title,
+                                'price' => $act->price,
+                                'quantity' => max(1, min(50, (int) ($activityQtys[$act->id] ?? 1))),
+                            ]);
+                        }
+                    }
+                }
+                if ($keepCustomIds !== null) {
+                    $booking->activities()
+                        ->whereNull('resort_activity_id')
+                        ->when(! empty($keepCustomIds), fn ($q) => $q->whereNotIn('id', $keepCustomIds))
+                        ->delete();
+                }
+                if ($newCustomTitle !== '' && $newCustomPrice > 0) {
+                    BookingActivity::create([
+                        'booking_id' => $booking->id,
+                        'resort_activity_id' => null,
+                        'title' => mb_substr($newCustomTitle, 0, 120),
+                        'price' => round($newCustomPrice, 2),
+                        'quantity' => min(50, $newCustomQty),
+                    ]);
+                }
+                $booking->unsetRelation('activities');
+                $booking->load('activities');
+            }
+
             $old = $booking->toArray();
+            $noteParts = [];
+            if ($unitChanged && $oldUnit) {
+                $noteParts[] = 'Room changed from '.$oldUnit->unit_number.' ('.$oldUnit->variant_label.') to '.$unit->unit_number.' ('.$unit->variant_label.')';
+            }
+            if ($datesChanged) {
+                $noteParts[] = $booking->isHourly()
+                    ? 'Date updated to '.Carbon::parse($checkIn)->format('m/d/Y')
+                    : 'Dates updated to '.Carbon::parse($checkIn)->format('m/d/Y').' – '.Carbon::parse($checkOut)->format('m/d/Y');
+            }
+            if ($timeChanged) {
+                if ($booking->isHourly()) {
+                    $startAt = Carbon::parse($checkIn.' '.($hourStart ?: '08:00'));
+                    $endAt = $startAt->copy()->addHours($hourlyHours);
+                    $noteParts[] = 'Time updated to '.$startAt->format('g:i A').' – '.$endAt->format('g:i A').' ('.$hourlyHours.' '.($hourlyHours === 1 ? 'hour' : 'hours').')';
+                } elseif ($effOut) {
+                    $noteParts[] = 'Check-out time extended to '.Carbon::createFromFormat('H:i', substr($effOut, 0, 5))->format('g:i A');
+                } elseif ($extraHours > 0) {
+                    $noteParts[] = 'Extended by +'.$extraHours.' '.($extraHours === 1 ? 'hour' : 'hours');
+                }
+            }
+            if ($activitiesChanged) {
+                $actNames = $booking->activities->pluck('title')->all();
+                $noteParts[] = $actNames ? 'Activities updated ('.implode(', ', $actNames).')' : 'Activities removed';
+            }
+
             $updates = [
                 'guests_count' => $guests,
                 'special_requests' => array_key_exists('special_requests', $data) ? $data['special_requests'] : $booking->special_requests,
                 'modified_at' => now(),
-                'modification_notes' => $data['modification_notes'] ?? 'Booking updated by staff.',
+                'modification_notes' => $data['modification_notes'] ?? ($noteParts !== [] ? implode(' · ', $noteParts) : 'Booking updated by staff.'),
             ];
 
+            if ($unitChanged) {
+                $updates['original_accommodation_unit_id'] = $booking->original_accommodation_unit_id ?: $booking->accommodation_unit_id;
+                $updates['accommodation_unit_id'] = $unit->id;
+            }
+
+            if ($timeChanged) {
+                $updates['extra_hours'] = $extraHours;
+                if ($effOut) {
+                    $updates['effective_check_out_time'] = substr($effOut, 0, 5);
+                    if (! $booking->isHourly()) {
+                        $inLbl = Carbon::createFromFormat('H:i', substr((string) ($booking->effective_check_in_time ?: BookingRules::checkInTime()), 0, 5))->format('g:i A');
+                        $outLbl = Carbon::createFromFormat('H:i', substr($effOut, 0, 5))->format('g:i A');
+                        $updates['time_slot'] = "{$inLbl} Check-in · {$outLbl} Check-out (Extended)";
+                    }
+                }
+                if ($booking->isHourly()) {
+                    $updates['hour_start'] = $hourStart;
+                    $updates['hours_count'] = $hourlyHours;
+                    $startAt = Carbon::parse($checkIn.' '.($hourStart ?: '08:00'));
+                    $endAt = $startAt->copy()->addHours($hourlyHours);
+                    $updates['time_slot'] = $startAt->format('g:i A').' – '.$endAt->format('g:i A').' ('.$hourlyHours.' '.($hourlyHours === 1 ? 'hour' : 'hours').')';
+                }
+            }
+
             $total = (float) $booking->total_amount;
-            if ($datesChanged) {
-                $addons = (float) $booking->activities->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity));
-                $total = round((float) $unit->price_per_night * $nights + $addons, 2);
-                $updates += [
+            if ($needsRecalc && $unit) {
+                $items = [];
+                if ($booking->isHourly()) {
+                    $items[] = [
+                        'key' => 'accommodation',
+                        'category' => 'accommodation',
+                        'description' => $unit->unit_number.' — '.$hourlyHours.' '.($hourlyHours === 1 ? 'hour' : 'hours'),
+                        'quantity' => $hourlyHours,
+                        'unit_price' => $unit->hourlyRate(),
+                        'tax_class' => 'standard',
+                    ];
+                } else {
+                    $items[] = [
+                        'key' => 'accommodation',
+                        'category' => 'accommodation',
+                        'description' => $unit->unit_number.' — '.max(1, $nights).' '.(max(1, $nights) === 1 ? 'night' : 'nights'),
+                        'quantity' => max(1, $nights),
+                        'unit_price' => (float) $unit->price_per_night,
+                        'tax_class' => 'standard',
+                    ];
+                    if ($extraHours > 0) {
+                        $items[] = [
+                            'key' => 'extra_hours',
+                            'category' => 'fee',
+                            'description' => 'Extended time — '.$extraHours.' extra '.($extraHours === 1 ? 'hour' : 'hours'),
+                            'quantity' => $extraHours,
+                            'unit_price' => $unit->hourlyRate(),
+                            'tax_class' => 'standard',
+                        ];
+                    }
+                }
+                foreach ($booking->activities as $actRow) {
+                    $items[] = [
+                        'key' => 'activity_'.$actRow->id,
+                        'category' => 'activity',
+                        'description' => $actRow->title,
+                        'quantity' => max(1, (int) $actRow->quantity),
+                        'unit_price' => (float) $actRow->price,
+                        'tax_class' => 'standard',
+                    ];
+                }
+                $discountParam = null;
+                if ($booking->discount_id && ($dModel = Discount::find($booking->discount_id))) {
+                    $sub = array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items));
+                    $discountParam = $dModel->toBreakdownParam($sub);
+                } elseif ((float) $booking->discount_amount > 0) {
+                    $discountParam = ['amount' => (float) $booking->discount_amount];
+                }
+                $breakdown = app(PriceBreakdownService::class)->calculate($items, $discountParam, [
+                    'payment_method' => $booking->payment?->gateway ?? 'cash',
+                    'payment_plan' => $booking->payment?->metadata['payment_plan'] ?? 'full',
+                ]);
+                $total = $breakdown->grandTotal;
+                $updates = array_merge($updates, [
                     'booking_date' => $checkIn,
                     'check_in_date' => $checkIn,
                     'check_out_date' => $checkOut,
                     'nights_count' => $nights,
-                    'total_amount' => $total,
-                ];
+                ], $breakdown->snapshotColumns());
+                $booking->update($updates);
+                app(PriceBreakdownService::class)->persist($booking, $breakdown);
+            } else {
+                if (! $booking->user_id) {
+                    if (! empty($data['guest_name_manual'])) {
+                        $updates['guest_name_manual'] = $data['guest_name_manual'];
+                    }
+                    if (! empty($data['guest_contact_manual'])) {
+                        $updates['guest_contact_manual'] = $data['guest_contact_manual'];
+                    }
+                }
+                $booking->update($updates);
             }
 
-            if (! $booking->user_id) {
+            if ($needsRecalc && ! $booking->user_id) {
+                $manualPatch = [];
                 if (! empty($data['guest_name_manual'])) {
-                    $updates['guest_name_manual'] = $data['guest_name_manual'];
+                    $manualPatch['guest_name_manual'] = $data['guest_name_manual'];
                 }
                 if (! empty($data['guest_contact_manual'])) {
-                    $updates['guest_contact_manual'] = $data['guest_contact_manual'];
+                    $manualPatch['guest_contact_manual'] = $data['guest_contact_manual'];
+                }
+                if ($manualPatch !== []) {
+                    $booking->update($manualPatch);
                 }
             }
 
-            $booking->update($updates);
-
-            if ($datesChanged && $booking->payment) {
+            if ($needsRecalc && $booking->payment) {
                 $meta = $booking->payment->metadata ?? [];
                 $plan = ($meta['payment_plan'] ?? 'full') === 'down' ? 'down' : 'full';
                 $due = $this->planDue($meta, $total);
-                $paid = (float) $booking->payment->amount;
+                $paid = (float) $booking->payment->amountCollected();
                 $meta['payment_plan'] = $plan;
                 $meta['stay_total'] = $total;
                 $meta['balance'] = $booking->payment->status === 'success'
@@ -856,6 +1178,42 @@ class BookingService
         $fresh = $booking->fresh(['payment', 'accommodationUnit', 'user']);
         broadcast(new BookingUpdated($fresh));
         app(SupabaseSyncService::class)->pushBooking($fresh);
+
+        if ($fresh->user_id && ($datesChanged || $unitChanged || $timeChanged)) {
+            $title = 'Booking Updated';
+            $parts = [];
+            if ($unitChanged && $oldUnit && $unit) {
+                $isUpgrade = (! $oldUnit->isDeluxeVariant() && $unit->isDeluxeVariant())
+                    || ((float) $unit->price_per_night > (float) $oldUnit->price_per_night);
+                $title = $isUpgrade ? 'Room Upgraded' : 'Room Changed';
+                $oldLabel = trim($oldUnit->variant_label.' '.$oldUnit->unit_number);
+                $newLabel = trim($unit->variant_label.' '.$unit->unit_number);
+                $parts[] = ($isUpgrade ? 'upgraded' : 'changed')." from {$oldLabel} to {$newLabel}";
+            }
+            if ($datesChanged) {
+                if (! $unitChanged) {
+                    $title = 'Stay Date Extended / Updated';
+                }
+                $parts[] = 'dates updated to '.Carbon::parse($checkIn)->format('m/d/Y').' – '.Carbon::parse($checkOut)->format('m/d/Y');
+            }
+            if ($timeChanged) {
+                if (! $unitChanged && ! $datesChanged) {
+                    $title = 'Stay Time Extended';
+                }
+                if ($effOut) {
+                    $parts[] = 'check-out time extended to '.Carbon::createFromFormat('H:i', substr($effOut, 0, 5))->format('g:i A');
+                } elseif ($extraHours > 0) {
+                    $parts[] = 'extended by +'.$extraHours.' extra '.($extraHours === 1 ? 'hour' : 'hours');
+                }
+            }
+            NotificationModel::notifyUser(
+                $fresh->user_id,
+                'booking',
+                $title,
+                "Your booking {$fresh->reference_no} has been ".implode(' and ', $parts).'. Updated total: ₱'.number_format((float) $fresh->total_amount, 2).'.',
+                ['booking_id' => $fresh->id, 'status' => $fresh->status]
+            );
+        }
 
         return $fresh;
     }
@@ -1263,7 +1621,10 @@ class BookingService
         }
 
         $discount = null;
-        if (isset($data['discount_amount']) || isset($data['discount_percent'])) {
+        if (isset($data['_discount_model']) && $data['_discount_model'] instanceof Discount) {
+            $sub = array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items));
+            $discount = $data['_discount_model']->toBreakdownParam($sub);
+        } elseif (isset($data['discount_amount']) || isset($data['discount_percent'])) {
             $discount = array_filter([
                 'amount' => $data['discount_amount'] ?? null,
                 'percent' => $data['discount_percent'] ?? null,
@@ -1277,6 +1638,28 @@ class BookingService
         ]);
     }
 
+    private function resolveDiscountModel(array $data, ?string $unitType = null): ?Discount
+    {
+        if (! Discount::ready()) {
+            return null;
+        }
+        $model = null;
+        if (! empty($data['discount_id'])) {
+            $model = Discount::find((int) $data['discount_id']);
+        } elseif (! empty($data['discount_code'])) {
+            $code = strtoupper(trim((string) $data['discount_code']));
+            $model = Discount::query()->whereRaw('UPPER(code) = ?', [$code])->first();
+        }
+        if (! $model || ! $model->isCurrentlyValid()) {
+            return null;
+        }
+        if ($unitType && ! in_array($model->applies_to, ['all', $unitType], true)) {
+            return null;
+        }
+
+        return $model;
+    }
+
     private function breakdownForExclusive(int $nights, array $data): PriceBreakdown
     {
         $rate = $this->exclusiveNightlyRate();
@@ -1288,6 +1671,32 @@ class BookingService
             'unit_price' => $rate,
             'tax_class' => 'standard',
         ]];
+
+        $extraHours = max(0, (int) ($data['extra_hours'] ?? 0));
+        if ($extraHours > 0) {
+            $hourlyExclusive = round($rate / 24, 2);
+            $items[] = [
+                'key' => 'extra_hours',
+                'category' => 'fee',
+                'description' => 'Extended time — '.$extraHours.' extra '.($extraHours === 1 ? 'hour' : 'hours'),
+                'quantity' => $extraHours,
+                'unit_price' => $hourlyExclusive,
+                'tax_class' => 'standard',
+            ];
+        }
+
+        if (! empty($data['activities'])) {
+            foreach ($data['activities'] as $actRow) {
+                $items[] = [
+                    'key' => 'activity_'.$actRow->id,
+                    'category' => 'activity',
+                    'description' => $actRow->title,
+                    'quantity' => max(1, (int) ($actRow->quantity ?? 1)),
+                    'unit_price' => (float) $actRow->price,
+                    'tax_class' => 'standard',
+                ];
+            }
+        }
 
         return app(PriceBreakdownService::class)->calculate($items, null, [
             'payment_method' => $data['payment_method'] ?? 'cash',
@@ -1310,7 +1719,7 @@ class BookingService
 
         ResortActivity::whereIn('id', $limited->pluck('activity.id'))->lockForUpdate()->get();
         $booked = ResortActivity::peopleBookedOn($date, $exceptBookingId);
-        $day = Carbon::parse($date)->format('M/j/y');
+        $day = Carbon::parse($date)->format('m/d/Y');
 
         foreach ($limited as $row) {
             $activity = $row['activity'];
@@ -1451,9 +1860,12 @@ class BookingService
             }
         }
 
-        $fresh = $payment->fresh(['booking']);
+        $fresh = $payment->fresh(['booking.accommodationUnit', 'booking.user']);
         if ($fresh->booking) {
             app(SupabaseSyncService::class)->pushBooking($fresh->booking);
+            if ($fresh->booking->status === Booking::STATUS_PAID) {
+                $this->notifyGuestOfStatus($fresh->booking);
+            }
         }
 
         $this->syncExtensionAfterPayment($fresh);
@@ -1461,6 +1873,199 @@ class BookingService
         $this->recordCashInflow($fresh, $fresh->amountCollected(), 'Booking payment verified');
 
         return $fresh;
+    }
+
+    /**
+     * Automatically process a guest's Card payment and credit it directly to the Resort Admin Card.
+     * Marks the payment as verified ('success'), generates a card settlement reference & receipt image,
+     * and transitions the booking to Paid (or awaits admin date approval for exclusive resort bookings).
+     */
+    public function completeCardPayment(Payment $payment, ?string $cardLastFour = null, ?string $payerName = null): Payment
+    {
+        $payer = $payment->payer();
+        $payer->loadMissing(['booking.accommodationUnit', 'booking.user']);
+
+        if ($payer->status === 'success') {
+            return $payer;
+        }
+
+        $cardMethod = PaymentMethod::lookup('card');
+        $adminCardName = $cardMethod?->receivingName() ?: PaymentMethod::DEFAULT_CARD_NAME;
+        $adminCardNumber = $cardMethod?->receivingNumber() ?: PaymentMethod::DEFAULT_CARD_NUMBER;
+
+        $digits = preg_replace('/\D+/', '', (string) ($cardLastFour ?: $payer->card_last_four ?: '4242'));
+        $lastFour = substr($digits, -4);
+        if (strlen($lastFour) !== 4) {
+            $lastFour = '4242';
+        }
+
+        $reference = 'CRD-'.now()->format('ymd').strtoupper(\Illuminate\Support\Str::random(6));
+        while (Payment::where('transaction_id', $reference)->exists()) {
+            $reference = 'CRD-'.now()->format('ymd').strtoupper(\Illuminate\Support\Str::random(6));
+        }
+
+        $amount = (float) $payer->amount;
+        $guestName = $payerName ?: ($payer->booking?->guest_name ?: ($payer->booking?->user?->name ?: 'Resort Guest'));
+        $receiptPath = $this->generateCardReceiptImage(
+            $payer,
+            $reference,
+            $amount,
+            $lastFour,
+            $adminCardName,
+            $adminCardNumber,
+            $guestName
+        );
+
+        $meta = $payer->metadata ?? [];
+        $meta['proof_status'] = 'approved';
+        $meta['proof_submitted_at'] = now()->toIso8601String();
+        $meta['amount_sent'] = round($amount, 2);
+        $meta['card_last_four'] = $lastFour;
+        $meta['card_settlement'] = [
+            'reference_no' => $reference,
+            'client_card_last_four' => $lastFour,
+            'admin_card_name' => $adminCardName,
+            'admin_card_number' => $adminCardNumber,
+            'amount' => round($amount, 2),
+            'paid_at' => now()->toIso8601String(),
+            'auto_settled' => true,
+        ];
+
+        $payer->update([
+            'gateway' => 'card',
+            'payment_channel' => 'card',
+            'card_last_four' => $lastFour,
+            'transaction_id' => $reference,
+            'proof_path' => $receiptPath ?: $payer->proof_path,
+            'metadata' => $meta,
+        ]);
+
+        $approved = $this->approvePayment($payer->fresh());
+        $booking = $approved->booking;
+
+        if ($booking) {
+            if ($booking->user_id) {
+                $msg = $booking->isSpecialResort() && $booking->admin_approval_status !== 'approved'
+                    ? "Your Card payment of ₱".number_format($amount, 2)." (Ref: {$reference}) was credited to Admin Card {$adminCardName} ({$adminCardNumber}). Your exclusive resort dates are now waiting for admin confirmation."
+                    : "Your Card payment of ₱".number_format($amount, 2)." (Ref: {$reference}) was automatically processed to Admin Card {$adminCardName} ({$adminCardNumber}). Booking {$booking->reference_no} is confirmed.";
+                NotificationModel::notifyUser(
+                    $booking->user_id,
+                    'payment',
+                    'Card Payment Confirmed',
+                    $msg,
+                    ['booking_id' => $booking->id, 'payment_id' => $approved->id]
+                );
+            }
+
+            NotificationModel::notifyAdminsAndStaff(
+                'payment',
+                'Card Payment Received',
+                "Automatic Card payment of ₱".number_format($amount, 2)." from card ending {$lastFour} credited to Admin Card {$adminCardName} ({$adminCardNumber}) for {$booking->reference_no} (Ref: {$reference}).",
+                ['booking_id' => $booking->id, 'payment_id' => $approved->id]
+            );
+        }
+
+        \App\Support\Realtime::bumpPayments();
+        \App\Support\Realtime::bumpBookings();
+
+        return $approved;
+    }
+
+    /**
+     * Generate a clean PNG receipt image for an automatically settled Card payment.
+     */
+    private function generateCardReceiptImage(
+        Payment $payment,
+        string $reference,
+        float $amount,
+        string $clientLastFour,
+        string $adminCardName,
+        string $adminCardNumber,
+        string $guestName
+    ): ?string {
+        if (! function_exists('imagecreatetruecolor')) {
+            return null;
+        }
+
+        $w = 540;
+        $h = 620;
+        $im = imagecreatetruecolor($w, $h);
+        if (! $im) {
+            return null;
+        }
+
+        $bg = imagecolorallocate($im, 248, 250, 252);
+        $card = imagecolorallocate($im, 255, 255, 255);
+        $header = imagecolorallocate($im, 15, 23, 42);
+        $navy = imagecolorallocate($im, 15, 23, 42);
+        $muted = imagecolorallocate($im, 100, 116, 139);
+        $green = imagecolorallocate($im, 22, 101, 52);
+        $greenBg = imagecolorallocate($im, 220, 252, 231);
+        $border = imagecolorallocate($im, 226, 232, 240);
+        $white = imagecolorallocate($im, 255, 255, 255);
+
+        imagefilledrectangle($im, 0, 0, $w, $h, $bg);
+        imagefilledrectangle($im, 24, 24, $w - 25, $h - 25, $card);
+        imagerectangle($im, 24, 24, $w - 25, $h - 25, $border);
+        imagefilledrectangle($im, 24, 24, $w - 25, 120, $header);
+
+        $centerText = function (int $font, int $y, string $text, int $color) use ($im, $w) {
+            $fw = imagefontwidth($font);
+            $x = max(36, (int) (($w - strlen($text) * $fw) / 2));
+            imagestring($im, $font, $x, $y, $text, $color);
+        };
+
+        $centerText(5, 48, 'TALISAY BEACH RESORT', $white);
+        $centerText(3, 74, 'OFFICIAL CARD PAYMENT RECEIPT', $white);
+
+        imagefilledrectangle($im, 160, 140, $w - 160, 174, $greenBg);
+        $centerText(4, 149, 'PAID TO ADMIN CARD', $green);
+
+        $centerText(3, 198, 'AMOUNT PAID', $muted);
+        $centerText(5, 222, 'PHP '.number_format($amount, 2), $navy);
+
+        imageline($im, 48, 262, $w - 48, 262, $border);
+
+        $booking = $payment->booking;
+        $unitLabel = $booking
+            ? ($booking->isSpecialResort() ? 'Exclusive Full Resort' : ($booking->accommodationUnit?->unit_number ?? 'Resort Stay'))
+            : 'Resort Stay';
+        $rows = [
+            ['Reference No.', $reference],
+            ['Payment Method', 'Card (Auto-Pay)'],
+            ['Client Card', '**** **** **** '.$clientLastFour],
+            ['Admin Card Name', substr($adminCardName, 0, 30)],
+            ['Admin Card No.', substr($adminCardNumber, 0, 26)],
+            ['Guest Name', substr($guestName, 0, 30)],
+            ['Booking Ref', $booking?->reference_no ?? ('Payment #'.$payment->id)],
+            ['Accommodation', substr($unitLabel, 0, 30)],
+            ['Date & Time', now()->format('m/d/Y h:i A')],
+        ];
+
+        $y = 285;
+        foreach ($rows as [$label, $val]) {
+            imagestring($im, 3, 48, $y, $label, $muted);
+            $vw = strlen((string) $val) * imagefontwidth(4);
+            imagestring($im, 4, max(215, $w - 48 - $vw), $y, (string) $val, $navy);
+            $y += 32;
+        }
+
+        imageline($im, 48, $h - 68, $w - 48, $h - 68, $border);
+        $centerText(2, $h - 48, 'Automatically credited to Resort Admin Card.', $muted);
+
+        ob_start();
+        imagepng($im);
+        $png = ob_get_clean();
+        imagedestroy($im);
+
+        if (! $png) {
+            return null;
+        }
+
+        $path = 'payments/card-qr-'.$payment->id.'-'.strtolower($reference).'.png';
+        \Illuminate\Support\Facades\Storage::disk('public')->put($path, $png);
+
+        return $path;
     }
 
     /** When an extension charge is verified, advance the extension request. */
@@ -1688,9 +2293,12 @@ class BookingService
             }
         }
 
-        $fresh = $payment->fresh(['booking']);
+        $fresh = $payment->fresh(['booking.accommodationUnit', 'booking.user']);
         if ($fresh->booking) {
             app(SupabaseSyncService::class)->pushBooking($fresh->booking);
+            if ($fresh->booking->status === Booking::STATUS_PAID) {
+                $this->notifyGuestOfStatus($fresh->booking);
+            }
         }
 
         return $fresh;
@@ -1914,11 +2522,44 @@ class BookingService
             return;
         }
 
+        $unitName = $booking->isSpecialResort()
+            ? 'Exclusive Full Resort'
+            : ($booking->accommodationUnit?->unit_number ?? 'your stay');
+        $inDate = $booking->checkInDate()->format('m/d/Y');
+        $outDate = $booking->checkOutDate()->format('m/d/Y');
+
+        [$title, $body] = match ($booking->status) {
+            Booking::STATUS_PAID => [
+                'Booking Approved',
+                "Great news! Your booking {$booking->reference_no} for {$unitName} ({$inDate} – {$outDate}) has been approved and confirmed.",
+            ],
+            Booking::STATUS_CHECKED_IN => [
+                'Checked In — Welcome!',
+                "You are now checked in to {$unitName} ({$booking->reference_no}). Enjoy your stay! Check-out is on {$outDate}.",
+            ],
+            Booking::STATUS_CHECKED_OUT => [
+                'Checked Out — Thank You!',
+                "Your check-out for {$booking->reference_no} ({$unitName}) is complete. Thank you for staying at Talisay Beach Resort!",
+            ],
+            Booking::STATUS_COMPLETED => [
+                'Stay Completed',
+                "Your stay {$booking->reference_no} ({$unitName}) is now completed. We would love to hear your feedback!",
+            ],
+            Booking::STATUS_CANCELLED => [
+                'Booking Cancelled',
+                "Your reservation {$booking->reference_no} has been cancelled.",
+            ],
+            default => [
+                'Reservation Status Updated',
+                "Your reservation {$booking->reference_no} is now ".ucfirst(str_replace('_', ' ', $booking->status)).'.',
+            ],
+        };
+
         NotificationModel::notifyUser(
             $booking->user_id,
             'booking',
-            'Reservation Status Updated',
-            "Your reservation {$booking->reference_no} is now ".ucfirst(str_replace('_', ' ', $booking->status)).'.',
+            $title,
+            $body,
             ['booking_id' => $booking->id, 'status' => $booking->status]
         );
     }
@@ -1932,8 +2573,8 @@ class BookingService
             return "{$unit->unit_number} is already booked {$conflict->time_slot}.";
         }
 
-        $in = $conflict->checkInDate()->format('M d, Y');
-        $out = $conflict->checkOutDate()->format('M d, Y');
+        $in = $conflict->checkInDate()->format('m/d/Y');
+        $out = $conflict->checkOutDate()->format('m/d/Y');
 
         $until = Carbon::parse(BookingRules::checkOutTime())->format('g:i A');
 
@@ -1985,7 +2626,7 @@ class BookingService
             if ($occupied + $guests > (int) $capacity->max_capacity) {
                 $remaining = max(0, (int) $capacity->max_capacity - $occupied);
                 throw new BookingConflictException(
-                    "The resort's daily visitor limit is reached on ".$d->format('M d, Y')." (only {$remaining} slot(s) left). Please choose another date or reduce the party size."
+                    "The resort's daily visitor limit is reached on ".$d->format('m/d/Y')." (only {$remaining} slot(s) left). Please choose another date or reduce the party size."
                 );
             }
         }

@@ -8,6 +8,7 @@
     $pay = $primary->payment;
     $methodLabel = match ($pay?->gateway) {
         'gcash' => 'Online payment · GCash',
+        'gotyme' => 'Online payment · GoTyme',
         'card' => 'Online payment · Card',
         'cash' => 'Cash on arrival',
         default => ucfirst((string) ($pay?->gateway ?? '—')),
@@ -68,12 +69,12 @@
             <div><strong>Guest</strong>{{ $primary->guest_name ?: ($primary->user?->name ?? 'Guest') }}</div>
             <div><strong>Stay</strong>
                 @if($exclusive)
-                    {{ $primary->checkInDate()->format('M/j/y') }} – {{ $primary->checkOutDate()->format('M/j/y') }}
+                    {{ $primary->checkInDate()->format('m/d/Y') }} – {{ $primary->checkOutDate()->format('m/d/Y') }}
                     ({{ $primary->nights_count ?? 1 }} {{ ($primary->nights_count ?? 1) === 1 ? 'night' : 'nights' }} · exclusive)
                 @elseif($primary->isHourly())
-                    {{ $primary->checkInDate()->format('M/j/y') }} · {{ $primary->time_slot }}
+                    {{ $primary->checkInDate()->format('m/d/Y') }} · {{ $primary->time_slot }}
                 @else
-                    {{ $primary->checkInDate()->format('M/j/y') }} – {{ $primary->checkOutDate()->format('M/j/y') }}
+                    {{ $primary->checkInDate()->format('m/d/Y') }} – {{ $primary->checkOutDate()->format('m/d/Y') }}
                     ({{ $primary->nights_count ?? 1 }} {{ $stayPeriodWord }})
                 @endif
             </div>

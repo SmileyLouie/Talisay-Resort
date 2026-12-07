@@ -334,7 +334,7 @@
                     @if(!empty($gcashMeta['payer_masked']))
                     <div><dt>Paid From</dt><dd>{{ $gcashMeta['payer_masked'] }}</dd></div>
                     @endif
-                    <div><dt>Date &amp; Time</dt><dd>{{ !empty($gcashMeta['paid_at']) ? \Carbon\Carbon::parse($gcashMeta['paid_at'])->format('M/j/y · g:i A') : now()->format('M/j/y · g:i A') }}</dd></div>
+                    <div><dt>Date &amp; Time</dt><dd>{{ !empty($gcashMeta['paid_at']) ? \Carbon\Carbon::parse($gcashMeta['paid_at'])->format('m/d/Y · g:i A') : now()->format('m/d/Y · g:i A') }}</dd></div>
                     <div class="gc-sum-total"><dt>Total Paid</dt><dd>₱{{ $amountFormatted }}</dd></div>
                 </dl>
 
@@ -388,7 +388,7 @@
                         <label for="gcMobile">Your GCash Mobile Number</label>
                         <div class="gc-input-wrap">
                             <span class="gc-prefix">+63</span>
-                            <input type="tel" id="gcMobile" name="mobile_number" class="gc-input" inputmode="numeric" maxlength="15" value="{{ $defaultMobile }}" placeholder="09171230001" required>
+                            <input type="tel" id="gcMobile" name="mobile_number" class="gc-input" inputmode="numeric" maxlength="15" value="{{ $defaultMobile }}" placeholder="Mobile number" required>
                         </div>
                         <div class="gc-chips">
                             <button type="button" class="gc-chip" onclick="fillGcDemo('09171230001', '1234')">Quick fill: 0917 123 0001</button>

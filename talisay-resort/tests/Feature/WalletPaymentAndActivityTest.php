@@ -127,7 +127,7 @@ class WalletPaymentAndActivityTest extends TestCase
             'is_available' => true,
         ]);
         $this->book(['activity_ids' => [$activity->id], 'activity_people' => [$activity->id => 2]], $other)
-            ->assertSessionHas('error', 'Snorkeling only has 1 spot left on Dec/5/26. Choose 1 or fewer people.');
+            ->assertSessionHas('error', 'Snorkeling only has 1 spot left on 12/05/2026. Choose 1 or fewer people.');
 
         $this->book(['activity_ids' => [$activity->id], 'activity_people' => [$activity->id => 5]], $other)
             ->assertSessionHas('error', 'Snorkeling takes up to 4 people per booking.');
@@ -141,7 +141,7 @@ class WalletPaymentAndActivityTest extends TestCase
             'max_occupancy' => 6,
             'price_per_night' => 1000,
             'is_available' => true,
-        ]))->assertSessionHas('error', 'Snorkeling is fully booked on Dec/5/26. Remove it or choose another date.');
+        ]))->assertSessionHas('error', 'Snorkeling is fully booked on 12/05/2026. Remove it or choose another date.');
     }
 
     public function test_website_wallet_booking_needs_the_receipt_and_waits_for_approval(): void
@@ -233,5 +233,57 @@ class WalletPaymentAndActivityTest extends TestCase
         $this->assertSame('pending', $payment->status);
         $this->assertSame('submitted', $payment->metadata['proof_status']);
         $this->assertArrayNotHasKey('proof_rejected_reason', $payment->metadata);
+    }
+
+    public function test_card_payment_automatically_pays_and_credits_admin_card(): void
+    {
+        PaymentMethod::updateOrCreate(['code' => 'card'], [
+            'name' => 'Card',
+            'kind' => 'card',
+            'account_name' => 'LOUIE JAY CALACAT',
+            'account_number' => '4532 0198 7654 3210',
+            'is_active' => true,
+            'sort_order' => 1,
+        ]);
+
+        $response = $this->actingAs($this->guest)->post('/tourist/bookings', [
+            'accommodation_unit_id' => $this->unit->id,
+            'booking_date' => '2026-12-08',
+            'check_out_date' => '2026-12-09',
+            'guests_count' => 2,
+            'payment_method' => 'card',
+            'card_last_four' => '9876',
+            'agree_terms' => '1',
+        ]);
+
+        $booking = Booking::latest('id')->firstOrFail();
+        $payment = $booking->payment;
+
+        $response->assertRedirect(route('tourist.bookings.receipt', $booking));
+        $this->assertSame(Booking::STATUS_PAID, $booking->status);
+        $this->assertSame('card', $payment->gateway);
+        $this->assertSame('success', $payment->status);
+        $this->assertSame('9876', $payment->card_last_four);
+        $this->assertStringStartsWith('CRD-', (string) $payment->transaction_id);
+        $this->assertSame('LOUIE JAY CALACAT', $payment->metadata['card_settlement']['admin_card_name']);
+        $this->assertSame('4532 0198 7654 3210', $payment->metadata['card_settlement']['admin_card_number']);
+        $this->assertTrue((bool) $payment->metadata['card_settlement']['auto_settled']);
+    }
+
+    public function test_qr_app_launcher_route_renders_gcash_and_gotyme_deep_links(): void
+    {
+        $this->get('/pay/open/gcash?amount=1500.00&number=09631180498&name=LOUIE+JAY+CALACAT')
+            ->assertOk()
+            ->assertSee('Open GCash App')
+            ->assertSee('09631180498')
+            ->assertSee('1,500.00')
+            ->assertSee('com.globe.gcash.android');
+
+        $this->get('/pay/open/gotyme?amount=2400.00&number=09631180498&name=LOUIE+JAY+CALACAT')
+            ->assertOk()
+            ->assertSee('Open GoTyme Bank App')
+            ->assertSee('09631180498')
+            ->assertSee('2,400.00')
+            ->assertSee('ph.gotyme.app');
     }
 }

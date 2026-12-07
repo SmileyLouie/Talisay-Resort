@@ -96,7 +96,7 @@
                                 <td>{{ $refund->customer_name }}</td>
                                 <td class="text-end">₱{{ number_format((float) $refund->requested_amount, 2) }}</td>
                                 <td>{{ $refund->statusLabel() }}</td>
-                                <td>{{ optional($refund->requested_at)->format('M/j/y · g:i A') }}</td>
+                                <td>{{ optional($refund->requested_at)->format('m/d/Y · g:i A') }}</td>
                                 <td><a href="{{ route('finance.refunds.show', $refund) }}" class="pay-link">{{ __('Open') }}</a></td>
                             </tr>
                         @endforeach

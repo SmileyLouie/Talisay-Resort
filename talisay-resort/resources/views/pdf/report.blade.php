@@ -56,7 +56,7 @@
     <table class="meta-grid">
         <tr>
             <td><strong>Report Type:</strong> Comprehensive Analytics Summary</td>
-            <td class="text-right"><strong>Generated On:</strong> {{ now()->format('F d, Y h:i A') }}</td>
+            <td class="text-right"><strong>Generated On:</strong> {{ now()->format('m/d/Y h:i A') }}</td>
         </tr>
         <tr>
             <td><strong>Resort Location:</strong> Barangay Maslug, Baybay City, Leyte</td>

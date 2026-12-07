@@ -19,9 +19,86 @@ class BookingRules
     /** Down payment is offered only for a percent strictly between 0 and 100. */
     public static function downPaymentEnabled(): bool
     {
+        if ((string) SystemSetting::get('down_payment_required', '1') === '0') {
+            return false;
+        }
         $percent = self::downPaymentPercent();
 
         return $percent > 0 && $percent < 100;
+    }
+
+    public static function downPaymentRequired(): bool
+    {
+        return self::downPaymentEnabled() && (string) SystemSetting::get('down_payment_required', '1') !== '0';
+    }
+
+    public static function downPaymentPolicyTitle(): string
+    {
+        $custom = trim((string) SystemSetting::get('down_payment_policy_title', ''));
+
+        return $custom !== '' ? $custom : 'Downpayment & Payment Policy';
+    }
+
+    public static function downPaymentPolicyNotice(): string
+    {
+        $pct = self::downPaymentPercent();
+        $custom = trim((string) SystemSetting::get('down_payment_policy_notice', ''));
+        if ($custom !== '') {
+            return str_replace('{percent}', (string) $pct, $custom);
+        }
+
+        return "A {$pct}% downpayment is required to confirm your reservation. When you proceed to payment, you may choose either a {$pct}% downpayment (Pay Later for the remaining balance at check-in) or Full Payment (Pay Now).";
+    }
+
+    public static function downPaymentBalanceRule(): string
+    {
+        $custom = trim((string) SystemSetting::get('down_payment_balance_rule', ''));
+
+        return $custom !== '' ? $custom : 'The remaining balance is payable at the resort front desk upon check-in.';
+    }
+
+    /** @return list<string> One rule per line from Settings → Downpayment policy, or defaults when blank. */
+    public static function downPaymentPolicyRules(): array
+    {
+        $pct = (string) self::downPaymentPercent();
+        $saved = collect(preg_split('/\R/', (string) SystemSetting::get('down_payment_policy_rules', '')))
+            ->map(fn ($line) => trim(ltrim(trim($line), "-•* \t")))
+            ->filter()
+            ->map(fn ($line) => str_replace('{percent}', $pct, $line))
+            ->values()
+            ->all();
+
+        return $saved !== [] ? $saved : self::defaultDownPaymentPolicyRules();
+    }
+
+    /** @return list<string> */
+    public static function defaultDownPaymentPolicyRules(): array
+    {
+        $pct = self::downPaymentPercent();
+        $rem = max(0, 100 - $pct);
+
+        return [
+            "A {$pct}% downpayment is required to secure and confirm your reservation.",
+            "Guests may choose either a {$pct}% downpayment (Pay Later for the remaining {$rem}% balance) or Full Payment (100% Pay Now).",
+            self::downPaymentBalanceRule(),
+            'For GCash and GoTyme transfers, submit your valid transaction reference number and receipt screenshot for admin verification.',
+            'Downpayment refunds follow the resort cancellation policy (cancel at least '.ResortPolicy::cancellationCutoffDays().' days before check-in; no cancellation once the check-in date arrives).',
+        ];
+    }
+
+    public static function childFreeMaxAge(): int
+    {
+        return max(0, min(17, (int) SystemSetting::get('child_free_max_age', 7)));
+    }
+
+    public static function childFreePolicyText(): string
+    {
+        $age = self::childFreeMaxAge();
+        if ($age <= 0) {
+            return 'All children are counted under regular guest admission rules.';
+        }
+
+        return "Children aged {$age} years old and below are admitted free of charge.";
     }
 
     public static function downPaymentDue(float $total, ?int $percent = null): float

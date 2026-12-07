@@ -80,8 +80,8 @@
                     <td class="px-3 py-2 text-xs">{{ $booking?->guest_name ?? '—' }}</td>
                     <td class="px-3 py-2 text-xs">{{ $hold->unit?->unit_number ?? '—' }}</td>
                     <td class="px-3 py-2 text-xs">{{ str_replace('_', ' ', $hold->hold_type) }}</td>
-                    <td class="px-3 py-2 text-xs">{{ $hold->hold_start?->format('M/j/y · g:i A') }}</td>
-                    <td class="px-3 py-2 text-xs">{{ $hold->hold_expiration?->format('M/j/y · g:i A') }}</td>
+                    <td class="px-3 py-2 text-xs">{{ $hold->hold_start?->format('m/d/Y · g:i A') }}</td>
+                    <td class="px-3 py-2 text-xs">{{ $hold->hold_expiration?->format('m/d/Y · g:i A') }}</td>
                     <td class="px-3 py-2 text-xs font-mono">{{ $hold->status === 'active' ? sprintf('%d:%02d', intdiv($remaining, 60), $remaining % 60) : '—' }}</td>
                     <td class="px-3 py-2 text-xs">{{ $payment ? ucfirst($payment->status) : '—' }}</td>
                     <td class="px-3 py-2 text-xs"><span class="badge bg-slate-100 text-slate-700">{{ $hold->status }}</span></td>
@@ -125,8 +125,8 @@
                     <td class="px-3 py-2 text-xs">{{ str_replace('_', ' ', $event->expiration_type) }}</td>
                     <td class="px-3 py-2 text-xs">{{ $event->booking?->reference_no ?? '—' }}</td>
                     <td class="px-3 py-2 text-xs">{{ $event->extension_id ? '#'.$event->extension_id : '—' }}</td>
-                    <td class="px-3 py-2 text-xs">{{ $event->expiration_deadline?->format('M/j/y · g:i A') }}</td>
-                    <td class="px-3 py-2 text-xs">{{ $event->expired_at?->format('M/j/y · g:i A') }}</td>
+                    <td class="px-3 py-2 text-xs">{{ $event->expiration_deadline?->format('m/d/Y · g:i A') }}</td>
+                    <td class="px-3 py-2 text-xs">{{ $event->expired_at?->format('m/d/Y · g:i A') }}</td>
                     <td class="px-3 py-2 text-xs text-slate-500">{{ $event->release_reason }}</td>
                 </tr>
                 @empty

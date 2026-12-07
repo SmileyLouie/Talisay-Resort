@@ -183,7 +183,7 @@ class SystemSettingsUserAccountsTest extends TestCase
 
         $this->assertArrayHasKey($booking->id, \App\Models\Booking::termsAcceptedAt([$booking->id]));
         $this->actingAs($admin)->get(route('bookings.index'))
-            ->assertOk()->assertSee('data-terms="'.now()->timezone(config('app.timezone'))->format('M j, Y'), false);
+            ->assertOk()->assertSee('data-terms="'.now()->timezone(config('app.timezone'))->format('m/d/Y'), false);
     }
 
     public function test_users_index_url_redirects_to_settings_user_accounts_tab(): void

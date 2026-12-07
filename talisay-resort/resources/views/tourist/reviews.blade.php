@@ -82,7 +82,7 @@
 
             <div class="pt-3 border-t border-slate-100 text-xs text-slate-400 flex items-center justify-between">
                 <span><i class="bi bi-building me-1"></i>{{ $review->booking->accommodationUnit->unit_number ?? 'Resort Stay' }}</span>
-                <span>{{ $review->created_at->format('M d, Y') }}</span>
+                <span>{{ $review->created_at->format('m/d/Y') }}</span>
             </div>
         </div>
         @endforeach

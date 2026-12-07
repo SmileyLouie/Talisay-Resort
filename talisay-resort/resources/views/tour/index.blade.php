@@ -182,12 +182,12 @@
                     <div class="unit-modal-error">{{ $errors->first() }}</div>
                     @endif
                     <div class="manual-row">
-                        <label for="addTourTitle">Title</label>
-                        <input type="text" name="title" id="addTourTitle" class="form-control-clean w-100" placeholder="Unit category" value="{{ $addOld ? old('title') : '' }}" maxlength="255" required>
+                        <label for="addTourTitle">Title <span class="req-star">*</span></label>
+                        <input type="text" name="title" id="addTourTitle" class="form-control-clean w-100" placeholder="Unit category" value="{{ $addOld ? old('title') : '' }}" minlength="2" maxlength="255" required>
                     </div>
                     <div class="manual-row manual-row-top">
-                        <label for="addTourDescription">Description</label>
-                        <textarea name="description" id="addTourDescription" rows="2" class="form-control-clean w-100" placeholder="Tour hotspot note">{{ $addOld ? old('description') : '' }}</textarea>
+                        <label for="addTourDescription">Description <span class="req-star">*</span></label>
+                        <textarea name="description" id="addTourDescription" rows="2" minlength="10" maxlength="500" class="form-control-clean w-100" placeholder="Tour hotspot note (at least 10 characters)" required>{{ $addOld ? old('description') : '' }}</textarea>
                     </div>
                     <div class="manual-row">
                         <label for="addTourType">Type</label>
@@ -232,22 +232,22 @@
                     <i class="bi bi-x-lg"></i>
                 </button>
             </div>
-            <form id="editTourAssetForm" method="POST" action="" enctype="multipart/form-data" data-loading>
+            <form id="editTourAssetForm" method="POST" action="{{ old('_asset_id') ? '/tour-manage/'.old('_asset_id') : '' }}" enctype="multipart/form-data" data-loading>
                 @csrf
                 @method('PUT')
                 <input type="hidden" name="_form" value="edit_scene">
-                <input type="hidden" name="_asset_id" id="editTourAssetId" value="">
+                <input type="hidden" name="_asset_id" id="editTourAssetId" value="{{ old('_asset_id') }}">
                 <div class="manual-body">
                     @if($editOld && $errors->any())
                     <div class="unit-modal-error">{{ $errors->first() }}</div>
                     @endif
                     <div class="manual-row">
-                        <label for="editTourTitle">Title</label>
-                        <input type="text" name="title" id="editTourTitle" class="form-control-clean w-100" maxlength="255" required>
+                        <label for="editTourTitle">Title <span class="req-star">*</span></label>
+                        <input type="text" name="title" id="editTourTitle" class="form-control-clean w-100" minlength="2" maxlength="255" required>
                     </div>
                     <div class="manual-row manual-row-top">
-                        <label for="editTourDescription">Description</label>
-                        <textarea name="description" id="editTourDescription" rows="2" class="form-control-clean w-100" placeholder="Tour hotspot note"></textarea>
+                        <label for="editTourDescription">Description <span class="req-star">*</span></label>
+                        <textarea name="description" id="editTourDescription" rows="2" minlength="10" maxlength="500" class="form-control-clean w-100" placeholder="Tour hotspot note (at least 10 characters)" required></textarea>
                     </div>
                     <div class="manual-row">
                         <label for="editTourType">Type</label>

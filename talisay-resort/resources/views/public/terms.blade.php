@@ -25,7 +25,7 @@
 
         <article class="lp-terms-body">
             @if($updatedAt)
-                <p class="lp-terms-updated">Last updated {{ \Carbon\Carbon::parse($updatedAt)->format('M/j/y') }}</p>
+                <p class="lp-terms-updated">Last updated {{ \Carbon\Carbon::parse($updatedAt)->format('m/d/Y') }}</p>
             @endif
 
             <h2 id="booking">1. Bookings</h2>
@@ -43,19 +43,21 @@
                 <li>An exclusive full-resort booking is a request. Management reviews it before the whole resort is reserved for you.</li>
             </ul>
 
-            <h2 id="payment">2. Payments</h2>
+            <h2 id="payment">2. Payments &amp; Downpayment Policy</h2>
             <ul>
                 <li>Prices are in Philippine pesos (₱) and are shown before you confirm.</li>
                 @if($paymentNames !== [])
-                    <li>Accepted payment methods: {{ implode(', ', $paymentNames) }}. Online payments open Xendit's secure page.</li>
+                    <li>Accepted payment methods: {{ implode(', ', $paymentNames) }}.</li>
                 @endif
                 @if($downPercent > 0)
-                    <li>For online payment you may pay a {{ $downPercent }}% down payment now. The balance is paid at the resort before or at check-in.</li>
+                    <li><strong>{{ $downPolicyTitle ?? \App\Support\BookingRules::downPaymentPolicyTitle() }} ({{ $downPercent }}%):</strong> {{ $downPolicyNotice ?? \App\Support\BookingRules::downPaymentPolicyNotice() }}</li>
+                    @foreach(($downPolicyRules ?? \App\Support\BookingRules::downPaymentPolicyRules()) as $dpRule)
+                        <li>{{ $dpRule }}</li>
+                    @endforeach
                 @endif
                 @if($receiptUpload)
                     <li>For a receipt upload, the reference number and screenshot must match a real payment. The resort may reject a receipt it cannot verify.</li>
                 @endif
-                <li>For Card and GCash, submit the transaction reference and a receipt screenshot so the resort can verify your payment.</li>
             </ul>
 
             <h2 id="cancellation">3. Cancellation &amp; refunds</h2>

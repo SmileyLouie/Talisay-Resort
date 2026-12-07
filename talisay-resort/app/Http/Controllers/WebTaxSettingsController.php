@@ -34,16 +34,27 @@ class WebTaxSettingsController extends Controller
             $data['pricing_method'] = TaxConfiguration::METHOD_INCLUSIVE;
         }
 
-        $taxes->save($data);
+        $saved = $taxes->save($data);
+        $actorName = $request->user()?->name ?: 'Administrator';
+        $updateBanner = [
+            'summary' => $saved->change_summary,
+            'actor' => $actorName,
+            'at' => now()->format('m/d/Y · g:i A'),
+            'rate' => rtrim(rtrim(number_format((float) $saved->vat_rate, 2), '0'), '.').'%',
+            'method' => $saved->pricing_method === TaxConfiguration::METHOD_EXCLUSIVE ? 'VAT-Exclusive (added on top)' : 'VAT-Inclusive (extracted from price)',
+            'registration' => $saved->registrationLabel(),
+        ];
 
         if ($request->input('return_to') === 'maintenance') {
             return redirect()
                 ->route('maintenance.section', 'vat')
-                ->with('success', 'VAT & tax settings saved. New bookings and client receipts use these rules; past bookings keep their original breakdown.');
+                ->with('success', 'VAT & tax settings updated successfully.')
+                ->with('vat_update_summary', $updateBanner);
         }
 
         return redirect()
             ->route('settings.index', ['tab' => 'tax'])
-            ->with('success', 'Tax and pricing settings were saved. New bookings use these rules; past bookings keep their original breakdown.');
+            ->with('success', 'Tax and pricing settings were saved. New bookings use these rules; past bookings keep their original breakdown.')
+            ->with('vat_update_summary', $updateBanner);
     }
 }

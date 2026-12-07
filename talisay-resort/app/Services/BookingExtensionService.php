@@ -536,10 +536,10 @@ class BookingExtensionService
                     'booking',
                     'Extension confirmed',
                     "Your booking extension has been confirmed. Your updated check-out date is "
-                        .Carbon::parse($end)->format('M/j/y')
+                        .Carbon::parse($end)->format('m/d/Y')
                         .($isTransfer
                             ? ". Transfer schedule: stay in {$extension->originalUnit?->unit_number} until "
-                                .Carbon::parse($start)->format('M/j/y').', then move to '.$unit->unit_number.'.'
+                                .Carbon::parse($start)->format('m/d/Y').', then move to '.$unit->unit_number.'.'
                             : '.'),
                     ['booking_id' => $fresh->id, 'extension_id' => $extension->id]
                 );

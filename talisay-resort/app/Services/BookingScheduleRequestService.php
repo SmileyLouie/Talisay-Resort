@@ -129,9 +129,9 @@ class BookingScheduleRequestService
             'unit_label' => $booking->accommodationUnit?->unit_number,
             'guests_count' => (int) $booking->guests_count,
             'original_at' => $originalAt->toIso8601String(),
-            'original_display' => $originalAt->format('M/j/y · g:i A'),
+            'original_display' => $originalAt->format('m/d/Y · g:i A'),
             'requested_at' => $requestedAt->toIso8601String(),
-            'requested_display' => $requestedAt->format('M/j/y · g:i A'),
+            'requested_display' => $requestedAt->format('m/d/Y · g:i A'),
             'requested_time' => $requestedAt->format('H:i'),
             'additional_hours' => $hours,
             'hourly_rate' => $rate,
@@ -436,7 +436,7 @@ class BookingScheduleRequestService
                     'booking',
                     $request->typeLabel().' confirmed',
                     "Your {$request->typeLabel()} for {$booking->reference_no} is confirmed for "
-                        .$request->requested_at->format('M/j/y · g:i A').'.',
+                        .$request->requested_at->format('m/d/Y · g:i A').'.',
                     ['booking_id' => $booking->id, 'schedule_request_id' => $request->id]
                 );
             }

@@ -170,7 +170,7 @@
         <div>
             <span>Today’s bookings</span>
             <strong>{{ $bookingStats['today_count'] }}</strong>
-            <em>{{ now()->format('l, M j') }}</em>
+            <em>{{ now()->format('m/d/Y') }}</em>
         </div>
         <div>
             <span>Pending confirm</span>
@@ -194,7 +194,7 @@
     <div class="rpt-panel-head">
         <div>
             <h2>Today’s schedule</h2>
-            <p>{{ now()->format('l, F j, Y') }} · recent bookings for quick follow-up.</p>
+            <p>{{ now()->format('m/d/Y') }} · recent bookings for quick follow-up.</p>
         </div>
         <a href="{{ route('bookings.index') }}" class="rpt-chip">Bookings</a>
     </div>
@@ -217,7 +217,7 @@
                     <td class="font-monospace fw-semibold text-sky-700">{{ $b->reference_no }}</td>
                     <td>{{ $b->guest_name ?? $b->user?->name }}</td>
                     <td>{{ $b->accommodationUnit?->type_label ?? 'General Resort Access' }}</td>
-                    <td>{{ \Carbon\Carbon::parse($b->booking_date)->format('M d, Y') }}</td>
+                    <td>{{ \Carbon\Carbon::parse($b->booking_date)->format('m/d/Y') }}</td>
                     <td>{{ $b->guests_count }}</td>
                     <td>
                         @php

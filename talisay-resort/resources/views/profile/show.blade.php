@@ -108,7 +108,7 @@
                 </div>
                 <div class="p-3 bg-slate-50 rounded-xl border border-slate-100">
                     <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Member Since</span>
-                    <span class="text-xs font-bold text-slate-700">{{ $user->created_at->format('F d, Y') }}</span>
+                    <span class="text-xs font-bold text-slate-700">{{ $user->created_at->format('m/d/Y') }}</span>
                 </div>
             </div>
         </div>

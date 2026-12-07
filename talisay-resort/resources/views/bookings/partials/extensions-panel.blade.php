@@ -61,7 +61,7 @@
                     @endif
                 </td>
                 <td>
-                    {{ $extension->extension_start?->format('M/j/y') }} → {{ $extension->extension_end?->format('M/j/y') }}
+                    {{ $extension->extension_start?->format('m/d/Y') }} → {{ $extension->extension_end?->format('m/d/Y') }}
                 </td>
                 <td>{{ $extension->additional_nights }}</td>
                 <td class="res-money">₱{{ number_format((float) $extension->amount_due, 2) }}</td>
@@ -77,7 +77,7 @@
                 </td>
                 <td><span class="res-status res-status-{{ $requestStatusClass($extension->status) }}">{{ $extension->statusLabel() }}</span></td>
                 <td>
-                    {{ $extension->created_at?->format('M/j/y') }}
+                    {{ $extension->created_at?->format('m/d/Y') }}
                     <div class="res-note">{{ $extension->created_at?->format('g:i A') }}</div>
                 </td>
                 <td class="text-end">

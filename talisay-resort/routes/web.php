@@ -44,6 +44,9 @@ Route::get('/booking/availability', [PublicPagesController::class, 'bookingAvail
 Route::get('/booking/hours', [PublicPagesController::class, 'bookingHours'])->middleware('throttle:60,1')->name('public.booking.hours');
 Route::get('/booking/exclusive', [PublicPagesController::class, 'exclusive'])->name('public.booking.exclusive');
 Route::view('/app/payment-return', 'public.app-payment-return')->name('mobile.payment-return');
+Route::get('/pay/open/{method}', [LocalGcashController::class, 'launchApp'])
+    ->where('method', 'gcash|gotyme')
+    ->name('wallet.app.launch');
 Route::get('/gcash/pay/{token}', [LocalGcashController::class, 'show'])->name('gcash.qr.checkout');
 Route::post('/gcash/pay/{token}/confirm', [LocalGcashController::class, 'confirm'])->middleware('throttle:20,1')->name('gcash.qr.confirm');
 Route::get('/stay/{unit}', [PublicPagesController::class, 'unit'])->name('public.unit');
@@ -183,6 +186,7 @@ Route::middleware('auth')->group(function () {
         // Activities (staff with activities module; admin via universal access)
         Route::get('/activities-manage', [WebActivityController::class, 'index'])->middleware('permission:activities,view')->name('activities.manage');
         Route::post('/activities-manage', [WebActivityController::class, 'store'])->middleware('permission:activities,manage')->name('activities.store');
+        Route::put('/activities-manage', [WebActivityController::class, 'updateWithoutId'])->middleware('permission:activities,manage');
         Route::put('/activities-manage/{activity}', [WebActivityController::class, 'update'])->middleware('permission:activities,manage')->name('activities.update');
         Route::delete('/activities-manage/{activity}', [WebActivityController::class, 'destroy'])->middleware('permission:activities,manage')->name('activities.destroy');
 

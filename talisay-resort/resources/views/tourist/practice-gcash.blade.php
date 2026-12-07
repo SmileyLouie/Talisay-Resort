@@ -36,7 +36,7 @@
                     <label for="pgcNumber" class="pgc-label">{{ __('Mobile number') }}</label>
                     <div class="pgc-number">
                         <span>+63</span>
-                        <input type="tel" id="pgcNumber" name="number" inputmode="numeric" maxlength="13" placeholder="917 123 0001" value="{{ old('number') }}" required autofocus>
+                        <input type="tel" id="pgcNumber" name="number" inputmode="numeric" maxlength="13" placeholder="Mobile number" value="{{ old('number') }}" required autofocus>
                     </div>
                     @error('number')<div class="pgc-error">{{ $message }}</div>@enderror
                     <button type="submit" class="pgc-btn">{{ __('Next') }}</button>

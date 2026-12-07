@@ -65,7 +65,7 @@
                         @endif
                     </td>
                     <td class="px-3 py-2 text-xs">
-                        {{ $extension->extension_start?->format('M/j/y') }} → {{ $extension->extension_end?->format('M/j/y') }}
+                        {{ $extension->extension_start?->format('m/d/Y') }} → {{ $extension->extension_end?->format('m/d/Y') }}
                     </td>
                     <td class="px-3 py-2 text-xs">{{ $extension->additional_nights }}</td>
                     <td class="px-3 py-2 text-xs font-bold">₱{{ number_format((float) $extension->amount_due, 2) }}</td>
@@ -80,7 +80,7 @@
                         @endif
                     </td>
                     <td class="px-3 py-2 text-xs"><span class="badge bg-slate-100 text-slate-700">{{ $extension->statusLabel() }}</span></td>
-                    <td class="px-3 py-2 text-xs text-slate-500">{{ $extension->created_at?->format('M/j/y · g:i A') }}</td>
+                    <td class="px-3 py-2 text-xs text-slate-500">{{ $extension->created_at?->format('m/d/Y · g:i A') }}</td>
                     <td class="px-3 py-2 text-end">
                         @if($extension->isOpen())
                         <form method="POST" action="{{ route('bookings.extensions.approve', $extension) }}" class="d-inline" onsubmit="return confirm('Approve and apply this extension?')">

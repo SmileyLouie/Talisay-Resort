@@ -30,7 +30,7 @@
     <table class="meta">
         <tr>
             <td><strong>Period:</strong> {{ $revenueRange }}</td>
-            <td class="text-right"><strong>Generated:</strong> {{ now()->format('F d, Y h:i A') }}</td>
+            <td class="text-right"><strong>Generated:</strong> {{ now()->format('m/d/Y h:i A') }}</td>
         </tr>
         <tr>
             <td><strong>Prepared by:</strong> {{ auth()->user()->name ?? 'Staff' }}</td>
@@ -58,7 +58,7 @@
             <tbody>
                 @forelse($salesPayments as $payment)
                     <tr>
-                        <td>{{ ($payment->paid_at ?? $payment->created_at)?->format('M/j/y · g:i A') }}</td>
+                        <td>{{ ($payment->paid_at ?? $payment->created_at)?->format('m/d/Y · g:i A') }}</td>
                         <td>{{ $payment->booking?->reference_no ?? '—' }}</td>
                         <td>{{ $payment->booking?->user?->name ?? 'Guest' }}</td>
                         <td>{{ $payment->booking?->accommodationUnit?->unit_number ?? '—' }}</td>
@@ -93,14 +93,14 @@
             <tbody>
                 @forelse($reservationRows as $booking)
                     <tr>
-                        <td>{{ $booking->created_at?->format('M/j/y') }}</td>
+                        <td>{{ $booking->created_at?->format('m/d/Y') }}</td>
                         <td>{{ $booking->reference_no }}</td>
                         <td>{{ $booking->user?->name ?? 'Guest' }}</td>
                         <td>{{ $booking->accommodationUnit?->unit_number ?? ($booking->booking_type === 'special_resort' ? 'Exclusive' : '—') }}</td>
                         <td>
-                            {{ optional($booking->check_in_date)->format('M/j/y') }}
+                            {{ optional($booking->check_in_date)->format('m/d/Y') }}
                             –
-                            {{ optional($booking->check_out_date)->format('M/j/y') }}
+                            {{ optional($booking->check_out_date)->format('m/d/Y') }}
                         </td>
                         <td class="text-right">PHP {{ number_format((float) $booking->total_amount, 2) }}</td>
                         <td>{{ \Illuminate\Support\Str::headline($booking->status) }}</td>
@@ -139,7 +139,7 @@
                         $note = $refund['note'] ?? (isset($payment->metadata['refund_amount']) ? 'Refund PHP '.number_format((float) $payment->metadata['refund_amount'], 2) : '—');
                     @endphp
                     <tr>
-                        <td>{{ $payment->created_at?->format('M/j/y · g:i A') }}</td>
+                        <td>{{ $payment->created_at?->format('m/d/Y · g:i A') }}</td>
                         <td>{{ $payment->booking?->reference_no ?? '—' }}</td>
                         <td>{{ $payment->booking?->user?->name ?? 'Guest' }}</td>
                         <td>{{ \Illuminate\Support\Str::headline((string) ($payment->gateway ?: $payment->payment_channel ?: 'other')) }}</td>

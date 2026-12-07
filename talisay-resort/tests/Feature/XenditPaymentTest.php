@@ -189,11 +189,12 @@ class XenditPaymentTest extends TestCase
         PaymentMethod::firstOrCreate(['code' => 'cash'], ['name' => 'Cash on arrival', 'kind' => 'cash', 'is_active' => true]);
         PaymentMethod::ensureGuestMethods();
 
-        $this->assertSame(['card', 'gcash'], PaymentMethod::guestCatalog()->pluck('code')->values()->all());
-        $this->assertSame(['card', 'gcash'], PaymentMethod::catalog()->pluck('code')->values()->all());
-        $this->assertSame(['cash', 'card', 'gcash'], PaymentMethod::deskCatalog()->pluck('code')->values()->all());
+        $this->assertSame(['card', 'gcash', 'gotyme'], PaymentMethod::guestCatalog()->pluck('code')->values()->all());
+        $this->assertSame(['card', 'gcash', 'gotyme'], PaymentMethod::catalog()->pluck('code')->values()->all());
+        $this->assertSame(['cash', 'card', 'gcash', 'gotyme'], PaymentMethod::deskCatalog()->pluck('code')->values()->all());
         $this->assertSame('GCash', PaymentMethod::labels()['gcash'], 'Old payments keep their method name.');
         $this->assertSame('Card', PaymentMethod::labels()['card']);
+        $this->assertSame('GoTyme', PaymentMethod::labels()['gotyme']);
         $this->assertFalse(PaymentMethod::catalog()->contains(fn ($row) => $row->code === 'xendit'));
     }
 
@@ -408,8 +409,9 @@ class XenditPaymentTest extends TestCase
         $this->actingAs($admin)->withServerVariables(['SERVER_PORT' => 8001])
             ->get(route('maintenance.section', 'payments'))
             ->assertOk()
-            ->assertSee('Test key found')
-            ->assertDontSee('xnd_development_testkey123')
+            ->assertSee('Card')
+            ->assertSee('GCash')
+            ->assertSee('GoTyme')
             ->assertDontSee('name="xendit_secret_key"', false);
     }
 
@@ -423,7 +425,7 @@ class XenditPaymentTest extends TestCase
             ->assertOk()
             ->assertSee('Card')
             ->assertSee('GCash')
-            ->assertSee('Cash on arrival')
+            ->assertSee('GoTyme')
             ->assertDontSee('Philippine payments')
             ->assertDontSee('Add all banks');
     }

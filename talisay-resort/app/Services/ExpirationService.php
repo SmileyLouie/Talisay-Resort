@@ -462,7 +462,7 @@ class ExpirationService
 
         return [
             'expires_at' => $expiresAt->toIso8601String(),
-            'expires_at_display' => $expiresAt->timezone(config('app.timezone'))->format('M/j/y · g:i A'),
+            'expires_at_display' => $expiresAt->timezone(config('app.timezone'))->format('m/d/Y · g:i A'),
             'remaining_seconds' => $seconds,
             'remaining_label' => $this->formatRemaining($seconds),
             'status' => $status,

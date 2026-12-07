@@ -1152,7 +1152,7 @@ class _SmartSearchState extends State<SmartSearch> {
     ('exclusive', 'Exclusive full resort', 'Private stay for one group across every room and cottage'),
   ];
 
-  String _pretty(DateTime? day) => day == null ? 'Add date' : DateFormat('MMM/d/yy').format(day);
+  String _pretty(DateTime? day) => day == null ? 'Add date' : DateFormat('MM/dd/yyyy').format(day);
 
   String get _party {
     final bits = ['$_adults ${_adults == 1 ? 'adult' : 'adults'}'];

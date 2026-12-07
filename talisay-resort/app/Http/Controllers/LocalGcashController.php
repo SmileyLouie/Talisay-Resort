@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Booking;
 use App\Models\Payment;
+use App\Models\PaymentMethod;
 use App\Services\LocalGcashService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -11,6 +12,40 @@ use Illuminate\Support\Facades\Gate;
 class LocalGcashController extends WebControllers
 {
     public function __construct(private LocalGcashService $gcash) {}
+
+    /**
+     * Scannable QR deep-link launcher for GCash and GoTyme.
+     * When a client scans the QR code on their phone camera (or taps "Open GCash / GoTyme App"),
+     * this page opens and automatically launches the installed GCash or GoTyme mobile app
+     * on their device while copying the resort's account number to their clipboard.
+     */
+    public function launchApp(Request $request, string $method)
+    {
+        $code = strtolower(trim($method)) === 'gotyme' ? 'gotyme' : 'gcash';
+        PaymentMethod::ensureGuestMethods();
+        $row = PaymentMethod::lookup($code);
+        $defaultName = $code === 'gotyme' ? PaymentMethod::DEFAULT_GOTYME_NAME : PaymentMethod::DEFAULT_GCASH_NAME;
+        $defaultNumber = $code === 'gotyme' ? PaymentMethod::DEFAULT_GOTYME_NUMBER : PaymentMethod::DEFAULT_GCASH_NUMBER;
+
+        $accountName = trim((string) $request->query('name', '')) ?: ($row?->receivingName() ?: $defaultName);
+        $accountNumber = trim((string) $request->query('number', '')) ?: ($row?->receivingNumber() ?: $defaultNumber);
+        $amount = max(0, (float) $request->query('amount', 0));
+        $ref = trim((string) $request->query('ref', ''));
+        $plan = trim((string) $request->query('plan', 'full'));
+
+        return view('public.wallet-app-launch', [
+            'code' => $code,
+            'label' => $code === 'gotyme' ? 'GoTyme Bank' : 'GCash',
+            'shortLabel' => $code === 'gotyme' ? 'GoTyme' : 'GCash',
+            'accountName' => $accountName,
+            'accountNumber' => $accountNumber,
+            'amount' => $amount,
+            'ref' => $ref,
+            'plan' => $plan,
+            'qrUrl' => $row?->qrUrl(),
+            'resortInfo' => $this->clientResortInfo(),
+        ]);
+    }
 
     /**
      * Scannable / clickable localhost GCash payment screen.

@@ -20,7 +20,36 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _busy = false;
   bool _hidePassword = true;
   bool _showServer = false;
+  bool _submitted = false;
   String? _error;
+
+  String? get _loginError {
+    final v = _login.text.trim();
+    if (!_submitted && v.isEmpty) return null;
+    if (v.isEmpty) return 'Enter your email or staff ID.';
+    if (v.contains('@') && !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]{2,}$').hasMatch(v)) {
+      return 'Enter a valid email address.';
+    }
+    return null;
+  }
+
+  String? get _passwordError {
+    final v = _password.text;
+    if (!_submitted && v.isEmpty) return null;
+    if (v.isEmpty) return 'Enter your password.';
+    return null;
+  }
+
+  String? get _serverError {
+    if (!_showServer) return null;
+    final v = _server.text.trim();
+    if (v.isEmpty) return 'Enter the API base URL.';
+    final uri = Uri.tryParse(v);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https')) || uri.host.isEmpty) {
+      return 'Enter a valid http:// or https:// address.';
+    }
+    return null;
+  }
 
   @override
   void dispose() {
@@ -31,9 +60,10 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    setState(() => _submitted = true);
     final login = _login.text.trim();
-    if (login.isEmpty || _password.text.isEmpty) {
-      setState(() => _error = 'Enter your email or staff ID and password.');
+    if (_loginError != null || _passwordError != null || _serverError != null) {
+      setState(() => _error = _loginError ?? _passwordError ?? _serverError);
       return;
     }
     setState(() {

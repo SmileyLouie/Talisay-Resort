@@ -51,7 +51,7 @@
     <div class="info-grid">
         <div class="info-item"><strong>Guest:</strong> {{ $booking->guest_name }}</div>
         <div class="info-item"><strong>Contact / Email:</strong> {{ $booking->guest_contact }}</div>
-        <div class="info-item"><strong>Booking Date:</strong> {{ $booking->booking_date->format('F d, Y') }}</div>
+        <div class="info-item"><strong>Booking Date:</strong> {{ $booking->booking_date->format('m/d/Y') }}</div>
         <div class="info-item"><strong>Room &amp; Cottage:</strong> {{ $booking->accommodationUnit->unit_number ?? 'Exclusive Full Resort' }}</div>
         <div class="info-item"><strong>Guests:</strong> {{ $booking->guests_count }}</div>
         @if($booking->payment)
@@ -139,7 +139,7 @@
 
     <div class="footer">
         <p>Thank you for choosing Talisay Beach Resort!</p>
-        <p>This receipt was generated on {{ now()->format('F d, Y \a\t h:i A') }}</p>
+        <p>This receipt was generated on {{ now()->format('m/d/Y \a\t h:i A') }}</p>
         <p>&copy; Talisay Beach Resort. All rights reserved.</p>
     </div>
 </body>

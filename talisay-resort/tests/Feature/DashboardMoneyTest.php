@@ -148,9 +148,9 @@ class DashboardMoneyTest extends TestCase
             ->get(route('admin.dashboard'))
             ->assertOk()
             ->assertSee('Arrivals')
+            ->assertSee('Departures')
             ->assertSee('In-house now')
-            ->assertSee('Balance due')
-            ->assertSee('Partially paid')
+            ->assertSee('New bookings')
             ->assertSee('₱1,500.00', false);
     }
 

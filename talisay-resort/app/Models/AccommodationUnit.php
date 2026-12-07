@@ -24,6 +24,10 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'price_per_night',
     'price_per_hour',
     'is_available',
+    'status',
+    'status_reason',
+    'status_updated_at',
+    'deleted_reason',
     'housekeeping_status',
     'sort_order',
     'map_x',
@@ -41,12 +45,23 @@ class AccommodationUnit extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const STATUS_AVAILABLE = 'available';
+    public const STATUS_UNDER_MAINTENANCE = 'under_maintenance';
+    public const STATUS_UNAVAILABLE = 'unavailable';
+
+    public const STATUSES = [
+        self::STATUS_AVAILABLE,
+        self::STATUS_UNDER_MAINTENANCE,
+        self::STATUS_UNAVAILABLE,
+    ];
+
     protected function casts(): array
     {
         return [
             'amenities' => 'array',
             'images' => 'array',
             'is_available' => 'boolean',
+            'status_updated_at' => 'datetime',
             'price_per_night' => 'decimal:2',
             'price_per_hour' => 'decimal:2',
         ];
@@ -218,6 +233,72 @@ class AccommodationUnit extends Model
     public function scopeAvailable($query)
     {
         return $query->where('is_available', true);
+    }
+
+    public function effectiveStatus(): string
+    {
+        if (! $this->is_available) {
+            return in_array($this->status, [self::STATUS_UNDER_MAINTENANCE, self::STATUS_UNAVAILABLE], true)
+                ? $this->status
+                : self::STATUS_UNAVAILABLE;
+        }
+
+        return self::STATUS_AVAILABLE;
+    }
+
+    public function statusLabel(): string
+    {
+        return match ($this->effectiveStatus()) {
+            self::STATUS_UNDER_MAINTENANCE => 'Under Maintenance',
+            self::STATUS_UNAVAILABLE => 'Unavailable',
+            default => 'Available',
+        };
+    }
+
+    public function activeOrUpcomingBookings()
+    {
+        $today = now()->toDateString();
+
+        return $this->bookings()
+            ->whereIn('status', Booking::ACTIVE_STATUSES)
+            ->where(function ($q) use ($today) {
+                $q->whereDate('check_out_date', '>=', $today)
+                    ->orWhere(function ($q2) use ($today) {
+                        $q2->whereNull('check_out_date')->whereDate('booking_date', '>=', $today);
+                    });
+            });
+    }
+
+    public function hasActiveOrUpcomingBookings(): bool
+    {
+        return $this->activeOrUpcomingBookings()->exists();
+    }
+
+    public function nextAvailableDate(int $maxLookAheadDays = 90): ?string
+    {
+        if (! $this->is_available) {
+            return null;
+        }
+
+        $today = now()->startOfDay();
+        $bookings = $this->activeOrUpcomingBookings()
+            ->get(['booking_date', 'check_in_date', 'check_out_date', 'stay_type']);
+
+        for ($i = 0; $i < $maxLookAheadDays; $i++) {
+            $day = $today->copy()->addDays($i)->toDateString();
+            $blocked = $bookings->contains(function (Booking $b) use ($day) {
+                $in = ($b->check_in_date ?? $b->booking_date)?->toDateString();
+                $out = $b->check_out_date?->toDateString()
+                    ?? ($in ? \Carbon\Carbon::parse($in)->addDay()->toDateString() : null);
+
+                return $in && $out && $day >= $in && $day < $out;
+            });
+            if (! $blocked) {
+                return $day;
+            }
+        }
+
+        return null;
     }
 
     public function scopeRooms($query)

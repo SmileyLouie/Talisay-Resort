@@ -1,4 +1,4 @@
-﻿@extends('layouts.app')
+@extends('layouts.app')
 
 @section('title', 'Reports & Analytics — Talisay Smart Tourism')
 
@@ -105,7 +105,7 @@
 
     <div class="rpt-datebar-group">
         <label for="rptDateType">{{ __('Date type') }}</label>
-        <select name="date_type" id="rptDateType" class="form-control-clean rpt-date-select">
+        <select name="date_type" id="rptDateType" class="form-control-clean rpt-date-select" onchange="document.getElementById('rptDateForm').submit()">
             @foreach($dateTypeLabels as $value => $label)
                 <option value="{{ $value }}" @selected($dateType === $value)>{{ __($label) }}</option>
             @endforeach
@@ -114,17 +114,16 @@
 
     <div class="rpt-datebar-group rpt-date-range {{ $period === 'custom' ? 'is-open' : '' }}" id="rptCustomDates">
         <label for="rptDateFrom">{{ __('From') }}</label>
-        <input type="date" name="date_from" id="rptDateFrom" class="form-control-clean rpt-date-input" value="{{ $dateFrom ?? now()->startOfMonth()->toDateString() }}">
+        <input type="date" name="date_from" id="rptDateFrom" class="form-control-clean rpt-date-input" value="{{ $dateFrom ?? now()->startOfMonth()->toDateString() }}" onchange="if(document.getElementById('rptPeriod').value==='custom') document.getElementById('rptDateForm').submit()">
     </div>
     <div class="rpt-datebar-group rpt-date-range {{ $period === 'custom' ? 'is-open' : '' }}">
         <label for="rptDateTo">{{ __('To') }}</label>
-        <input type="date" name="date_to" id="rptDateTo" class="form-control-clean rpt-date-input" value="{{ $dateTo ?? now()->toDateString() }}">
+        <input type="date" name="date_to" id="rptDateTo" class="form-control-clean rpt-date-input" value="{{ $dateTo ?? now()->toDateString() }}" onchange="if(document.getElementById('rptPeriod').value==='custom') document.getElementById('rptDateForm').submit()">
     </div>
 
-    <button type="submit" class="btn-ocean rpt-date-apply">
-        <i class="bi bi-funnel"></i>
-        <span>{{ __('Apply') }}</span>
-    </button>
+    @if($period !== 'six_months' || $dateType !== 'payment' || request()->anyFilled(['period', 'date_type', 'date_from', 'date_to']))
+    <a href="{{ route('reports.index') }}" class="res-clear rpt-date-clear">{{ __('Clear') }}</a>
+    @endif
     <span class="unit-count rpt-date-hint">{{ $dateTypeLabel }}</span>
 </form>
 

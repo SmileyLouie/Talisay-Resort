@@ -169,6 +169,12 @@ class PriceBreakdownService
                 'business_name' => $config->business_name,
                 'business_address' => $config->business_address,
                 'tin' => $config->tin,
+                'vatable_formula' => $chargesVat
+                    ? ($inclusive ? 'Total ÷ '.number_format(1 + ($rate / 100), 2) : 'Subtotal after discount')
+                    : null,
+                'vat_formula' => $chargesVat
+                    ? rtrim(rtrim(number_format($rate, 2), '0'), '.').'% of VATable Sales'
+                    : null,
             ],
             payment: $paymentSummary,
             taxNote: $taxNote,
@@ -245,6 +251,14 @@ class PriceBreakdownService
     {
         if (! $discount || $subtotal <= 0) {
             return 0.0;
+        }
+        if (isset($discount['type'], $discount['value'])) {
+            if ($discount['type'] === 'fixed') {
+                return min($subtotal, max(0.0, round((float) $discount['value'], 2)));
+            }
+            $pct = max(0.0, min(100.0, (float) $discount['value']));
+
+            return round($subtotal * ($pct / 100), 2);
         }
         if (isset($discount['amount'])) {
             return min($subtotal, max(0.0, round((float) $discount['amount'], 2)));

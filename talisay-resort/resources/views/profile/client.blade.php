@@ -61,7 +61,7 @@
                     </div>
                     <div class="lp-id-fact">
                         <strong>Member since</strong>
-                        <span>{{ $account->created_at?->format('M/j/y') }}</span>
+                        <span>{{ $account->created_at?->format('m/d/Y') }}</span>
                     </div>
                 </div>
 
