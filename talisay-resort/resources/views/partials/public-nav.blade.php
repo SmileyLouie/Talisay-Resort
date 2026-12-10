@@ -10,7 +10,6 @@
         'activities' => ['label' => 'Activities', 'url' => route('public.activities')],
         'booking'  => ['label' => 'Booking',  'url' => route('public.booking')],
         'reviews'  => ['label' => 'Reviews',  'url' => route('public.reviews')],
-        'contact'  => ['label' => 'Contact',  'url' => route('public.contact')],
     ];
 @endphp
 {{-- Navigation: transparent over a hero, white after scrolling (or always white with .lp-nav-solid). --}}

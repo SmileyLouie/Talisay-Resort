@@ -401,6 +401,33 @@
 </section>
 
 
+
+{{-- ── Find us / How to get here ── --}}
+@php $mapQuery = urlencode($resortInfo['name'].', '.$resortInfo['address']); @endphp
+<section class="lp-section lp-reveal" id="location">
+    <div class="lp-label">Find us</div>
+    <h2 class="lp-title">How to get here</h2>
+    <div class="lp-map">
+        <iframe title="Map of {{ $resortInfo['name'] }}" src="https://www.google.com/maps?q={{ $mapQuery }}&output=embed" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+    </div>
+    <div class="lp-info-grid">
+        <div class="lp-info-item">
+            <div class="lp-info-icon"><i class="bi bi-signpost-2"></i></div>
+            <div class="lp-info-body">
+                <h4>By road</h4>
+                <p>The resort is in {{ $resortInfo['address'] }}. Tricycles and habal-habal from Baybay City proper know the way to Maslug beach.</p>
+            </div>
+        </div>
+        <div class="lp-info-item">
+            <div class="lp-info-icon"><i class="bi bi-badge-vr"></i></div>
+            <div class="lp-info-body">
+                <h4>See it first</h4>
+                <p>Not sure what to expect? <a href="{{ route('tour.viewer') }}">Open the 360° tour</a> and walk the grounds from your phone.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
 @endsection
 
 @push('scripts')

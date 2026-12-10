@@ -30,7 +30,6 @@
                 <li><i class="bi bi-calendar-check"></i><a href="{{ route('public.booking') }}">{{ __('Booking') }}</a></li>
                 <li><i class="bi bi-badge-vr"></i><a href="{{ route('tour.viewer') }}">{{ __('360° virtual tour') }}</a></li>
                 <li><i class="bi bi-chat-quote"></i><a href="{{ route('public.reviews') }}">{{ __('Guest reviews') }}</a></li>
-                <li><i class="bi bi-envelope-paper"></i><a href="{{ route('public.contact') }}">{{ __('Contact us') }}</a></li>
                 <li><i class="bi bi-file-earmark-text"></i><a href="{{ route('public.terms') }}">{{ __('Terms & policies') }}</a></li>
             </ul>
         </div>
