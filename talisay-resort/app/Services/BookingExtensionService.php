@@ -611,6 +611,10 @@ class BookingExtensionService
         if ($end <= $start) {
             throw new InvalidBookingTransitionException('Choose a new check-out date after the current check-out.');
         }
+        $maxDate = \App\Support\BookingRules::maxBookingDate();
+        if (Carbon::parse($end)->gt($maxDate)) {
+            throw new InvalidBookingTransitionException('Reservations can only be booked up to 1 year in advance (latest date: '.$maxDate->format('m/d/Y').').');
+        }
 
         $nights = (int) Carbon::parse($start)->diffInDays(Carbon::parse($end));
         $min = BookingRules::minExtensionNights();

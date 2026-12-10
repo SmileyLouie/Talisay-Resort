@@ -280,12 +280,14 @@ class WebTouristPortalController extends WebControllers
     public function storeBooking(Request $request)
     {
         $proofLater = $this->proofLater($request);
+        $maxDate = \App\Support\BookingRules::maxBookingDateString();
+        $maxDateLabel = \App\Support\BookingRules::maxBookingDateDisplay();
         $request->validate([
             'units'                 => 'nullable|array|min:1|max:10',
             'units.*'               => 'bail|integer|distinct|exists:accommodation_units,id',
             'accommodation_unit_id' => 'bail|required_without:units|nullable|integer|exists:accommodation_units,id',
-            'booking_date'          => 'required|date|after_or_equal:today',
-            'check_out_date'        => 'nullable|date|after:booking_date',
+            'booking_date'          => "required|date|after:today|before_or_equal:{$maxDate}",
+            'check_out_date'        => "nullable|date|after:booking_date|before_or_equal:{$maxDate}",
             'stay_type'             => 'nullable|in:night,hour',
             'hours_count'           => 'required_if:stay_type,hour|nullable|integer|min:1|max:12',
             'hour_start'            => ['required_if:stay_type,hour', 'nullable', 'regex:/^(?:[01]\d|2[0-3]):[0-5]\d$/'],
@@ -301,11 +303,19 @@ class WebTouristPortalController extends WebControllers
             'discount_id'           => 'nullable|integer|exists:discounts,id',
             'discount_code'         => 'nullable|string|max:40',
             'agree_terms'           => 'accepted',
-        ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE);
+        ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE + [
+            'booking_date.after'            => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'check_in_date.after'           => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'booking_date.before_or_equal'  => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_in_date.before_or_equal' => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_out_date.before_or_equal'=> "Check-out cannot be more than 1 year from today (latest date: {$maxDateLabel}).",
+        ]);
 
         if ($message = PaymentMethod::proofError($request, ! $proofLater)) {
             return back()->with('error', $message)->withInput();
         }
+
+        $discountVerification = $this->validateAndStoreDiscountVerification($request);
 
         $ids = array_map('intval', $request->input('units') ?: [$request->accommodation_unit_id]);
         $found = AccommodationUnit::whereIn('id', $ids)->get()->keyBy('id');
@@ -333,7 +343,7 @@ class WebTouristPortalController extends WebControllers
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
                 'card_last_four'   => PaymentMethod::isCard($request->payment_method) ? $request->card_last_four : null,
                 'booking_source'   => 'online',
-            ]);
+            ] + $discountVerification);
         } catch (BookingConflictException $e) {
             return back()->with('error', $e->getMessage())->withInput();
         }
@@ -1167,9 +1177,11 @@ class WebTouristPortalController extends WebControllers
     public function storeSpecialResortBooking(Request $request)
     {
         $proofLater = $this->proofLater($request);
+        $maxDate = \App\Support\BookingRules::maxBookingDateString();
+        $maxDateLabel = \App\Support\BookingRules::maxBookingDateDisplay();
         $request->validate([
-            'check_in_date'    => 'required|date|after_or_equal:today',
-            'check_out_date'   => 'required|date|after:check_in_date',
+            'check_in_date'    => "required|date|after:today|before_or_equal:{$maxDate}",
+            'check_out_date'   => "required|date|after:check_in_date|before_or_equal:{$maxDate}",
             'guests_count'     => 'required|integer|min:1|max:'.\App\Models\CapacitySchedule::visitorCap(),
             'special_requests' => 'nullable|string|max:1000',
             'occasion'         => ['nullable', 'string', 'max:120', function ($attribute, $value, $fail) {
@@ -1182,13 +1194,22 @@ class WebTouristPortalController extends WebControllers
             'activity_people'  => 'nullable|array|max:12',
             'activity_people.*' => 'nullable|integer|min:1|max:500',
             'payment_method'   => PaymentMethod::methodRule(),
+            'discount_id'      => 'nullable|integer|exists:discounts,id',
+            'discount_code'    => 'nullable|string|max:40',
             'agree_terms'      => 'accepted',
-        ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE);
+        ] + PaymentMethod::extraRules($request->input('payment_method'), ! $proofLater), PaymentMethod::proofMessages() + self::TERMS_MESSAGE + [
+            'booking_date.after'            => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'check_in_date.after'           => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'booking_date.before_or_equal'  => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_in_date.before_or_equal' => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_out_date.before_or_equal'=> "Check-out cannot be more than 1 year from today (latest date: {$maxDateLabel}).",
+        ]);
 
         if ($message = PaymentMethod::proofError($request, ! $proofLater)) {
             return back()->with('error', $message)->withInput();
         }
 
+        $discountVerification = $this->validateAndStoreDiscountVerification($request);
         $user = Auth::user();
 
         try {
@@ -1204,7 +1225,7 @@ class WebTouristPortalController extends WebControllers
                 'discount_code'    => $request->input('discount_code') ?: null,
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
                 'card_last_four'   => PaymentMethod::isCard($request->payment_method) ? $request->card_last_four : null,
-            ]);
+            ] + $discountVerification);
         } catch (BookingConflictException $e) {
             return back()->with('error', $e->getMessage())->withInput();
         }
@@ -1397,6 +1418,59 @@ class WebTouristPortalController extends WebControllers
     }
 
     /** Allow GCash QR checkout to defer proof to the auto-generated localhost QR payment page. */
+    private function validateAndStoreDiscountVerification(Request $request): array
+    {
+        if (! \App\Models\Discount::ready()) {
+            return [];
+        }
+
+        $discount = null;
+        if ($request->filled('discount_id')) {
+            $discount = \App\Models\Discount::activeValid()->find((int) $request->input('discount_id'));
+        } elseif ($request->filled('discount_code')) {
+            $code = strtoupper(trim((string) $request->input('discount_code')));
+            $discount = \App\Models\Discount::activeValid()->whereRaw('UPPER(code) = ?', [$code])->first();
+        }
+
+        if (! $discount) {
+            return [];
+        }
+
+        // If this discount requires a promo code, verify the guest entered the matching code.
+        if (! empty($discount->code)) {
+            $entered = strtoupper(trim((string) $request->input('discount_code', '')));
+            if ($entered !== strtoupper((string) $discount->code)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'discount_code' => "Enter the valid promo code to apply {$discount->name}.",
+                ]);
+            }
+        }
+
+        if (! $discount->requires_id) {
+            return [];
+        }
+
+        $validated = $request->validate([
+            'discount_holder_name' => 'required|string|min:2|max:120',
+            'discount_id_number'   => 'required|string|min:2|max:80',
+            'discount_proof_image' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
+        ], [
+            'discount_holder_name.required' => "Enter the ID holder's full name to apply {$discount->name}.",
+            'discount_id_number.required'   => "Enter the valid ID number to apply {$discount->name}.",
+            'discount_proof_image.required' => "Upload a clear photo of the valid ID to apply {$discount->name}.",
+            'discount_proof_image.image'    => 'The discount ID proof must be a valid image (JPG, PNG, or WebP).',
+        ]);
+
+        $path = $request->file('discount_proof_image')->store('discount-proofs', 'public');
+
+        return [
+            'discount_holder_name'         => trim($validated['discount_holder_name']),
+            'discount_id_number'           => trim($validated['discount_id_number']),
+            'discount_proof_path'          => $path,
+            'discount_verification_status' => 'pending',
+        ];
+    }
+
     private function proofLater(Request $request): bool
     {
         return $request->input('payment_method') === 'gcash'

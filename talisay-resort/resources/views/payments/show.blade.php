@@ -60,7 +60,7 @@
 
 <a href="{{ route('payments.index') }}" class="pay-back"><i class="bi bi-arrow-left"></i> Payments</a>
 
-<div class="res-head">
+<div class="res-head pay-detail-head">
     <div>
         <h1 class="detail-title">
             Payment for {{ $booking->reference_no ?? 'booking' }}
@@ -231,6 +231,22 @@
                 <label>Guests</label>
                 <div class="detail-value">{{ $booking->guests_count }} {{ (int) $booking->guests_count === 1 ? 'guest' : 'guests' }}</div>
             </div>
+            @if($booking->discount_holder_name || $booking->discount_id_number || $booking->discount_proof_path)
+            <div class="manual-row manual-row-top">
+                <label>Discount ID</label>
+                <div class="detail-value">
+                    <strong>{{ $booking->discount_label ?: 'Verified Discount' }}</strong>
+                    <span class="manual-hint">
+                        {{ $booking->discount_holder_name ? 'Holder: '.$booking->discount_holder_name : '' }}{{ ($booking->discount_holder_name && $booking->discount_id_number) ? ' · ' : '' }}{{ $booking->discount_id_number ? 'ID #: '.$booking->discount_id_number : '' }}
+                    </span>
+                    @if($booking->discountProofUrl())
+                        <a href="{{ $booking->discountProofUrl() }}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:4px;display:inline-flex;align-items:center;gap:5px;">
+                            <i class="bi bi-person-vcard"></i> View ID proof
+                        </a>
+                    @endif
+                </div>
+            </div>
+            @endif
             <div class="manual-total">
                 <span>Booking total</span>
                 <strong>₱{{ number_format((float) $booking->total_amount, 2) }}</strong>
@@ -395,6 +411,26 @@
             </div>
             @elseif($payment->status === 'pending' && $isCash && ! $canVerify)
             <p class="detail-muted mb-0">You can view this payment. Someone with payment verification access has to record the cash collection.</p>
+            @elseif($payment->status === 'success' && ! $isUnpaidCash && $refundState !== 'due')
+            <div class="pay-verify-state is-good">
+                <i class="bi bi-check-circle-fill"></i>
+                <span>{{ $refundState === 'sent' ? 'Approved · Partial refund recorded' : 'Verified and approved' }}</span>
+            </div>
+            @elseif($payment->status === 'success' && $refundState === 'due')
+            <div class="pay-verify-state is-warn">
+                <i class="bi bi-exclamation-circle-fill"></i>
+                <span>Approved · Refund owed to guest</span>
+            </div>
+            @elseif($payment->status === 'failed')
+            <div class="pay-verify-state is-bad">
+                <i class="bi bi-x-circle-fill"></i>
+                <span>Declined or incomplete</span>
+            </div>
+            @elseif($payment->status === 'refunded')
+            <div class="pay-verify-state {{ $refundState === 'sent' ? 'is-good' : 'is-warn' }}">
+                <i class="bi {{ $refundState === 'sent' ? 'bi-arrow-counterclockwise' : 'bi-exclamation-circle-fill' }}"></i>
+                <span>{{ $refundState === 'sent' ? 'Refund completed' : 'Full refund owed' }}</span>
+            </div>
             @endif
         </section>
 

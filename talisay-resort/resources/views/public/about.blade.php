@@ -13,28 +13,15 @@
 </section>
 
 {{-- Story --}}
-<section class="lp-section lp-about-page lp-reveal" id="story">
-    <div class="lp-split">
-        <div class="lp-split-text">
-            <div class="lp-label">Our story</div>
-            <h2 class="lp-title">A beach stay the way it should be</h2>
-            <p class="lp-copy">{{ $about['story'] }}</p>
-            <div class="lp-stats lp-stats-left">
-                <div class="lp-stat"><strong>{{ $roomCount }}</strong><span>{{ $roomCount === 1 ? 'Room' : 'Rooms' }}</span></div>
-                <div class="lp-stat"><strong>{{ $cottageCount }}</strong><span>{{ $cottageCount === 1 ? 'Cottage' : 'Cottages' }}</span></div>
-                <div class="lp-stat"><strong>{{ $tourScenes->count() }}</strong><span>360° scenes</span></div>
-            </div>
-            <div class="lp-hero-actions">
-                <a class="lp-btn lp-btn-navy" href="{{ route('public.rooms') }}"><i class="bi bi-door-open"></i> See the rooms</a>
-                <a class="lp-btn lp-btn-outline" href="{{ route('public.cottages') }}"><i class="bi bi-house-heart"></i> See the cottages</a>
-            </div>
-        </div>
-        <div class="lp-about-media">
-            @if($tourVideoUrl)
-                <video src="{{ $tourVideoUrl }}" autoplay muted loop playsinline preload="metadata" poster="{{ $bannerImage }}"></video>
-            @else
-                <img src="{{ $bannerImage }}" alt="{{ $resortInfo['name'] }}">
-            @endif
+<section class="lp-section lp-about-page lp-center lp-reveal" id="story">
+    <div style="max-width:860px;margin:0 auto;">
+        <div class="lp-label">Our story</div>
+        <h2 class="lp-title">A beach stay the way it should be</h2>
+        <div class="lp-story-paragraphs" style="display:flex;flex-direction:column;gap:18px;max-width:780px;margin:0 auto;text-align:center;">
+            <p class="lp-copy" style="margin:0;">{{ $about['story'] }}</p>
+            <p class="lp-copy" style="margin:0;">Named after the coastal talisay trees that naturally shade the shoreline of Baybay City, Leyte, {{ $resortInfo['name'] }} began as a peaceful family seaside haven where locals and visiting travelers could gather by calm turquoise waters, listen to the gentle surf, and unwind beneath golden Leyte sunsets.</p>
+            <p class="lp-copy" style="margin:0;">Today, the resort is designed for every kind of coastal getaway — from quiet overnight stays and flexible hourly rests in clean, breezy rooms to sunlit family gatherings in open-air beachfront cottages and exclusive full-resort reservations for reunions, birthdays, and private celebrations.</p>
+            <p class="lp-copy" style="margin:0;">Powered by our Smart Tourism System, planning your trip is effortless from the very start. Walk through the grounds in our interactive 360° virtual tour, check real-time availability, add snorkeling, island hopping, crystal kayaking, or a sunset bonfire to your itinerary, and book online with transparent pricing, verified Senior Citizen, PWD, and Student discounts, and 24/7 AI concierge support.</p>
         </div>
     </div>
 </section>
@@ -72,55 +59,7 @@
     </dialog>
 </section>
 
-@if(($activities ?? collect())->isNotEmpty())
-<section class="lp-section lp-reveal" id="activities" style="padding-top:0;">
-    <div class="lp-center">
-        <div class="lp-label">Activities</div>
-        <h2 class="lp-title">What you can do here</h2>
-        <p class="lp-copy">Arranged at the resort. Ask the front desk to book a slot.</p>
-    </div>
-    <div class="lp-acts">
-        @foreach($activities as $activity)
-            <article class="lp-act">
-                @if($activity->imageUrl())
-                    <img src="{{ $activity->imageUrl() }}" alt="{{ $activity->title }}" loading="lazy">
-                @else
-                    <div class="lp-act-icon"><i class="bi {{ $activity->icon ?: 'bi-water' }}"></i></div>
-                @endif
-                <div class="lp-act-body">
-                    <h3>{{ $activity->title }}</h3>
-                    @if($activity->description)<p>{{ $activity->description }}</p>@endif
-                    <div class="lp-act-meta">
-                        @if($activity->schedule)<span>{{ $activity->schedule }}</span>@endif
-                        @if($activity->price !== null)<strong>₱{{ number_format($activity->price, 0) }}</strong>@endif
-                    </div>
-                    <a class="lp-btn lp-btn-outline" href="{{ route('public.activity', $activity) }}" style="margin-top:12px;"><i class="bi bi-info-circle"></i> View details</a>
-                    @if($activity->is_bookable)
-                        <a class="lp-btn lp-btn-outline" href="{{ route('public.booking', ['activity' => $activity->id]) }}" style="margin-top:12px;">Add to a booking</a>
-                    @endif
-                </div>
-            </article>
-        @endforeach
-    </div>
-</section>
-@endif
 
-{{-- 360 tour callout --}}
-<section class="lp-video lp-video-short" id="tour">
-    @if($tourVideoUrl)
-        <video src="{{ $tourVideoUrl }}" autoplay muted loop playsinline preload="metadata" poster="{{ $bannerImage }}"></video>
-    @else
-        <div class="lp-slide is-active" style="position:absolute;inset:0;background-image:url('{{ $bannerImage }}');opacity:1;transform:none;"></div>
-    @endif
-    <div class="lp-video-overlay">
-        <div class="lp-label">Virtual tour</div>
-        <h2>Look around before you book</h2>
-        <p>Walk the beach, the cottages, and the rooms in 360°. Drag to look around each scene, or let it play on its own.</p>
-        <div class="lp-video-actions">
-            <a class="lp-btn lp-btn-sand" href="{{ route('tour.viewer') }}" target="_blank" rel="noopener"><i class="bi bi-badge-vr"></i> Open the 360° tour</a>
-        </div>
-    </div>
-</section>
 
 @endsection
 
@@ -171,8 +110,58 @@ document.getElementById('galleryView')?.addEventListener('click', (event) => {
         }
     }
 
-    setInterval(refreshGallery, 15000);
+        setInterval(refreshGallery, 15000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshGallery(); });
+
+    // Smoothly rotate which photo appears in the big featured tile every 4.5 seconds.
+    let swapCursor = 1;
+    setInterval(() => {
+        if (document.hidden || document.getElementById('galleryView')?.open) return;
+        const items = Array.from(document.querySelectorAll('#aboutGallery .lp-gallery .lp-gallery-item'));
+        if (items.length < 2) return;
+        const featured = items[0];
+        if (swapCursor >= items.length || swapCursor < 1) swapCursor = 1;
+        const partner = items[swapCursor++];
+
+        const fImg = featured.querySelector('img');
+        const pImg = partner.querySelector('img');
+        if (!fImg || !pImg) return;
+
+        featured.classList.add('is-swapping');
+        partner.classList.add('is-swapping');
+
+        setTimeout(() => {
+            const snap = {
+                src: featured.dataset.src || fImg.src,
+                title: featured.dataset.title || '',
+                caption: featured.dataset.caption || '',
+                alt: fImg.alt || 'Resort view',
+                capHtml: featured.querySelector('.lp-gallery-cap')?.outerHTML || '',
+            };
+            const pCapHtml = partner.querySelector('.lp-gallery-cap')?.outerHTML || '';
+
+            featured.dataset.src = partner.dataset.src || pImg.src;
+            featured.dataset.title = partner.dataset.title || '';
+            featured.dataset.caption = partner.dataset.caption || '';
+            fImg.src = featured.dataset.src;
+            fImg.alt = pImg.alt || 'Resort view';
+            featured.querySelector('.lp-gallery-cap')?.remove();
+            if (pCapHtml) featured.insertAdjacentHTML('beforeend', pCapHtml);
+
+            partner.dataset.src = snap.src;
+            partner.dataset.title = snap.title;
+            partner.dataset.caption = snap.caption;
+            pImg.src = snap.src;
+            pImg.alt = snap.alt;
+            partner.querySelector('.lp-gallery-cap')?.remove();
+            if (snap.capHtml) partner.insertAdjacentHTML('beforeend', snap.capHtml);
+
+            requestAnimationFrame(() => {
+                featured.classList.remove('is-swapping');
+                partner.classList.remove('is-swapping');
+            });
+        }, 420);
+    }, 4500);
 })();
 </script>
 @endpush

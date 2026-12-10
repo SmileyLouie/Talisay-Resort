@@ -231,13 +231,13 @@ class SystemSettingsUserAccountsTest extends TestCase
 
         $this->actingAs($admin)->get(route('settings.index', ['tab' => 'policies']))
             ->assertOk()->assertSee('name="settings[full_refund_hours]"', false)->assertSee('name="settings[resort_policies]"', false);
-        $this->actingAs($admin)->get(route('settings.index', ['tab' => 'hours']))
+        $this->actingAs($admin)->get(route('utilities.index', ['tab' => 'hours']))
             ->assertOk()->assertSee('name="settings[closing_time]"', false)->assertSee('name="settings[daily_visitor_cap]"', false);
         $this->actingAs($admin)->get(route('maintenance.section', 'resort'))
-            ->assertRedirect(route('settings.index', ['tab' => 'resort']));
+            ->assertRedirect(route('utilities.index', ['tab' => 'resort']));
         $this->actingAs($admin)->get(route('maintenance.section', 'rules'))
-            ->assertRedirect(route('settings.index', ['tab' => 'property']));
-        $this->actingAs($admin)->get(route('settings.index', ['tab' => 'resort']))
+            ->assertRedirect(route('utilities.index', ['tab' => 'property']));
+        $this->actingAs($admin)->get(route('utilities.index', ['tab' => 'resort']))
             ->assertOk()->assertSee('name="settings[public_hotline]"', false)->assertSee('name="settings[about_mission]"', false);
 
         $this->actingAs($admin)->put(route('settings.save'), ['settings' => [

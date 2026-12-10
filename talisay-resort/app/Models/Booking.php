@@ -53,6 +53,10 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'discount_amount',
     'discount_id',
     'discount_label',
+    'discount_holder_name',
+    'discount_id_number',
+    'discount_proof_path',
+    'discount_verification_status',
     'taxable_amount',
     'tax_amount',
     'tax_registration_type',
@@ -206,6 +210,15 @@ class Booking extends Model
         return preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $value)
             ? $value
             : \App\Support\BookingRules::checkOutTime();
+    }
+
+    public function discountProofUrl(): ?string
+    {
+        if (! $this->discount_proof_path) {
+            return null;
+        }
+
+        return \Illuminate\Support\Facades\Storage::disk('public')->url($this->discount_proof_path);
     }
 
     public function allocations()
@@ -462,6 +475,46 @@ class Booking extends Model
         }
 
         return [$in->format('Y-m-d'), $out->format('Y-m-d'), (int) $in->diffInDays($out)];
+    }
+
+    /**
+     * Extract adults and children counts from the booking's party note,
+     * falling back to guests_count adults and 0 children.
+     *
+     * @return array{adults: int, children: int}
+     */
+    public function partyBreakdown(): array
+    {
+        $text = (string) ($this->special_requests ?? '');
+        if (preg_match('/Party:\s*(\d+)\s*adults?(?:,\s*(\d+)\s*child(?:ren)?)?/i', $text, $m)) {
+            $adults = max(1, (int) $m[1]);
+            $children = isset($m[2]) ? max(0, (int) $m[2]) : 0;
+
+            return ['adults' => $adults, 'children' => $children];
+        }
+
+        return [
+            'adults' => max(1, (int) ($this->guests_count ?: 1)),
+            'children' => 0,
+        ];
+    }
+
+    public static function stripPartyPrefix(?string $notes): string
+    {
+        $cleaned = preg_replace('/^Party:\s*\d+\s*adults?(?:,\s*\d+\s*child(?:ren)?)?\.?\s*/i', '', trim((string) ($notes ?? '')));
+
+        return trim((string) $cleaned);
+    }
+
+    public static function applyPartyToNotes(?string $notes, int $adults, int $children): string
+    {
+        $adults = max(1, $adults);
+        $children = max(0, $children);
+        $party = $adults.' '.($adults === 1 ? 'adult' : 'adults')
+            .($children > 0 ? ', '.$children.' '.($children === 1 ? 'child' : 'children') : '');
+        $rest = self::stripPartyPrefix($notes);
+
+        return mb_substr(trim('Party: '.$party.'.'.($rest !== '' ? ' '.$rest : '')), 0, 1000);
     }
 
     /**
@@ -782,17 +835,16 @@ class Booking extends Model
                 $q->where(fn ($inner) => $inner->whereNotNull('check_in_date')->whereDate('check_out_date', '>', $today))
                   ->orWhere(fn ($inner) => $inner->whereNull('check_in_date')->whereDate('booking_date', '>=', $today));
             })
-            ->get(['check_in_date', 'check_out_date', 'booking_date'])
+            ->get(['id', 'check_in_date', 'check_out_date', 'booking_date'])
             ->map(function ($b) {
                 if ($b->check_in_date) {
-                    return ['check_in' => $b->check_in_date->format('Y-m-d'), 'check_out' => $b->check_out_date->format('Y-m-d')];
+                    return ['booking_id' => (int) $b->id, 'check_in' => $b->check_in_date->format('Y-m-d'), 'check_out' => $b->check_out_date->format('Y-m-d')];
                 }
                 $day = \Carbon\Carbon::parse($b->booking_date);
 
-                return ['check_in' => $day->format('Y-m-d'), 'check_out' => $day->copy()->addDay()->format('Y-m-d')];
+                return ['booking_id' => (int) $b->id, 'check_in' => $day->format('Y-m-d'), 'check_out' => $day->copy()->addDay()->format('Y-m-d')];
             })
             ->filter(fn ($range) => $range['check_out'] > $range['check_in'])
-            ->unique(fn ($range) => $range['check_in'].'|'.$range['check_out'])
             ->values()
             ->all();
     }
@@ -820,6 +872,7 @@ class Booking extends Model
                 $start = $b->check_in_date ? $b->check_in_date->format('Y-m-d') : $b->booking_date->format('Y-m-d');
                 $end = $b->check_out_date ? $b->check_out_date->format('Y-m-d') : \Carbon\Carbon::parse($start)->addDay()->format('Y-m-d');
                 return [
+                    'booking_id'  => (int) $b->id,
                     'check_in'    => $start,
                     'check_out'   => $end,
                     'ref'         => $b->reference_no,
@@ -847,7 +900,25 @@ class Booking extends Model
                 'status'    => 'extension_hold',
             ]);
 
-        return $booked->concat($extensionHolds)->values()->toArray();
+        $blocks = collect();
+        $unitModel = AccommodationUnit::find($unitId);
+        if ($unitModel && $unitModel->hasScheduledUnavailability()) {
+            $uFrom = $unitModel->unavailable_from->copy()->startOfDay();
+            $uUntil = $unitModel->unavailableUntilDate();
+            if ($uUntil && $uUntil->gte(now()->startOfDay())) {
+                $blocks->push([
+                    'check_in'  => $uFrom->format('Y-m-d'),
+                    'check_out' => $uUntil->copy()->addDay()->format('Y-m-d'),
+                    'ref'       => null,
+                    'type'      => 'unavailable_block',
+                    'hourly'    => false,
+                    'status'    => $unitModel->status ?: 'unavailable',
+                    'reason'    => $unitModel->status_reason ?: 'Scheduled unavailable by management.',
+                ]);
+            }
+        }
+
+        return $booked->concat($extensionHolds)->concat($blocks)->values()->toArray();
     }
 
     /**
@@ -863,9 +934,8 @@ class Booking extends Model
             ->whereNotNull('check_in_date')
             ->whereDate('check_out_date', '>=', now()->format('Y-m-d'))
             ->orderBy('check_in_date')
-            ->get(['check_in_date', 'check_out_date'])
-            ->map(fn ($b) => ['check_in' => $b->check_in_date->format('Y-m-d'), 'check_out' => $b->check_out_date->format('Y-m-d')])
-            ->unique(fn ($range) => $range['check_in'].'|'.$range['check_out'])
+            ->get(['id', 'check_in_date', 'check_out_date'])
+            ->map(fn ($b) => ['booking_id' => (int) $b->id, 'check_in' => $b->check_in_date->format('Y-m-d'), 'check_out' => $b->check_out_date->format('Y-m-d')])
             ->values()
             ->all();
     }

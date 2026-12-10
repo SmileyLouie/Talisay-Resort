@@ -189,6 +189,28 @@ class BookingRules
         return max(1, (int) SystemSetting::get('min_nights', 1));
     }
 
+    /** Longest stay allowed for a single reservation (1 year / 365 nights). */
+    public static function maxStayNights(): int
+    {
+        return 365;
+    }
+
+    /** Furthest date any reservation can be booked or checked out (1 year from today). */
+    public static function maxBookingDate(): Carbon
+    {
+        return now()->startOfDay()->addYear();
+    }
+
+    public static function maxBookingDateString(): string
+    {
+        return self::maxBookingDate()->format('Y-m-d');
+    }
+
+    public static function maxBookingDateDisplay(): string
+    {
+        return self::maxBookingDate()->format('m/d/Y');
+    }
+
     public static function hourlyStaysEnabled(): bool
     {
         return (string) SystemSetting::get('hourly_stays_enabled', '1') !== '0';

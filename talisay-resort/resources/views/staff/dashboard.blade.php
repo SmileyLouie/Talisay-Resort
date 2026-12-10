@@ -41,6 +41,9 @@
         @if($staff->hasModuleAccess('payments'))
             <a href="{{ route('payments.index') }}" class="rpt-chip"><i class="bi bi-credit-card"></i> Payments</a>
         @endif
+        @if($staff->hasModuleAccess('activities'))
+            <a href="{{ route('activities.manage') }}" class="rpt-chip"><i class="bi bi-water"></i> Activities</a>
+        @endif
     </div>
 </div>
 
@@ -310,7 +313,17 @@
                         @if($p->guestReference())
                             <div class="res-note font-monospace">Ref: {{ $p->guestReference() }}</div>
                         @endif
-                        @if(!$p->proofUrl() && !$p->guestReference())
+                        @if($p->booking?->discountProofUrl())
+                            <div class="mt-1">
+                                <a href="{{ $p->booking->discountProofUrl() }}" target="_blank" rel="noopener" class="pay-link">
+                                    <i class="bi bi-person-vcard"></i> View discount ID
+                                </a>
+                                @if($p->booking->discount_holder_name || $p->booking->discount_id_number)
+                                    <span class="res-note">({{ trim(($p->booking->discount_holder_name ?? '').' '.($p->booking->discount_id_number ? '#'.$p->booking->discount_id_number : '')) }})</span>
+                                @endif
+                            </div>
+                        @endif
+                        @if(!$p->proofUrl() && !$p->guestReference() && !$p->booking?->discountProofUrl())
                             <span class="text-slate-400">Waiting for guest proof</span>
                         @endif
                     </td>
@@ -361,12 +374,15 @@
 
     <div class="unit-stats unit-stats-variants">
         @foreach($units as $unit)
+        @php
+            $uStatus = $unit->availabilityStatus();
+            $uStatusText = $uStatus === 'maintenance' ? 'Under Maintenance' : ($uStatus === 'unavailable' ? 'Unavailable' : 'Available');
+            $uStatusClass = $uStatus === 'available' ? 'text-emerald-600' : ($uStatus === 'maintenance' ? 'text-amber-600' : 'text-rose-600');
+        @endphp
         <div>
-            <span>#{{ $unit->unit_number }}</span>
-            <strong style="font-size:1rem;">{{ $unit->name }}</strong>
-            <em class="{{ $unit->is_available ? 'text-emerald-600' : 'text-rose-600' }}">
-                {{ $unit->is_available ? 'Available' : 'Occupied / maint' }}
-            </em>
+            <span>{{ $unit->unit_number }}</span>
+            <strong style="font-size:1rem;">{{ $unit->variant_label ?: ucfirst($unit->unit_type) }}</strong>
+            <em class="{{ $uStatusClass }}">{{ $uStatusText }}</em>
         </div>
         @endforeach
     </div>

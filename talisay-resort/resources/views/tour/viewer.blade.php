@@ -614,6 +614,40 @@
             .vt-btn.is-primary { width: auto; padding: 0 14px; }
             .vt-btn.is-primary .vt-btn-label { display: inline; }
         }
+
+        /* Unified client-site banner & coastal polish */
+        .lp-banner-tour { min-height: 360px; height: 360px; padding-bottom: 24px; }
+        .vt-banner-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+        .vt-dock-wrap { margin: -28px auto 0; }
+        .vt-dock {
+            border-radius: 20px;
+            padding: 12px 16px;
+            border: 1px solid #dceaf4;
+            box-shadow: 0 20px 44px rgba(8, 47, 73, 0.12);
+        }
+        .vt-scenes-head h2 { color: var(--tbr-navy-deep, #082f49) !important; font-family: 'Playfair Display', Georgia, serif; }
+        .vt-scenes-head p { color: #52657a !important; }
+        .vt-scene {
+            background: #fff !important;
+            border: 1px solid #dceaf4 !important;
+            box-shadow: 0 10px 26px rgba(8, 47, 73, .06);
+            transition: transform .22s ease, box-shadow .22s ease, border-color .22s ease;
+        }
+        .vt-scene:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 16px 36px rgba(8, 47, 73, .12);
+            border-color: #7dd3fc !important;
+        }
+        .vt-scene.is-active {
+            border-color: #0284c7 !important;
+            box-shadow: 0 14px 34px rgba(2, 132, 199, .18);
+        }
+        .vt-scene-body strong { color: #082f49 !important; }
+        .vt-scene.is-active .vt-scene-body strong { color: #0284c7 !important; }
+        .vt-scene-body span { color: #52657a !important; }
+        .vt-foot { border-top: 1px solid #e2eef6; background: #fff; }
+        .vt-foot-inner strong { color: #082f49; }
+        .vt-foot-inner a { color: #0284c7; }
 </style>
 @endpush
 
@@ -635,21 +669,11 @@
         $directionsUrl = 'https://www.google.com/maps/dir/?api=1&destination=10.5807,124.7656';
     @endphp
 
-    <section class="vt-hero">
-        <div class="vt-hero-inner">
-            <div class="vt-toolbar-copy">
-                <div class="vt-hero-eyebrow">360° Virtual Tour</div>
-                <h1>Explore Talisay Beach Resort</h1>
-                <p>Walk the beachfront in 360°, explore the interactive satellite map, or watch the resort walkthrough video.</p>
-            </div>
-            <div class="vt-actions">
-                <a href="{{ $directionsUrl }}" target="_blank" rel="noopener" class="vt-btn is-hero-ghost" title="Get directions in Google Maps">
-                    <i class="bi bi-signpost-2"></i><span class="vt-btn-label">Directions</span>
-                </a>
-                <a href="{{ route('public.booking') }}" class="vt-btn is-primary" data-book>
-                    <i class="bi bi-calendar-check"></i><span class="vt-btn-label">Book a stay</span>
-                </a>
-            </div>
+    <section class="lp-banner lp-banner-tour" style="background-image:url('/images/hero-landing.jpg')">
+        <div class="lp-banner-box lp-reveal is-in">
+            <div class="lp-eyebrow">360° Virtual Tour · {{ $resortInfo['address'] }}</div>
+            <h1>Explore {{ $resortInfo['name'] }}</h1>
+            <p>Walk the beachfront in 360°, explore the interactive satellite map, or watch the resort walkthrough video.</p>
         </div>
     </section>
 

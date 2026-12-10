@@ -420,6 +420,41 @@
                 <div class="fm-alert-error">{{ $errors->first() }}</div>
             @endif
 
+            @if($section === 'amenities')
+            @php
+                $amenityTab = request()->query('type', 'all');
+                if (! in_array($amenityTab, ['all', 'room', 'cottage'], true)) {
+                    $amenityTab = 'all';
+                }
+                $roomAmenityCount = $rows->filter(fn ($r) => in_array($r->applies_to ?? 'both', ['room', 'both'], true))->count();
+                $cottageAmenityCount = $rows->filter(fn ($r) => in_array($r->applies_to ?? 'both', ['cottage', 'both'], true))->count();
+                $displayRows = match ($amenityTab) {
+                    'room' => $rows->filter(fn ($r) => in_array($r->applies_to ?? 'both', ['room', 'both'], true))->values(),
+                    'cottage' => $rows->filter(fn ($r) => in_array($r->applies_to ?? 'both', ['cottage', 'both'], true))->values(),
+                    default => $rows,
+                };
+            @endphp
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+                <a href="{{ route('maintenance.section', ['section' => 'amenities']) }}"
+                   class="btn-secondary-clean text-xs no-underline {{ $amenityTab === 'all' ? 'is-active' : '' }}"
+                   style="width:auto;{{ $amenityTab === 'all' ? 'background:#0284c7;color:#fff;border-color:#0284c7;' : '' }}">
+                    {{ __('All amenities') }} ({{ $rows->count() }})
+                </a>
+                <a href="{{ route('maintenance.section', ['section' => 'amenities', 'type' => 'room']) }}"
+                   class="btn-secondary-clean text-xs no-underline {{ $amenityTab === 'room' ? 'is-active' : '' }}"
+                   style="width:auto;{{ $amenityTab === 'room' ? 'background:#0284c7;color:#fff;border-color:#0284c7;' : '' }}">
+                    <i class="bi bi-door-closed me-1"></i>{{ __('Room amenities') }} ({{ $roomAmenityCount }})
+                </a>
+                <a href="{{ route('maintenance.section', ['section' => 'amenities', 'type' => 'cottage']) }}"
+                   class="btn-secondary-clean text-xs no-underline {{ $amenityTab === 'cottage' ? 'is-active' : '' }}"
+                   style="width:auto;{{ $amenityTab === 'cottage' ? 'background:#0284c7;color:#fff;border-color:#0284c7;' : '' }}">
+                    <i class="bi bi-house-door me-1"></i>{{ __('Cottage amenities') }} ({{ $cottageAmenityCount }})
+                </a>
+            </div>
+            @else
+                @php $displayRows = $rows; @endphp
+            @endif
+
             <div class="fm-table-wrap">
                 <div class="table-responsive">
                     <table class="table-clean">
@@ -440,6 +475,7 @@
                                     <th></th>
                                 @elseif($section === 'amenities')
                                     <th>Amenity</th>
+                                    <th>Applies to</th>
                                     <th>Status</th>
                                     <th></th>
                                 @else
@@ -450,7 +486,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @forelse($rows as $row)
+                            @forelse($displayRows as $row)
                             <tr>
                                 @if($section === 'variants')
                                     <td><strong>{{ $row->label }}</strong></td>
@@ -484,6 +520,7 @@
                                     <td><span class="{{ $row->is_active ? 'fm-status-on' : 'fm-status-off' }}">{{ $row->is_active ? 'Active' : 'Inactive' }}</span></td>
                                 @elseif($section === 'amenities')
                                     <td><strong>{{ $row->name }}</strong></td>
+                                    <td>{{ ($row->applies_to ?? 'both') === 'room' ? 'Rooms only' : (($row->applies_to ?? 'both') === 'cottage' ? 'Cottages only' : 'Rooms and cottages') }}</td>
                                     <td><span class="{{ $row->is_active ? 'fm-status-on' : 'fm-status-off' }}">{{ $row->is_active ? 'Active' : 'Hidden' }}</span></td>
                                 @else
                                     <td><strong>{{ $row->name ?? $row->keyword ?? $row->title ?? 'Item' }}</strong></td>

@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ asset('vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
-    <link rel="stylesheet" href="{{ asset('css/client-resort.css') }}?v=40">
+    <link rel="stylesheet" href="{{ asset('css/client-resort.css') }}?v=60">
 
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -103,6 +103,23 @@
         const interval = Number(slider.dataset.interval) || 5000;
         let index = 0, timer = null;
         const dots = [];
+        const splitWrap = slider.closest('.lp-split');
+        const pills = splitWrap ? Array.from(splitWrap.querySelectorAll('.lp-unit-list [data-slide-key]')) : [];
+        const syncPills = () => {
+            if (!pills.length) return;
+            const activeKey = items[index]?.dataset.slideKey || '';
+            pills.forEach(p => p.classList.toggle('is-active', activeKey !== '' && p.dataset.slideKey === activeKey));
+        };
+        pills.forEach(p => {
+            const go = () => {
+                const target = items.findIndex(it => it.dataset.slideKey === p.dataset.slideKey);
+                if (target >= 0) { show(target); restart(); }
+            };
+            p.addEventListener('click', go);
+            p.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
+            });
+        });
         if (dotsWrap && items.length > 1) {
             items.forEach((_, i) => {
                 const b = document.createElement('button');
@@ -129,6 +146,7 @@
                 active ? playVideo(it) : pauseVideo(it);
             });
             dots.forEach((d, i) => d.classList.toggle('is-active', i === index));
+            syncPills();
         };
         const restart = () => {
             clearInterval(timer);
@@ -143,7 +161,8 @@
                 entries.forEach(e => { if (e.isIntersecting) { show(index); restart(); } else { clearInterval(timer); pauseVideo(items[index]); } });
             }, { threshold: .25 }).observe(slider);
         } else {
-            show(0); restart();
+            show(0);
+        syncPills(); restart();
         }
     });
 })();
@@ -229,5 +248,6 @@
 @include('partials.live-refresh')
 @stack('scripts')
 
+@include('partials.auto-hero-slides')
 </body>
 </html>

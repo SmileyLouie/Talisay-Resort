@@ -298,7 +298,7 @@ class CapstoneRevisionsTest extends TestCase
                     'child_free_max_age' => 6,
                 ],
             ])
-            ->assertRedirect(route('settings.index', ['tab' => 'property']));
+            ->assertRedirect(route('utilities.index', ['tab' => 'property']));
 
         $this->assertEquals(6, BookingRules::childFreeMaxAge());
         $this->assertStringContainsString('6 years old and below', BookingRules::childFreePolicyText());
@@ -316,7 +316,7 @@ class CapstoneRevisionsTest extends TestCase
                     'down_payment_policy_rules' => "Minimum {percent}% downpayment is required.\nBalance must be paid upon arrival.",
                 ],
             ])
-            ->assertRedirect(route('settings.index', ['tab' => 'downpayment']));
+            ->assertRedirect(route('utilities.index', ['tab' => 'downpayment']));
 
         $this->get('/terms')
             ->assertOk()
@@ -329,7 +329,7 @@ class CapstoneRevisionsTest extends TestCase
             ->get('/payments')
             ->assertOk()
             ->assertSee('Talisay Downpayment Policy')
-            ->assertSee('Edit in Settings');
+            ->assertSee('Edit in Utilities');
 
         $this->actingAs($admin)
             ->post(route('activities.store'), [
@@ -361,5 +361,261 @@ class CapstoneRevisionsTest extends TestCase
             ->assertRedirect(route('activities.manage'));
 
         $this->assertNull(ResortActivity::find($activity->id));
+    }
+
+    public function test_merged_vat_discounts_page_and_full_system_calculations(): void
+    {
+        $admin = $this->adminUser();
+        $tourist = $this->touristUser();
+
+        TaxConfiguration::create([
+            'tax_name' => 'VAT',
+            'registration_type' => TaxConfiguration::TYPE_VAT,
+            'vat_rate' => 12.00,
+            'pricing_method' => TaxConfiguration::METHOD_INCLUSIVE,
+            'is_active' => true,
+            'effective_from' => now()->toDateString(),
+        ]);
+
+        $fixedDisc = Discount::create([
+            'name' => 'Promo 500 Off',
+            'code' => 'PROMO500',
+            'type' => 'fixed',
+            'value' => 500,
+            'applies_to' => 'all',
+            'min_amount' => 2000,
+            'is_active' => true,
+        ]);
+
+        $pctDisc = Discount::create([
+            'name' => 'Senior 20%',
+            'code' => 'SC20',
+            'type' => 'percent',
+            'value' => 20,
+            'applies_to' => 'all',
+            'min_amount' => 0,
+            'is_active' => true,
+        ]);
+
+        // 1. Both /file-maintenance/vat and /file-maintenance/discounts render the merged VAT / Tax & Discounts page
+        $this->actingAs($admin)
+            ->get('/file-maintenance/vat')
+            ->assertOk()
+            ->assertSee('VAT / Tax &amp; Discounts', false)
+            ->assertSee('Promo 500 Off')
+            ->assertSee('Senior 20%');
+
+        $this->actingAs($admin)
+            ->get('/file-maintenance/discounts')
+            ->assertOk()
+            ->assertSee('VAT / Tax &amp; Discounts', false)
+            ->assertSee('Promo 500 Off');
+
+        // 2. Multi-unit group booking with fixed ₱500 discount allocates ₱500 once (never double-counted)
+        $u1 = $this->makeUnit(['unit_number' => 'Room A', 'price_per_night' => 1500]);
+        $u2 = $this->makeUnit(['unit_number' => 'Room B', 'price_per_night' => 1500]);
+        $checkIn = now()->addDays(10)->toDateString();
+        $checkOut = now()->addDays(11)->toDateString();
+
+        $group = app(BookingService::class)->createGroup([$u1, $u2], [
+            'check_in' => $checkIn,
+            'check_out' => $checkOut,
+            'guests_count' => 2,
+            'adults' => 2,
+            'children' => 0,
+            'user_id' => $tourist->id,
+            'payment_method' => 'cash',
+            'discount_id' => $fixedDisc->id,
+            'status' => Booking::STATUS_PAID,
+            'booking_source' => 'manual',
+        ]);
+
+        $this->assertCount(2, $group);
+        $totalDiscount = round($group[0]->discount_amount + $group[1]->discount_amount, 2);
+        $totalGrand = round($group[0]->total_amount + $group[1]->total_amount, 2);
+        $totalTaxable = round($group[0]->taxable_amount + $group[1]->taxable_amount, 2);
+        $totalVat = round($group[0]->tax_amount + $group[1]->tax_amount, 2);
+
+        $this->assertEquals(500.00, $totalDiscount);
+        $this->assertEquals(2500.00, $totalGrand);
+        $this->assertEquals(2500.00, round($totalTaxable + $totalVat, 2));
+
+        // 3. Exclusive booking with 20% discount + 12% VAT-inclusive
+        $exIn = now()->addDays(20)->toDateString();
+        $exOut = now()->addDays(21)->toDateString();
+        $exBooking = app(BookingService::class)->createSpecialResort([
+            'check_in' => $exIn,
+            'check_out' => $exOut,
+            'guests_count' => 10,
+            'user_id' => $tourist->id,
+            'payment_method' => 'cash',
+            'discount_id' => $pctDisc->id,
+        ]);
+
+        $exSub = (float) $exBooking->subtotal_amount;
+        $this->assertEquals($pctDisc->id, $exBooking->discount_id);
+        $this->assertEquals(round($exSub * 0.20, 2), (float) $exBooking->discount_amount);
+        $this->assertEquals(round($exSub * 0.80, 2), (float) $exBooking->total_amount);
+        $this->assertEquals((float) $exBooking->total_amount, round((float) $exBooking->taxable_amount + (float) $exBooking->tax_amount, 2));
+    }
+
+    public function test_utilities_menu_holds_property_tabs_and_settings_keeps_the_rest(): void
+    {
+        $admin = $this->adminUser();
+
+        foreach (['resort', 'property', 'downpayment', 'hours', 'arrivals', 'holds'] as $tab) {
+            // Old Settings links now open the same tab under Utilities.
+            $this->actingAs($admin)
+                ->get(route('settings.index', ['tab' => $tab]))
+                ->assertRedirect(route('utilities.index', ['tab' => $tab]));
+
+            $this->actingAs($admin)
+                ->get(route('utilities.index', ['tab' => $tab]))
+                ->assertOk()
+                ->assertSee('utSidebarMenu', false)
+                ->assertSee('href="'.route('utilities.index', ['tab' => $tab]).'" class="sidebar-sublink active', false);
+        }
+
+        // Settings no longer lists the moved tabs.
+        $html = $this->actingAs($admin)->get(route('settings.index'))->assertOk()->getContent();
+        $this->assertStringContainsString('name="settings[ui_locale]"', $html);
+        foreach (['resort', 'property', 'downpayment', 'hours', 'arrivals', 'holds'] as $tab) {
+            $this->assertStringNotContainsString('href="'.route('settings.index', ['tab' => $tab]).'"', $html);
+        }
+        $this->actingAs($admin)->get(route('settings.index', ['tab' => 'policies']))->assertOk();
+
+        // Saving a Utilities tab returns to Utilities.
+        $this->actingAs($admin)
+            ->put(route('settings.save'), ['tab' => 'hours', 'settings' => ['opening_time' => '06:00', 'closing_time' => '22:00']])
+            ->assertRedirect(route('utilities.index', ['tab' => 'hours']));
+    }
+
+    public function test_utilities_downpayment_changes_propagate_live_across_system(): void
+    {
+        $admin = $this->adminUser();
+
+        // 1. Update downpayment percentage to 30% in Utilities
+        $this->actingAs($admin)
+            ->put(route('settings.save'), [
+                'tab' => 'downpayment',
+                'settings' => [
+                    'down_payment_required' => '1',
+                    'down_payment_percent' => '30',
+                    'down_payment_policy_title' => 'Talisay 30% Policy',
+                    'down_payment_policy_notice' => 'Pay {percent}% now to confirm.',
+                ],
+            ])
+            ->assertRedirect(route('utilities.index', ['tab' => 'downpayment']));
+
+        // Live availability API reflects 30% immediately
+        $this->getJson(route('public.booking.availability'))
+            ->assertOk()
+            ->assertJsonPath('policy.down_payment_enabled', true)
+            ->assertJsonPath('policy.down_payment_percent', 30)
+            ->assertJsonPath('policy.down_payment_title', 'Talisay 30% Policy')
+            ->assertJsonPath('policy.down_payment_notice', 'Pay 30% now to confirm.');
+
+        // PriceBreakdownService calculates 30% downpayment (₱600 due, ₱1,400 balance on ₱2,000)
+        $pb = app(PriceBreakdownService::class)->calculate([
+            ['category' => 'accommodation', 'description' => 'Room 1', 'quantity' => 1, 'unit_price' => 2000],
+        ], null, ['payment_method' => 'gcash', 'payment_plan' => 'down']);
+        $this->assertEquals(30, $pb->payment['down_payment_percent']);
+        $this->assertEquals(600.00, $pb->payment['amount_due']);
+        $this->assertEquals(1400.00, $pb->payment['remaining_balance']);
+
+        // Terms page reflects 30% immediately
+        $this->get('/terms')->assertOk()->assertSee('Pay 30% now to confirm.');
+
+        // 2. Disable downpayment in Utilities -> live API immediately disables it
+        $this->actingAs($admin)
+            ->put(route('settings.save'), [
+                'tab' => 'downpayment',
+                'settings' => [
+                    'down_payment_required' => '0',
+                    'down_payment_percent' => '30',
+                ],
+            ])
+            ->assertRedirect(route('utilities.index', ['tab' => 'downpayment']));
+
+        $this->getJson(route('public.booking.availability'))
+            ->assertOk()
+            ->assertJsonPath('policy.down_payment_enabled', false)
+            ->assertJsonPath('policy.down_payment_percent', 0);
+    }
+
+    public function test_unit_scheduled_unavailability_reschedule_and_calendar_endpoint(): void
+    {
+        $admin = $this->adminUser();
+        $tourist = $this->touristUser();
+        $unit = $this->makeUnit(['unit_number' => 'Room Cal 1']);
+
+        $bookedIn = now()->addDays(5)->toDateString();
+        $bookedOut = now()->addDays(7)->toDateString();
+        $booking = app(BookingService::class)->createRegular([
+            'unit' => $unit,
+            'check_in' => $bookedIn,
+            'check_out' => $bookedOut,
+            'guests_count' => 2,
+            'adults' => 2,
+            'children' => 0,
+            'user_id' => $tourist->id,
+            'payment_method' => 'cash',
+            'status' => Booking::STATUS_PAID,
+            'booking_source' => 'online',
+        ]);
+
+        // 1. Scheduling unavailability on overlapping dates is blocked
+        $this->actingAs($admin)
+            ->post(route('accommodations.toggle-availability', $unit), [
+                'status' => 'under_maintenance',
+                'unavailable_mode' => 'scheduled',
+                'unavailable_from' => $bookedIn,
+                'unavailable_until' => $bookedIn,
+                'status_reason' => 'AC servicing',
+            ])
+            ->assertSessionHas('error');
+
+        // 2. Scheduling unavailability on open dates succeeds even though another booking exists
+        $blockFrom = now()->addDays(12)->toDateString();
+        $blockUntil = now()->addDays(13)->toDateString();
+        $this->actingAs($admin)
+            ->post(route('accommodations.toggle-availability', $unit), [
+                'status' => 'unavailable',
+                'unavailable_mode' => 'scheduled',
+                'unavailable_from' => $blockFrom,
+                'unavailable_until' => $blockUntil,
+                'status_reason' => 'Deep cleaning & repainting',
+            ])
+            ->assertSessionHas('success');
+
+        $unit->refresh();
+        $this->assertTrue($unit->is_available);
+        $this->assertEquals($blockFrom, $unit->unavailable_from->toDateString());
+        $this->assertEquals($blockUntil, $unit->unavailable_until->toDateString());
+
+        // 3. Calendar schedule JSON returns both the booking details (guest + kind) and unavailable block
+        $this->actingAs($admin)
+            ->getJson(route('accommodations.schedule', $unit))
+            ->assertOk()
+            ->assertJsonPath('bookings.0.reference_no', $booking->reference_no)
+            ->assertJsonPath('bookings.0.guest_name', $tourist->name)
+            ->assertJsonPath('bookings.0.kind', 'Nightly')
+            ->assertJsonPath('unavailable_block.from', $blockFrom)
+            ->assertJsonPath('unavailable_block.until', $blockUntil);
+
+        // 4. Booking on scheduled unavailable dates is rejected, while other dates remain open
+        $this->expectException(\App\Exceptions\BookingConflictException::class);
+        app(BookingService::class)->createRegular([
+            'unit' => $unit,
+            'check_in' => $blockFrom,
+            'check_out' => now()->addDays(14)->toDateString(),
+            'guests_count' => 2,
+            'adults' => 2,
+            'children' => 0,
+            'user_id' => $tourist->id,
+            'payment_method' => 'cash',
+            'status' => Booking::STATUS_PAID,
+            'booking_source' => 'online',
+        ]);
     }
 }

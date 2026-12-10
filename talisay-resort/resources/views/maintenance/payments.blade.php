@@ -32,7 +32,7 @@
         <p class="fm-lead mb-0">{{ __('Guests pay online with Card, GCash, or GoTyme. Edit each method in the table below.') }}</p>
     </div>
     <div class="res-head-actions">
-        <a href="{{ route('settings.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
+        <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
             <i class="bi bi-shield-check"></i>
             <span>{{ __('Edit Downpayment Policy') }}</span>
         </a>
@@ -50,8 +50,8 @@
         </div>
         <div class="text-slate-700">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</div>
     </div>
-    <a href="{{ route('settings.index', ['tab' => 'downpayment']) }}" class="font-bold text-sky-700 hover:text-sky-900 no-underline whitespace-nowrap">
-        <i class="bi bi-gear me-1"></i>{{ __('Edit in Settings') }}
+    <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="font-bold text-sky-700 hover:text-sky-900 no-underline whitespace-nowrap">
+        <i class="bi bi-gear me-1"></i>{{ __('Edit in Utilities') }}
     </a>
 </div>
 

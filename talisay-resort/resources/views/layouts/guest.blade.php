@@ -41,5 +41,6 @@
     @include('partials.required-stars')
     @include('partials.auto-validate')
     @stack('scripts')
+@include('partials.auto-hero-slides')
 </body>
 </html>

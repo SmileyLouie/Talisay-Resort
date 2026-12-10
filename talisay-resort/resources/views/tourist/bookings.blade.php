@@ -212,7 +212,7 @@
                     <h3 class="text-lg font-extrabold text-slate-900 mb-0">
                         {{ $booking->booking_type === 'special_resort' ? 'Exclusive Full-Resort Private Reservation' : ($booking->accommodationUnit->unit_number ?? 'Room / Cottage Reservation') }}
                         @if($booking->activities->isNotEmpty())
-                            <span class="block text-xs font-semibold text-slate-500 mt-1">Activities: {{ $booking->activities->pluck('title')->join(', ') }}@if($booking->booking_type === 'special_resort') (free)@endif</span>
+                            <span class="block text-xs font-semibold text-slate-500 mt-1">Add-ons: {{ $booking->activities->map(fn ($a) => $a->title . ((float) $a->price > 0 ? ' (₱' . number_format((float) $a->price * max(1, (int) $a->quantity), 2) . ')' : ''))->join(', ') }}</span>
                         @endif
                         @if($booking->accommodationUnit && $booking->booking_type !== 'special_resort')
                         <span class="text-xs font-semibold text-slate-500 font-normal">({{ $booking->accommodationUnit->variant_label }} {{ $booking->accommodationUnit->type_label }})</span>
@@ -969,11 +969,11 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1" id="bookingDateLabel">Check-in Date</label>
-                    <input type="date" name="booking_date" id="bookingDateInput" min="{{ date('Y-m-d') }}" value="{{ date('Y-m-d') }}" class="w-full form-control rounded-xl text-sm" onchange="calculateBookingTotal()" required>
+                    <input type="date" name="booking_date" id="bookingDateInput" max="{{ \App\Support\BookingRules::maxBookingDateString() }}" min="{{ date('Y-m-d', strtotime('+1 day')) }}" value="{{ date('Y-m-d', strtotime('+1 day')) }}" class="w-full form-control rounded-xl text-sm" onchange="calculateBookingTotal()" required>
                 </div>
                 <div id="bookingCheckOutWrap">
                     <label class="block text-xs font-bold text-slate-700 mb-1">Check-out Date</label>
-                    <input type="date" name="check_out_date" id="bookingCheckOutInput" min="{{ date('Y-m-d', strtotime('+1 day')) }}" value="{{ date('Y-m-d', strtotime('+1 day')) }}" class="w-full form-control rounded-xl text-sm" onchange="calculateBookingTotal()" required>
+                    <input type="date" name="check_out_date" id="bookingCheckOutInput" max="{{ \App\Support\BookingRules::maxBookingDateString() }}" min="{{ date('Y-m-d', strtotime('+2 days')) }}" value="{{ date('Y-m-d', strtotime('+2 days')) }}" class="w-full form-control rounded-xl text-sm" onchange="calculateBookingTotal()" required>
                 </div>
             </div>
             <div id="bookingHourFields" class="hidden grid grid-cols-2 gap-3" data-hour-guard>
@@ -1453,11 +1453,11 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Check-in Date</label>
-                    <input type="date" name="check_in_date" id="specialCheckIn" min="{{ date('Y-m-d') }}" value="{{ date('Y-m-d') }}" class="w-full form-control rounded-xl text-sm" onchange="calculateSpecialTotal()" required>
+                    <input type="date" name="check_in_date" id="specialCheckIn" max="{{ \App\Support\BookingRules::maxBookingDateString() }}" min="{{ date('Y-m-d', strtotime('+1 day')) }}" value="{{ date('Y-m-d', strtotime('+1 day')) }}" class="w-full form-control rounded-xl text-sm" onchange="calculateSpecialTotal()" required>
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Check-out Date</label>
-                    <input type="date" name="check_out_date" id="specialCheckOut" min="{{ date('Y-m-d', strtotime('+1 day')) }}" value="{{ date('Y-m-d', strtotime('+1 day')) }}" class="w-full form-control rounded-xl text-sm" onchange="calculateSpecialTotal()" required>
+                    <input type="date" name="check_out_date" id="specialCheckOut" max="{{ \App\Support\BookingRules::maxBookingDateString() }}" min="{{ date('Y-m-d', strtotime('+2 days')) }}" value="{{ date('Y-m-d', strtotime('+2 days')) }}" class="w-full form-control rounded-xl text-sm" onchange="calculateSpecialTotal()" required>
                 </div>
             </div>
 

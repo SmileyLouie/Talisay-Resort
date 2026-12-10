@@ -108,12 +108,12 @@
     }
 @endphp
 
-<section class="price-breakdown rpt-panel" style="margin-bottom:1rem;">
+<section class="price-breakdown rpt-panel">
     <div class="rpt-panel-head price-breakdown-head">
         <div>
-            <h2 style="margin:0;font-size:1rem;">{{ $title }}</h2>
+            <h2>{{ $title }}</h2>
             @if($taxNote)
-                <p style="margin:.25rem 0 0;font-size:.8rem;color:#64748b;">{{ $taxNote }}</p>
+                <p>{{ $taxNote }}</p>
             @endif
         </div>
         @if(!empty($tax['registration_label']))

@@ -6,10 +6,20 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
 
-#[Fillable(['title', 'description', 'schedule', 'duration', 'meeting_point', 'included', 'what_to_bring', 'price', 'max_guests', 'daily_limit', 'icon', 'image_path', 'is_active', 'is_bookable', 'sort_order'])]
+#[Fillable(['title', 'description', 'schedule', 'duration', 'meeting_point', 'included', 'what_to_bring', 'price', 'max_guests', 'daily_limit', 'icon', 'image_path', 'is_active', 'is_bookable', 'status', 'status_reason', 'unavailable_from', 'unavailable_until', 'sort_order'])]
 
 class ResortActivity extends Model
 {
+    public const STATUS_AVAILABLE = 'available';
+    public const STATUS_UNDER_MAINTENANCE = 'under_maintenance';
+    public const STATUS_UNAVAILABLE = 'unavailable';
+
+    public const STATUSES = [
+        self::STATUS_AVAILABLE,
+        self::STATUS_UNDER_MAINTENANCE,
+        self::STATUS_UNAVAILABLE,
+    ];
+
     protected function casts(): array
     {
         return [
@@ -18,6 +28,8 @@ class ResortActivity extends Model
             'price'     => 'decimal:2',
             'max_guests' => 'integer',
             'daily_limit' => 'integer',
+            'unavailable_from' => 'date',
+            'unavailable_until' => 'date',
         ];
     }
 
@@ -113,6 +125,98 @@ class ResortActivity extends Model
     public static function catalog(): \Illuminate\Support\Collection
     {
         return static::ready() ? static::active()->get() : collect();
+    }
+
+    public function hasScheduledUnavailability(): bool
+    {
+        return in_array($this->status, [self::STATUS_UNDER_MAINTENANCE, self::STATUS_UNAVAILABLE], true)
+            && $this->unavailable_from !== null;
+    }
+
+    public function unavailableUntilDate(): ?\Carbon\Carbon
+    {
+        if (! $this->unavailable_from) {
+            return null;
+        }
+
+        return ($this->unavailable_until ?? $this->unavailable_from)->copy()->startOfDay();
+    }
+
+    public function unavailableDateRangeLabel(): ?string
+    {
+        if (! $this->hasScheduledUnavailability()) {
+            return null;
+        }
+        $from = $this->unavailable_from->format('m/d/Y');
+        $until = $this->unavailableUntilDate()->format('m/d/Y');
+
+        return $from === $until ? $from : "{$from} – {$until}";
+    }
+
+    public function isBlockedOnDate(string $date): bool
+    {
+        if (! $this->hasScheduledUnavailability()) {
+            return false;
+        }
+        $d = \Carbon\Carbon::parse($date)->startOfDay();
+
+        return $d->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate());
+    }
+
+    public function effectiveStatus(): string
+    {
+        if (! $this->is_active) {
+            return in_array($this->status, [self::STATUS_UNDER_MAINTENANCE, self::STATUS_UNAVAILABLE], true)
+                ? $this->status
+                : self::STATUS_UNAVAILABLE;
+        }
+        if ($this->hasScheduledUnavailability()) {
+            $today = now()->startOfDay();
+            if ($today->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate())) {
+                return (string) $this->status;
+            }
+        }
+
+        return self::STATUS_AVAILABLE;
+    }
+
+    public function statusLabel(): string
+    {
+        if (! $this->is_active) {
+            return match ($this->effectiveStatus()) {
+                self::STATUS_UNDER_MAINTENANCE => 'Under Maintenance',
+                self::STATUS_UNAVAILABLE => 'Unavailable',
+                default => 'Available',
+            };
+        }
+        if ($this->hasScheduledUnavailability()) {
+            $today = now()->startOfDay();
+            if ($today->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate())) {
+                return $this->status === self::STATUS_UNDER_MAINTENANCE ? 'Under Maintenance' : 'Unavailable';
+            }
+
+            return $this->status === self::STATUS_UNDER_MAINTENANCE ? 'Scheduled Maintenance' : 'Scheduled Unavailable';
+        }
+
+        return 'Available';
+    }
+
+    public function hasActiveOrUpcomingBookings(): bool
+    {
+        $today = now()->toDateString();
+
+        return BookingActivity::query()
+            ->where('resort_activity_id', $this->id)
+            ->whereHas('booking', function ($q) use ($today) {
+                $q->whereIn('status', Booking::ACTIVE_STATUSES)
+                    ->where(function ($inner) use ($today) {
+                        $inner->whereDate('check_out_date', '>=', $today)
+                            ->orWhere(function ($q2) use ($today) {
+                                $q2->whereNull('check_out_date')->whereDate('booking_date', '>=', $today);
+                            });
+                    });
+            })
+            ->exists();
     }
 
     public static function bookable(): \Illuminate\Support\Collection

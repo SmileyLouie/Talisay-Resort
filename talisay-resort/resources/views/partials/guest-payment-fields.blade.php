@@ -32,49 +32,47 @@
     data-proof-later="0" data-scannable-base="{{ $scannableBase }}" data-card-number="{{ $cardNumber }}"
     data-card-name="{{ $cardName }}" data-gcash-number="{{ $gcashNumber }}" data-gcash-name="{{ $gcashName }}"
     data-gotyme-number="{{ $gotymeNumber }}" data-gotyme-name="{{ $gotymeName }}">
-    @if($downPercent > 0)
-        <div
-            style="margin-bottom:0.9rem;padding:0.85rem 1rem;border-radius:0.85rem;border:1.5px solid #bae6fd;background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%);color:#0c4a6e;">
-            <div style="display:flex;align-items:flex-start;gap:0.6rem;">
-                <i class="bi bi-shield-check" style="font-size:1.15rem;color:#0284c7;margin-top:2px;"></i>
-                <div>
-                    <strong
-                        style="display:block;font-size:0.88rem;margin-bottom:0.2rem;">{{ \App\Support\BookingRules::downPaymentPolicyTitle() }}
-                        ({{ $downPercent }}%)</strong>
-                    <p style="margin:0;font-size:0.78rem;line-height:1.45;color:#0369a1;">
-                        {{ \App\Support\BookingRules::downPaymentPolicyNotice() }}
-                    </p>
-                    <ul style="margin:0.45rem 0 0;padding-left:1.1rem;font-size:0.74rem;line-height:1.45;color:#075985;">
-                        @foreach(\App\Support\BookingRules::downPaymentPolicyRules() as $dpRule)
-                            <li>{{ $dpRule }}</li>
-                        @endforeach
-                    </ul>
-                </div>
+    <div data-dp-card @if($downPercent <= 0) hidden @endif
+        style="margin-bottom:0.9rem;padding:0.85rem 1rem;border-radius:0.85rem;border:1.5px solid #bae6fd;background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%);color:#0c4a6e;">
+        <div style="display:flex;align-items:flex-start;gap:0.6rem;">
+            <i class="bi bi-shield-check" style="font-size:1.15rem;color:#0284c7;margin-top:2px;"></i>
+            <div>
+                <strong data-dp-title
+                    style="display:block;font-size:0.88rem;margin-bottom:0.2rem;">{{ \App\Support\BookingRules::downPaymentPolicyTitle() }}
+                    ({{ $downPercent }}%)</strong>
+                <p data-dp-notice style="margin:0;font-size:0.78rem;line-height:1.45;color:#0369a1;">
+                    {{ \App\Support\BookingRules::downPaymentPolicyNotice() }}
+                </p>
+                <ul data-dp-rules style="margin:0.45rem 0 0;padding-left:1.1rem;font-size:0.74rem;line-height:1.45;color:#075985;">
+                    @foreach(\App\Support\BookingRules::downPaymentPolicyRules() as $dpRule)
+                        <li>{{ $dpRule }}</li>
+                    @endforeach
+                </ul>
             </div>
         </div>
+    </div>
 
-        <div class="pay-panel-plan-always"
-            style="margin-bottom:0.95rem;padding:0.9rem 1rem;border-radius:0.85rem;border:1px solid #e2e8f0;background:#fff;">
-            <p class="lp-pay-panel-title" style="margin:0 0 0.55rem;">Choose Payment Option</p>
-            <div class="lp-pay-plan-grid">
-                <label class="pay-choice is-on">
-                    <input type="radio" name="payment_plan" value="down" checked onchange="refreshPayQuote(this.form)">
-                    <span><strong>{{ $downPercent }}% Downpayment</strong> <small
-                            style="display:block;font-weight:500;opacity:.8;">Pay {{ $downPercent }}% now · Pay Later at
-                            resort</small></span>
-                </label>
-                <label class="pay-choice">
-                    <input type="radio" name="payment_plan" value="full" onchange="refreshPayQuote(this.form)">
-                    <span><strong>Full Payment (100%)</strong> <small style="display:block;font-weight:500;opacity:.8;">Pay
-                            Now · Fully Paid</small></span>
-                </label>
-            </div>
-            <div class="pay-quote lp-pay-quote" style="margin-top:0.65rem;">
-                <div><span>Pay now</span><strong class="js-pay-now">₱0.00</strong></div>
-                <div><span>Pay later (balance at resort)</span><strong class="js-pay-balance">₱0.00</strong></div>
-            </div>
+    <div class="pay-panel-plan-always" data-dp-plan-wrap @if($downPercent <= 0) hidden @endif
+        style="margin-bottom:0.95rem;padding:0.9rem 1rem;border-radius:0.85rem;border:1px solid #e2e8f0;background:#fff;">
+        <p class="lp-pay-panel-title" style="margin:0 0 0.55rem;">Choose Payment Option</p>
+        <div class="lp-pay-plan-grid">
+            <label class="pay-choice {{ $downPercent > 0 ? 'is-on' : '' }}">
+                <input type="radio" name="payment_plan" value="down" @checked($downPercent > 0) @disabled($downPercent <= 0) onchange="refreshPayQuote(this.form)">
+                <span><strong data-dp-radio-title>{{ $downPercent }}% Downpayment</strong> <small data-dp-radio-sub
+                        style="display:block;font-weight:500;opacity:.8;">Pay {{ $downPercent }}% now · Pay Later at
+                        resort</small></span>
+            </label>
+            <label class="pay-choice {{ $downPercent <= 0 ? 'is-on' : '' }}">
+                <input type="radio" name="payment_plan" value="full" @checked($downPercent <= 0) onchange="refreshPayQuote(this.form)">
+                <span><strong>Full Payment (100%)</strong> <small style="display:block;font-weight:500;opacity:.8;">Pay
+                        Now · Fully Paid</small></span>
+            </label>
         </div>
-    @endif
+        <div class="pay-quote lp-pay-quote" style="margin-top:0.65rem;">
+            <div><span>Pay now</span><strong class="js-pay-now">₱0.00</strong></div>
+            <div><span>Pay later (balance at resort)</span><strong class="js-pay-balance">₱0.00</strong></div>
+        </div>
+    </div>
 
     @if(!empty($chooseMethod))
         @if(!empty($methodList))
@@ -196,7 +194,8 @@
             automatically paid and credited to the resort admin card above when you continue.</p>
         <label>
             <span>Card number <span class="req-star" aria-hidden="true">*</span></span>
-            <input type="text" name="card_number_ui" inputmode="numeric" autocomplete="cc-number" placeholder="Card number" maxlength="23" aria-label="Card number">
+            <input type="text" name="card_number_ui" inputmode="numeric" autocomplete="cc-number"
+                placeholder="Card number" maxlength="23" aria-label="Card number">
         </label>
         <div class="pay-card-row">
             <label>

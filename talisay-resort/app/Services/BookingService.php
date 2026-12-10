@@ -108,7 +108,8 @@ class BookingService
                 throw new BookingConflictException('Choose a start time for the hourly stay.');
             }
             $startAt = Carbon::parse(Carbon::parse($data['check_in'])->format('Y-m-d').' '.$hourStart);
-            if ($startAt->lt(now())) {
+            $earliestAllowed = $fromGuest ? now()->startOfMinute() : now()->subMinutes(15);
+            if ($startAt->lt($earliestAllowed)) {
                 throw new BookingConflictException('Choose a start time that has not already passed.');
             }
             $endAt = $startAt->copy()->addHours($hours);
@@ -134,10 +135,15 @@ class BookingService
             $timeSlot = $data['time_slot'] ?? BookingRules::defaultTimeSlot();
         }
 
+        $this->assertWithinOneYearWindow($checkIn, $checkOut);
+
         $addons = $this->activityAddons($data['activity_ids'] ?? [], $data['activity_people'] ?? []);
-        $resolvedDiscount = $this->resolveDiscountModel($data, $unit->unit_type);
-        if ($resolvedDiscount) {
-            $data['_discount_model'] = $resolvedDiscount;
+        $actSub = $this->activityTotal($addons);
+        if (! isset($data['_discount_override'])) {
+            $resolvedDiscount = $this->resolveDiscountModel($data, $unit->unit_type, $actSub);
+            if ($resolvedDiscount) {
+                $data['_discount_model'] = $resolvedDiscount;
+            }
         }
         $breakdown = $this->breakdownForStay($unit, $hourly, $hours ?? 0, $nights, $addons, $data);
         $total = $breakdown->grandTotal;
@@ -180,14 +186,24 @@ class BookingService
                 'stay_type' => $hourly ? 'hour' : 'night',
                 'hours_count' => $hourly ? $hours : null,
                 'hour_start' => $hourly ? $hourStart : null,
+                'effective_check_in_time' => $hourly ? null : ($data['effective_check_in_time'] ?? null),
+                'effective_check_out_time' => $hourly ? null : ($data['effective_check_out_time'] ?? null),
                 'time_slot' => $timeSlot,
                 'guests_count' => $guests,
                 'status' => $status,
                 'special_requests' => $data['special_requests'] ?? null,
-                'discount_id' => ($breakdown->discount > 0 && isset($data['_discount_model'])) ? $data['_discount_model']->id : null,
-                'discount_label' => ($breakdown->discount > 0 && isset($data['_discount_model']))
-                    ? $data['_discount_model']->name.' ('.$data['_discount_model']->formattedValue().')'
+                'discount_id' => $breakdown->discount > 0
+                    ? ($data['_discount_override']['id'] ?? ($data['_discount_model']->id ?? null))
                     : null,
+                'discount_label' => $breakdown->discount > 0
+                    ? ($data['_discount_override']['label'] ?? (isset($data['_discount_model'])
+                        ? $data['_discount_model']->name.' ('.$data['_discount_model']->formattedValue().')'
+                        : null))
+                    : null,
+                'discount_holder_name' => $breakdown->discount > 0 ? ($data['discount_holder_name'] ?? null) : null,
+                'discount_id_number' => $breakdown->discount > 0 ? ($data['discount_id_number'] ?? null) : null,
+                'discount_proof_path' => $breakdown->discount > 0 ? ($data['discount_proof_path'] ?? null) : null,
+                'discount_verification_status' => $breakdown->discount > 0 ? ($data['discount_verification_status'] ?? null) : null,
             ], $breakdown->snapshotColumns()));
 
             $this->saveActivities($booking, $addons);
@@ -259,11 +275,66 @@ class BookingService
         $note = trim((string) ($data['special_requests'] ?? ''));
 
         $bookings = DB::transaction(function () use ($units, $parties, $data, $note) {
+            $perUnitOverrides = [];
+            if (count($units) > 1 && (! empty($data['discount_id']) || ! empty($data['discount_code']))) {
+                $hourly = ($data['stay_type'] ?? 'night') === 'hour';
+                $hours = $hourly ? max(1, (int) ($data['hours_count'] ?? 1)) : 0;
+                $nights = 1;
+                if (! $hourly) {
+                    [, , $nights] = Booking::normaliseStay($data['check_in'], $data['check_out'] ?? null);
+                }
+                $addons = $this->activityAddons($data['activity_ids'] ?? [], $data['activity_people'] ?? []);
+                $actSub = $this->activityTotal($addons);
+
+                $groupDiscount = $this->resolveDiscountModel($data, null, $actSub);
+                if ($groupDiscount) {
+                    $eligibleSubs = [];
+                    foreach ($units as $idx => $u) {
+                        $uBase = $hourly ? round($u->hourlyRate() * $hours, 2) : round((float) $u->price_per_night * max(1, $nights), 2);
+                        $uAct = $idx === 0 ? $actSub : 0.0;
+                        $eligibleSubs[$idx] = match ($groupDiscount->applies_to) {
+                            'room' => $u->unit_type === 'room' ? $uBase : 0.0,
+                            'cottage' => $u->unit_type === 'cottage' ? $uBase : 0.0,
+                            'activity' => $uAct,
+                            default => round($uBase + $uAct, 2),
+                        };
+                    }
+                    $totalEligible = round(array_sum($eligibleSubs), 2);
+                    $groupDiscountAmt = $groupDiscount->computeAmount($totalEligible);
+                    $label = $groupDiscount->name.' ('.$groupDiscount->formattedValue().')';
+
+                    if ($groupDiscountAmt > 0 && $totalEligible > 0) {
+                        $eligibleIndexes = array_keys(array_filter($eligibleSubs, fn ($v) => $v > 0));
+                        $lastEligible = end($eligibleIndexes);
+                        $allocated = 0.0;
+                        foreach ($units as $idx => $u) {
+                            if (($eligibleSubs[$idx] ?? 0) <= 0) {
+                                $perUnitOverrides[$idx] = null;
+                                continue;
+                            }
+                            if ($idx === $lastEligible) {
+                                $share = round(max(0.0, $groupDiscountAmt - $allocated), 2);
+                            } else {
+                                $share = round($groupDiscountAmt * ($eligibleSubs[$idx] / $totalEligible), 2);
+                                $allocated = round($allocated + $share, 2);
+                            }
+                            $perUnitOverrides[$idx] = $share > 0
+                                ? ['id' => $groupDiscount->id, 'label' => $label, 'amount' => $share]
+                                : null;
+                        }
+                    } else {
+                        foreach ($units as $idx => $u) {
+                            $perUnitOverrides[$idx] = null;
+                        }
+                    }
+                }
+            }
+
             $made = [];
             foreach ($units as $i => $unit) {
                 [$a, $c] = $parties[$i];
                 $party = $a.' '.($a === 1 ? 'adult' : 'adults').($c > 0 ? ', '.$c.' '.($c === 1 ? 'child' : 'children') : '');
-                $made[] = $this->createRegular(array_merge($data, [
+                $unitData = array_merge($data, [
                     'unit' => $unit,
                     'guests_count' => $a + $c,
                     'adults' => $a,
@@ -271,7 +342,11 @@ class BookingService
                     'activity_ids' => $i === 0 ? ($data['activity_ids'] ?? []) : [],
                     'activity_people' => $i === 0 ? ($data['activity_people'] ?? []) : [],
                     'special_requests' => mb_substr(trim('Party: '.$party.'. '.$note), 0, 1000),
-                ]));
+                ]);
+                if (array_key_exists($i, $perUnitOverrides)) {
+                    $unitData['_discount_override'] = $perUnitOverrides[$i];
+                }
+                $made[] = $this->createRegular($unitData);
             }
 
             if (count($made) > 1) {
@@ -424,7 +499,16 @@ class BookingService
                 $context['audit_action'] ?? 'booking_status_changed',
                 $booking,
                 ['status' => $oldStatus],
-                ['status' => $newStatus] + (isset($context['reason']) ? ['reason' => $context['reason']] : [])
+                array_filter([
+                    'status' => $newStatus,
+                    'reference_no' => $booking->reference_no,
+                    'guest_name' => $booking->guest_name ?: $booking->user?->name,
+                    'unit' => $booking->isSpecialResort() ? 'Exclusive full-resort' : $booking->accommodationUnit?->unit_number,
+                    'check_in_date' => $booking->check_in_date ? $booking->checkInDate()->format('m/d/Y') : null,
+                    'check_out_date' => $booking->check_out_date ? $booking->checkOutDate()->format('m/d/Y') : null,
+                    'total_amount' => $booking->total_amount,
+                    'reason' => $context['reason'] ?? null,
+                ], fn ($v) => $v !== null && $v !== '')
             );
         });
 
@@ -611,6 +695,7 @@ class BookingService
     public function createSpecialResort(array $data): Booking
     {
         [$checkIn, $checkOut, $nights] = Booking::normaliseStay($data['check_in'], $data['check_out']);
+        $this->assertWithinOneYearWindow($checkIn, $checkOut);
         $guests = (int) $data['guests_count'];
 
         $booking = DB::transaction(function () use ($checkIn, $checkOut, $nights, $guests, $data) {
@@ -623,6 +708,10 @@ class BookingService
             $addons = $this->exclusiveActivityPlan($guests, $checkIn)
                 ->map(fn (array $row) => ['activity' => $row['activity'], 'people' => $row['people']]);
             $this->assertActivitySpots($addons, $checkIn);
+            $resolvedDiscount = $this->resolveDiscountModel($data, 'all');
+            if ($resolvedDiscount) {
+                $data['_discount_model'] = $resolvedDiscount;
+            }
             $breakdown = $this->breakdownForExclusive($nights, $data);
             $total = $breakdown->grandTotal;
             $method = $data['payment_method'];
@@ -647,6 +736,14 @@ class BookingService
                 'status' => Booking::STATUS_PENDING,
                 'admin_approval_status' => 'pending',
                 'special_requests' => $data['special_requests'] ?? null,
+                'discount_id' => ($breakdown->discount > 0 && $resolvedDiscount) ? $resolvedDiscount->id : null,
+                'discount_label' => ($breakdown->discount > 0 && $resolvedDiscount)
+                    ? $resolvedDiscount->name.' ('.$resolvedDiscount->formattedValue().')'
+                    : null,
+                'discount_holder_name' => ($breakdown->discount > 0 && $resolvedDiscount) ? ($data['discount_holder_name'] ?? null) : null,
+                'discount_id_number' => ($breakdown->discount > 0 && $resolvedDiscount) ? ($data['discount_id_number'] ?? null) : null,
+                'discount_proof_path' => ($breakdown->discount > 0 && $resolvedDiscount) ? ($data['discount_proof_path'] ?? null) : null,
+                'discount_verification_status' => ($breakdown->discount > 0 && $resolvedDiscount) ? ($data['discount_verification_status'] ?? null) : null,
             ], $breakdown->snapshotColumns()));
 
             $this->saveActivities($booking, $addons, free: true);
@@ -687,6 +784,7 @@ class BookingService
         }
 
         [$checkIn, $checkOut, $nights] = Booking::normaliseStay($data['check_in'], $data['check_out']);
+        $this->assertWithinOneYearWindow($checkIn, $checkOut);
         $guests = max(1, min(200, (int) $data['guests_count']));
         $oldExtraHours = (int) ($booking->extra_hours ?? 0);
         $extraHours = array_key_exists('extra_hours', $data) && $data['extra_hours'] !== '' && $data['extra_hours'] !== null
@@ -760,10 +858,16 @@ class BookingService
                 $booking->load('activities');
             }
 
-            $breakdown = $this->breakdownForExclusive($nights, array_merge($data, [
+            $exclusiveData = array_merge($data, [
                 'extra_hours' => $extraHours,
                 'activities' => $booking->activities,
-            ]));
+            ]);
+            if ($booking->discount_id && ($dModel = Discount::find($booking->discount_id))) {
+                $exclusiveData['_discount_model'] = $dModel;
+            } elseif ((float) $booking->discount_amount > 0) {
+                $exclusiveData['discount_amount'] = (float) $booking->discount_amount;
+            }
+            $breakdown = $this->breakdownForExclusive($nights, $exclusiveData);
             $total = $breakdown->grandTotal;
             $old = $booking->toArray();
             $updates = array_merge([
@@ -850,7 +954,13 @@ class BookingService
             $unitChanged = true;
         }
 
-        $guests = max(1, (int) $data['guests_count']);
+        $hasParty = isset($data['adults']) && $data['adults'] !== '' && $data['adults'] !== null;
+        $adults = $hasParty ? max(1, (int) $data['adults']) : null;
+        $children = $hasParty ? max(0, (int) ($data['children'] ?? 0)) : null;
+        $guests = $hasParty ? max(1, $adults + $children) : max(1, (int) $data['guests_count']);
+        if ($unit && $hasParty && ($problem = $unit->partyProblem($adults, $children))) {
+            throw new BookingConflictException($problem);
+        }
         if ($unit && $guests > (int) $unit->max_occupancy) {
             throw new BookingConflictException("{$unit->unit_number} holds up to {$unit->max_occupancy} guests.");
         }
@@ -897,6 +1007,7 @@ class BookingService
         if (! $booking->isHourly() && ! empty($data['check_in']) && ! empty($data['check_out'])) {
             [$newIn, $newOut, $newNights] = Booking::normaliseStay($data['check_in'], $data['check_out']);
             if ($newIn !== $oldIn || $newOut !== $oldOut) {
+                $this->assertWithinOneYearWindow($newIn, $newOut);
                 if (! $unit) {
                     throw new BookingConflictException('The room or cottage on this booking is no longer listed, so its dates cannot change.');
                 }
@@ -955,7 +1066,7 @@ class BookingService
         $oldDates = $booking->occupiedDates();
         $needsRecalc = $datesChanged || $unitChanged || $timeChanged || $activitiesChanged;
 
-        DB::transaction(function () use ($booking, $oldUnit, $unit, $guests, $checkIn, $checkOut, $nights, $datesChanged, $unitChanged, $timeChanged, $activitiesChanged, $syncActivities, $activityIds, $activityQtys, $keepCustomIds, $newCustomTitle, $newCustomPrice, $newCustomQty, $extraHours, $effOut, $hourStart, $hourlyHours, $needsRecalc, $oldDates, $data) {
+        DB::transaction(function () use ($booking, $oldUnit, $unit, $guests, $hasParty, $adults, $children, $checkIn, $checkOut, $nights, $datesChanged, $unitChanged, $timeChanged, $activitiesChanged, $syncActivities, $activityIds, $activityQtys, $keepCustomIds, $newCustomTitle, $newCustomPrice, $newCustomQty, $extraHours, $effOut, $hourStart, $hourlyHours, $needsRecalc, $oldDates, $data) {
             if ($datesChanged || $unitChanged || ($booking->isHourly() && $timeChanged)) {
                 AccommodationUnit::whereKey($unit->id)->lockForUpdate()->first();
                 $this->assertUnitAvailable(
@@ -1032,9 +1143,20 @@ class BookingService
                 $noteParts[] = $actNames ? 'Activities updated ('.implode(', ', $actNames).')' : 'Activities removed';
             }
 
+            $resolvedNotes = array_key_exists('special_requests', $data) ? $data['special_requests'] : $booking->special_requests;
+            if ($hasParty) {
+                $resolvedNotes = Booking::applyPartyToNotes($resolvedNotes, $adults, $children);
+                $partyTxt = $adults.' '.($adults === 1 ? 'adult' : 'adults')
+                    .($children > 0 ? ', '.$children.' '.($children === 1 ? 'child' : 'children') : '');
+                $noteParts[] = 'Guests updated ('.$partyTxt.')';
+            } elseif (array_key_exists('special_requests', $data) && preg_match('/^Party:/i', trim((string) $booking->special_requests))) {
+                $existingParty = $booking->partyBreakdown();
+                $resolvedNotes = Booking::applyPartyToNotes($data['special_requests'], $existingParty['adults'], $existingParty['children']);
+            }
+
             $updates = [
                 'guests_count' => $guests,
-                'special_requests' => array_key_exists('special_requests', $data) ? $data['special_requests'] : $booking->special_requests,
+                'special_requests' => $resolvedNotes,
                 'modified_at' => now(),
                 'modification_notes' => $data['modification_notes'] ?? ($noteParts !== [] ? implode(' · ', $noteParts) : 'Booking updated by staff.'),
             ];
@@ -1245,6 +1367,7 @@ class BookingService
         }
 
         [$newIn, $newOut, $newNights] = Booking::normaliseStay($checkIn, $checkOut);
+        $this->assertWithinOneYearWindow($newIn, $newOut);
         $oldIn = $booking->checkInDate()->format('Y-m-d');
         $oldOut = $booking->checkOutDate()->format('Y-m-d');
         if ($newIn === $oldIn && $newOut === $oldOut) {
@@ -1621,9 +1744,30 @@ class BookingService
         }
 
         $discount = null;
-        if (isset($data['_discount_model']) && $data['_discount_model'] instanceof Discount) {
-            $sub = array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items));
-            $discount = $data['_discount_model']->toBreakdownParam($sub);
+        if (array_key_exists('_discount_override', $data)) {
+            $discount = $data['_discount_override'];
+        } elseif (isset($data['_discount_model']) && $data['_discount_model'] instanceof Discount) {
+            $dModel = $data['_discount_model'];
+            $grossSub = round(array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items)), 2);
+            $actSub = round(array_sum(array_map(
+                fn ($i) => ($i['category'] ?? '') === 'activity' ? $i['quantity'] * $i['unit_price'] : 0.0,
+                $items
+            )), 2);
+            $accommSub = round($grossSub - $actSub, 2);
+            $eligibleSub = match ($dModel->applies_to) {
+                'room' => $unit->unit_type === 'room' ? $accommSub : 0.0,
+                'cottage' => $unit->unit_type === 'cottage' ? $accommSub : 0.0,
+                'activity' => $actSub,
+                default => $grossSub,
+            };
+            $amt = $dModel->computeAmount($eligibleSub);
+            if ($amt > 0) {
+                $discount = [
+                    'id' => $dModel->id,
+                    'label' => $dModel->name.' ('.$dModel->formattedValue().')',
+                    'amount' => $amt,
+                ];
+            }
         } elseif (isset($data['discount_amount']) || isset($data['discount_percent'])) {
             $discount = array_filter([
                 'amount' => $data['discount_amount'] ?? null,
@@ -1638,7 +1782,7 @@ class BookingService
         ]);
     }
 
-    private function resolveDiscountModel(array $data, ?string $unitType = null): ?Discount
+    private function resolveDiscountModel(array $data, ?string $unitType = null, float $activityTotal = 0.0): ?Discount
     {
         if (! Discount::ready()) {
             return null;
@@ -1653,8 +1797,14 @@ class BookingService
         if (! $model || ! $model->isCurrentlyValid()) {
             return null;
         }
-        if ($unitType && ! in_array($model->applies_to, ['all', $unitType], true)) {
-            return null;
+        if ($unitType !== null) {
+            if ($model->applies_to === 'activity') {
+                if ($activityTotal <= 0) {
+                    return null;
+                }
+            } elseif (! in_array($model->applies_to, ['all', $unitType], true)) {
+                return null;
+            }
         }
 
         return $model;
@@ -1698,7 +1848,18 @@ class BookingService
             }
         }
 
-        return app(PriceBreakdownService::class)->calculate($items, null, [
+        $discount = null;
+        if (isset($data['_discount_model']) && $data['_discount_model'] instanceof Discount) {
+            $sub = round(array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items)), 2);
+            $discount = $data['_discount_model']->toBreakdownParam($sub);
+        } elseif (isset($data['discount_amount']) || isset($data['discount_percent'])) {
+            $discount = array_filter([
+                'amount' => $data['discount_amount'] ?? null,
+                'percent' => $data['discount_percent'] ?? null,
+            ], fn ($v) => $v !== null);
+        }
+
+        return app(PriceBreakdownService::class)->calculate($items, $discount, [
             'payment_method' => $data['payment_method'] ?? 'cash',
             'payment_plan' => $data['payment_plan'] ?? 'full',
         ]);
@@ -1712,6 +1873,15 @@ class BookingService
     /** @throws BookingConflictException */
     private function assertActivitySpots(Collection $addons, string $date, ?int $exceptBookingId = null): void
     {
+        foreach ($addons as $row) {
+            $act = $row['activity'];
+            if ($act instanceof ResortActivity && $act->isBlockedOnDate($date)) {
+                $range = $act->unavailableDateRangeLabel();
+                $reason = $act->status_reason ? " ({$act->status_reason})" : '';
+                throw new BookingConflictException("{$act->title} is scheduled {$act->statusLabel()} on {$range}{$reason}. Please choose another date or remove this activity.");
+            }
+        }
+
         $limited = $addons->filter(fn (array $row) => $row['activity']->daily_limit);
         if ($limited->isEmpty()) {
             return;
@@ -2585,6 +2755,21 @@ class BookingService
         return "Reservation conflict: {$unit->unit_number} is already booked by the night from {$in} to {$out} (check-out {$until}, Ref: {$conflict->reference_no}), so it cannot be booked by the night or by the hour then. Please select different dates or another room/cottage.";
     }
 
+    private function assertWithinOneYearWindow(string $checkIn, string $checkOut): void
+    {
+        $in = Carbon::parse($checkIn)->startOfDay();
+        $out = Carbon::parse($checkOut)->startOfDay();
+        $maxDate = BookingRules::maxBookingDate();
+
+        if ($in->gt($maxDate) || $out->gt($maxDate)) {
+            throw new BookingConflictException('Reservations can only be booked up to 1 year in advance (latest date: '.$maxDate->format('m/d/Y').').');
+        }
+
+        if ($in->diffInDays($out) > BookingRules::maxStayNights()) {
+            throw new BookingConflictException('A reservation cannot exceed 1 year ('.BookingRules::maxStayNights().' nights).');
+        }
+    }
+
     public function checkStay(AccommodationUnit $unit, $checkIn, $checkOut, int $guests): void
     {
         [$checkIn, $checkOut] = array_slice(Booking::normaliseStay($checkIn, $checkOut), 0, 2);
@@ -2605,6 +2790,11 @@ class BookingService
 
     protected function assertUnitAvailable(AccommodationUnit $unit, $checkIn, $checkOut, ?int $excludeId = null, ?string $hourStart = null, ?int $hours = null): void
     {
+        if ($unit->isBlockedOnDates((string) $checkIn, $checkOut ? (string) $checkOut : null)) {
+            $range = $unit->unavailableDateRangeLabel();
+            $reason = $unit->status_reason ? " ({$unit->status_reason})" : '';
+            throw new BookingConflictException("{$unit->unit_number} is scheduled {$unit->statusLabel()} on {$range}{$reason}. Please choose another date or unit.");
+        }
         $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId, $hourStart, $hours);
         if ($conflict) {
             throw new BookingConflictException($this->describeConflict($unit, $conflict), $conflict);

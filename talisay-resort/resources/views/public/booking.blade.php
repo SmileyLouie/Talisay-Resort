@@ -132,12 +132,29 @@
                         </div>
                     </div>
                 </div>
+                @php
+                    $policyCheckIn = \Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkInTime())->format('g:i A');
+                    $policyCheckOut = \Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkOutTime())->format('g:i A');
+                    $policyOpen = \Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::openingTime())->format('g:i A');
+                    $policyClose = \Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::closingTime())->format('g:i A');
+                    $policyEarliest = now()->addDay()->format('m/d/Y');
+                    $policyLatest = \App\Support\BookingRules::maxBookingDateDisplay();
+                    $policyAccess = trim(\App\Support\BookingRules::accessInstructions());
+                @endphp
                 <div class="lp-cal-bar">
-                    <span id="calBarTimes"><strong>Check-in:</strong>
-                        {{ \Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkInTime())->format('h:i A') }}
-                        &nbsp;|&nbsp; <strong>Check-out:</strong>
-                        {{ \Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkOutTime())->format('h:i A') }}</span>
-                    <em id="calBarNote">* Gray dates are already fully booked. Prices are shown on the next step.</em>
+                    <span id="calBarTimes"><strong>Check-in:</strong> {{ $policyCheckIn }} &nbsp;|&nbsp; <strong>Check-out:</strong> {{ $policyCheckOut }}</span>
+                    <em id="calBarNote">* Online reservations start tomorrow ({{ $policyEarliest }}). Gray dates are unavailable.</em>
+                </div>
+                <div style="margin:10px 0 0;padding:12px 14px;border:1px solid #dbeafe;border-radius:12px;background:#f8fbff;font-size:12.5px;color:#334155;line-height:1.5;">
+                    <div style="font-weight:700;color:#0f172a;margin-bottom:4px;display:flex;align-items:center;gap:6px;">
+                        <i class="bi bi-info-circle-fill" style="color:#0284c7;"></i>
+                        <span>Booking &amp; Arrival Policy</span>
+                    </div>
+                    <ul style="margin:0;padding-left:18px;display:grid;gap:3px;">
+                        <li><strong>Advance booking:</strong> Online reservations can be booked from <strong>tomorrow ({{ $policyEarliest }})</strong> up to <strong>1 year in advance ({{ $policyLatest }})</strong>.</li>
+                        <li><strong>Arrival &amp; check-in time:</strong> Standard check-in starts at <strong>{{ $policyCheckIn }}</strong> and check-out is by <strong>{{ $policyCheckOut }}</strong>. Hourly and day-use stays are open from <strong>{{ $policyOpen }} – {{ $policyClose }}</strong>.</li>
+                        <li><strong>At the resort:</strong> Please arrive at your scheduled check-in time and present your booking reference and valid ID at the front desk.{{ $policyAccess !== '' ? ' ' . $policyAccess : '' }}</li>
+                    </ul>
                 </div>
                 <div class="lp-cal-foot">
                     <button type="button" class="lp-continue lp-needs-input" id="checkStay" aria-disabled="true"
@@ -328,13 +345,14 @@
                         </div>
                         <p class="lp-guest-note" id="partyHint"></p>
                         <p class="lp-guest-note" style="color:#0369a1;font-weight:600;margin-top:4px;">
-                            <i class="bi bi-info-circle"></i> {{ \App\Support\BookingRules::childFreePolicyText() }}
+                            <i class="bi bi-info-circle"></i> <span id="childFreePolicyText">{{ \App\Support\BookingRules::childFreePolicyText() }}</span>
                         </p>
 
                         @if(isset($activeDiscounts) && $activeDiscounts->isNotEmpty())
-                        <div style="margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid #e2e8f0;background:#f8fafc;">
-                            <label for="bookDiscountSelect" style="display:block;font-size:12.5px;font-weight:700;color:#334155;margin-bottom:6px;">
-                                <i class="bi bi-tag-fill text-sky-600"></i> Apply Discount (Optional)
+                        <div id="bookDiscountBox" style="margin:14px 0;padding:14px 16px;border-radius:14px;border:1px solid #dbe4ee;background:#f8fafc;">
+                            <label for="bookDiscountSelect" style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">
+                                <span><i class="bi bi-tag-fill" style="color:#0284c7;margin-right:5px;"></i>Apply Discount (Optional)</span>
+                                <span id="bookDiscountStatusBadge" style="display:none;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;"></span>
                             </label>
                             <select name="discount_id" id="bookDiscountSelect" class="lp-date-select" style="width:100%;">
                                 <option value="">No discount</option>
@@ -343,11 +361,82 @@
                                             data-type="{{ $disc->type }}"
                                             data-value="{{ (float) $disc->value }}"
                                             data-min="{{ (float) $disc->min_amount }}"
-                                            data-label="{{ $disc->name }} ({{ $disc->formattedValue() }})">
-                                        {{ $disc->name }} — {{ $disc->formattedValue() }}{{ $disc->code ? ' · Code: '.$disc->code : '' }}{{ $disc->requires_id ? ' (Valid ID required)' : '' }}
+                                            data-applies-to="{{ $disc->applies_to }}"
+                                            data-requires-id="{{ $disc->requires_id ? '1' : '0' }}"
+                                            data-code="{{ $disc->code ?? '' }}"
+                                            data-desc="{{ $disc->description ?? '' }}"
+                                            data-label="{{ $disc->name }} ({{ $disc->formattedValue() }})"
+                                            @selected((string) old('discount_id') === (string) $disc->id)>
+                                        {{ $disc->name }} — {{ $disc->formattedValue() }}{{ $disc->code ? ' (Promo code required)' : '' }}{{ $disc->requires_id ? ' · Valid ID required' : '' }}
                                     </option>
                                 @endforeach
                             </select>
+                            <p id="bookDiscountDesc" style="display:none;margin:8px 0 0;font-size:12px;color:#475569;line-height:1.45;"></p>
+
+                            {{-- Promo code verification panel (only when selected discount has a promo code) --}}
+                            <div id="bookDiscountCodeWrap" hidden style="margin-top:10px;padding:12px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;">
+                                <label for="bookDiscountCodeInput" style="display:block;font-size:12px;font-weight:700;color:#334155;margin-bottom:5px;">
+                                    Promo Code <span style="color:#dc2626;">*</span>
+                                </label>
+                                <input type="text" name="discount_code" id="bookDiscountCodeInput"
+                                       value="{{ old('discount_code') }}"
+                                       placeholder="Enter promo code"
+                                       maxlength="40"
+                                       style="width:100%;padding:8px 11px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;text-transform:uppercase;font-weight:600;">
+                                <small id="bookDiscountCodeHint" style="display:block;margin-top:5px;font-size:11.5px;color:#64748b;">Enter the promo code to activate this discount.</small>
+                            </div>
+
+                            {{-- ID Verification & Proof Upload panel (for Senior Citizen, PWD, Student, Birthday, Corporate, etc.) --}}
+                            <div id="bookDiscountProofWrap" hidden style="margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid #bae6fd;background:#fff;">
+                                <div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#0369a1;margin-bottom:10px;">
+                                    <i class="bi bi-person-vcard-fill"></i>
+                                    <span>Valid ID Verification Required</span>
+                                </div>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:10px;">
+                                    <div>
+                                        <label for="bookDiscountHolderName" style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
+                                            ID Holder Full Name <span style="color:#dc2626;">*</span>
+                                        </label>
+                                        <input type="text" name="discount_holder_name" id="bookDiscountHolderName"
+                                               value="{{ old('discount_holder_name') }}"
+                                               placeholder="Full name printed on ID"
+                                               maxlength="120"
+                                               style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;">
+                                    </div>
+                                    <div>
+                                        <label for="bookDiscountIdNumber" style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
+                                            ID Number <span style="color:#dc2626;">*</span>
+                                        </label>
+                                        <input type="text" name="discount_id_number" id="bookDiscountIdNumber"
+                                               value="{{ old('discount_id_number') }}"
+                                               placeholder="ID number"
+                                               maxlength="80"
+                                               style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;">
+                                    </div>
+                                </div>
+                                <div>
+                                    <label for="bookDiscountProofImage" style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
+                                        Upload Valid ID Photo <span style="color:#dc2626;">*</span>
+                                        <span style="font-weight:400;color:#64748b;">(JPG, PNG, or WebP · max 5 MB)</span>
+                                    </label>
+                                    <input type="file" name="discount_proof_image" id="bookDiscountProofImage"
+                                           accept="image/jpeg,image/png,image/webp"
+                                           style="width:100%;padding:7px 10px;border-radius:8px;border:1px dashed #94a3b8;background:#f8fafc;font-size:12.5px;">
+                                    <div id="bookDiscountProofPreview" hidden style="margin-top:8px;display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;border:1px solid #e2e8f0;background:#f8fafc;">
+                                        <img id="bookDiscountProofImg" src="" alt="ID proof preview" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;">
+                                        <div style="flex:1;min-width:0;">
+                                            <div id="bookDiscountProofName" style="font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+                                            <div style="font-size:11px;color:#059669;font-weight:600;"><i class="bi bi-check-circle-fill"></i> ID photo ready for verification</div>
+                                        </div>
+                                        <button type="button" id="bookDiscountProofClear" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:6px;padding:4px 8px;font-size:11.5px;font-weight:700;cursor:pointer;">Remove</button>
+                                    </div>
+                                </div>
+                                <small style="display:block;margin-top:7px;font-size:11px;color:#64748b;">
+                                    Complete all ID details above to apply the discount. Please also bring your original valid ID upon check-in.
+                                </small>
+                            </div>
+
+                            <div id="bookDiscountError" hidden role="alert" style="margin-top:8px;padding:8px 11px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600;"></div>
                         </div>
                         @endif
 
@@ -377,15 +466,13 @@
                             <div class="lp-recap-grand"><span>Full total</span><strong id="reviewTotal">₱0.00</strong></div>
                         </div>
 
-                        @if($reviewDownPct > 0)
-                        <div style="margin:14px 0;padding:12px 14px;border-radius:12px;border:1.5px solid #bae6fd;background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%);color:#0c4a6e;font-size:13px;">
-                            <strong style="display:flex;align-items:center;gap:6px;margin-bottom:4px;"><i class="bi bi-wallet2"></i> {{ $reviewDownPct }}% Downpayment Policy (Before You Pay)</strong>
-                            <p style="margin:0;line-height:1.45;color:#0369a1;">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</p>
+                        <div id="reviewDownBox" @if($reviewDownPct <= 0) hidden @endif style="margin:14px 0;padding:12px 14px;border-radius:12px;border:1.5px solid #bae6fd;background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%);color:#0c4a6e;font-size:13px;">
+                            <strong id="reviewDownTitle" style="display:flex;align-items:center;gap:6px;margin-bottom:4px;"><i class="bi bi-wallet2"></i> {{ $reviewDownPct }}% Downpayment Policy (Before You Pay)</strong>
+                            <p id="reviewDownNotice" style="margin:0;line-height:1.45;color:#0369a1;">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</p>
                             <p style="margin:6px 0 0;font-size:12.5px;font-weight:700;color:#0f172a;">
-                                {{ $reviewDownPct }}% Downpayment: <span id="reviewDownAmt">₱0.00</span> · Full Payment: <span id="reviewFullAmt">₱0.00</span>
+                                <span id="reviewDownPctLabel">{{ $reviewDownPct }}% Downpayment</span>: <span id="reviewDownAmt">₱0.00</span> · Full Payment: <span id="reviewFullAmt">₱0.00</span>
                             </p>
                         </div>
-                        @endif
 
                         <h3 class="lp-guest-head"><label for="bookNote">Special Request</label></h3>
                         <textarea id="bookNote" name="special_requests" maxlength="900"
@@ -468,6 +555,10 @@
             const PARTY_FROM_SEARCH = params.has('adults') || params.has('children');
             const today = new Date();
             today.setHours(0, 0, 0, 0);
+            const earliestDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+            const earliestIso = earliestDate.getFullYear() + '-' + String(earliestDate.getMonth() + 1).padStart(2, '0') + '-' + String(earliestDate.getDate()).padStart(2, '0');
+            const maxDate = new Date(today.getFullYear() + 1, today.getMonth(), today.getDate());
+            const maxIso = maxDate.getFullYear() + '-' + String(maxDate.getMonth() + 1).padStart(2, '0') + '-' + String(maxDate.getDate()).padStart(2, '0');
             const state = { cursor: new Date(today.getFullYear(), today.getMonth(), 1), inn: null, out: null, stay: 'night', unit: params.get('unit') || '', pinned: false, kind: 'room', kindPicked: false, roomStyle: 'all', cottageStyle: 'all', party: '', adults: Number(params.get('adults') || 0), children: Number(params.get('children') || 0), rooms: Math.max(1, Number(params.get('rooms') || 1)), picked: [], pendingActs: [], view: 'review' };
             let dateTarget = 'in';
             const $ = (id) => document.getElementById(id);
@@ -726,6 +817,7 @@
                 }
                 draw($('calA'), $('calTitleA'), state.cursor);
                 $('calPrev').disabled = state.cursor <= new Date(today.getFullYear(), today.getMonth(), 1);
+                $('calNext').disabled = state.cursor >= new Date(maxDate.getFullYear(), maxDate.getMonth(), 1);
                 paintDateContinue();
             }
             function datesMissing() {
@@ -754,12 +846,17 @@
                     btn.type = 'button';
                     btn.className = 'lp-day';
                     btn.innerHTML = '<span>' + day + '</span>';
-                    const past = date < today;
+                    const past = date < earliestDate || date > maxDate;
                     const locked = !past && choosingOut() && key <= state.inn;
                     const exclusive = state.kind === 'exclusive';
                     const resort = past || locked ? null : (choosingOut() ? fullResortIn(state.inn, key) : fullResortOn(key));
                     const closed = !resort && (exclusive && choosingOut() ? !locked && exclusiveClash(state.inn, key) : nightClosed(date));
                     if (past || closed) btn.classList.add(past ? 'is-past' : 'is-closed');
+                    if (past) {
+                        btn.disabled = true;
+                        if (date.getTime() === today.getTime()) btn.title = 'Online reservations start tomorrow. Please select tomorrow or a later date.';
+                        else if (date > maxDate) btn.title = 'Reservations can only be booked up to 1 year in advance.';
+                    }
                     if (closed && !past && exclusive) btn.title = 'Someone already booked this date, so the full resort is not free.';
                     if (resort) {
                         btn.classList.add('is-resort');
@@ -787,6 +884,7 @@
                 for (let i = 0; i < tail; i++) grid.insertAdjacentHTML('beforeend', blank);
             }
             function pick(key) {
+                if (key < earliestIso || key > maxIso) return;
                 hideResortAlert(true);
                 if (state.stay === 'hour') {
                     state.inn = key; state.out = null;
@@ -1288,6 +1386,7 @@
                         const before = state.picked.length;
                         state.picked = state.picked.filter((id) => catalog.some((u) => String(u.id) === String(id) && u.open));
                         if (before !== state.picked.length && typeof paintBar === 'function') paintBar();
+                        if (data.policy) applyLivePolicy(data.policy);
                         renderRooms();
                         paintActivities();
                     })
@@ -1313,6 +1412,64 @@
         'rate' => $bookingTaxRate,
         'exclusive' => $bookingTaxExclusive,
     ]) !!};
+            let BOOKING_DOWN_PCT = Number(@json((int) (\App\Support\BookingRules::downPaymentEnabled() ? \App\Support\BookingRules::downPaymentPercent() : 0)));
+            function applyLivePolicy(policy) {
+                if (!policy || typeof policy !== 'object') return;
+                const pct = policy.down_payment_enabled ? Math.max(0, Math.min(99, Number(policy.down_payment_percent || 0))) : 0;
+                BOOKING_DOWN_PCT = pct;
+                if (policy.tax && typeof policy.tax === 'object') {
+                    BOOKING_TAX.active = !!policy.tax.active;
+                    BOOKING_TAX.rate = Number(policy.tax.rate || 0);
+                    BOOKING_TAX.exclusive = !!policy.tax.exclusive;
+                }
+                const childNode = $('childFreePolicyText');
+                if (childNode && policy.child_free_policy_text) childNode.textContent = policy.child_free_policy_text;
+
+                const revBox = $('reviewDownBox');
+                if (revBox) {
+                    revBox.hidden = pct <= 0;
+                    const t = $('reviewDownTitle');
+                    if (t) t.innerHTML = '<i class="bi bi-wallet2"></i> ' + pct + '% Downpayment Policy (Before You Pay)';
+                    const n = $('reviewDownNotice');
+                    if (n && policy.down_payment_notice) n.textContent = policy.down_payment_notice;
+                    const l = $('reviewDownPctLabel');
+                    if (l) l.textContent = pct + '% Downpayment';
+                }
+
+                document.querySelectorAll('.pay-fields').forEach((pf) => {
+                    pf.dataset.downPercent = String(pct);
+                    const dpCard = pf.querySelector('[data-dp-card]');
+                    const dpPlan = pf.querySelector('[data-dp-plan-wrap]');
+                    if (dpCard) dpCard.hidden = pct <= 0;
+                    if (dpPlan) dpPlan.hidden = pct <= 0;
+                    const dpTitle = pf.querySelector('[data-dp-title]');
+                    if (dpTitle && policy.down_payment_title) dpTitle.textContent = policy.down_payment_title + ' (' + pct + '%)';
+                    const dpNotice = pf.querySelector('[data-dp-notice]');
+                    if (dpNotice && policy.down_payment_notice) dpNotice.textContent = policy.down_payment_notice;
+                    const dpRules = pf.querySelector('[data-dp-rules]');
+                    if (dpRules && Array.isArray(policy.down_payment_rules)) {
+                        dpRules.innerHTML = '';
+                        policy.down_payment_rules.forEach((rule) => {
+                            const li = document.createElement('li');
+                            li.textContent = rule;
+                            dpRules.appendChild(li);
+                        });
+                    }
+                    const dpRadioTitle = pf.querySelector('[data-dp-radio-title]');
+                    if (dpRadioTitle) dpRadioTitle.textContent = pct + '% Downpayment';
+                    const dpRadioSub = pf.querySelector('[data-dp-radio-sub]');
+                    if (dpRadioSub) dpRadioSub.textContent = 'Pay ' + pct + '% now · Pay Later at resort';
+                    const downInput = pf.querySelector('input[name="payment_plan"][value="down"]');
+                    const fullInput = pf.querySelector('input[name="payment_plan"][value="full"]');
+                    if (downInput) {
+                        downInput.disabled = pct <= 0;
+                        if (pct <= 0 && downInput.checked && fullInput) {
+                            fullInput.checked = true;
+                        }
+                    }
+                });
+                if (typeof refreshActivityTotal === 'function') refreshActivityTotal();
+            }
             function refreshActivityTotal() {
                 const total = $('payTotal');
                 if (!total) return;
@@ -1335,13 +1492,25 @@
                 let discountAmt = 0;
                 const discSel = $('bookDiscountSelect');
                 const discOpt = discSel?.selectedOptions?.[0];
-                if (discOpt && discOpt.value) {
+                const discCheck = syncDiscountVerificationUI(discOpt);
+                if (discOpt && discOpt.value && discCheck.ready) {
                     const minAmt = parseFloat(discOpt.dataset.min || '0') || 0;
                     const val = parseFloat(discOpt.dataset.value || '0') || 0;
-                    if (grossSubtotal >= minAmt) {
+                    const appliesTo = discOpt.dataset.appliesTo || 'all';
+                    let eligibleSub = grossSubtotal;
+                    if (appliesTo === 'activity') {
+                        eligibleSub = Math.round(extra * 100) / 100;
+                    } else if ((appliesTo === 'room' || appliesTo === 'cottage') && typeof state !== 'undefined' && Array.isArray(state.picked) && state.picked.length > 0 && !state.exclusive) {
+                        const mult = state.stay === 'hour' ? Math.max(1, Number(state.hours || 1)) : Math.max(1, Number(nightsCount() || 1));
+                        const matchRate = state.picked
+                            .filter((u) => u && u.type === appliesTo)
+                            .reduce((sum, u) => sum + Number(state.stay === 'hour' ? (u.hour_price || 0) : (u.price || 0)), 0);
+                        eligibleSub = Math.round(matchRate * mult * 100) / 100;
+                    }
+                    if (eligibleSub > 0 && eligibleSub >= minAmt) {
                         discountAmt = discOpt.dataset.type === 'fixed'
-                            ? Math.min(grossSubtotal, val)
-                            : Math.round(grossSubtotal * (Math.min(100, val) / 100) * 100) / 100;
+                            ? Math.min(eligibleSub, val)
+                            : Math.round(eligibleSub * (Math.min(100, val) / 100) * 100) / 100;
                     }
                 }
                 const discRow = $('reviewDiscountRow');
@@ -1370,7 +1539,7 @@
                 }
                 $('reviewTotal').textContent = peso(grandTotal);
                 total.textContent = peso(grandTotal);
-                const downPctVal = Number(@json((int) (\App\Support\BookingRules::downPaymentEnabled() ? \App\Support\BookingRules::downPaymentPercent() : 0)));
+                const downPctVal = Number(BOOKING_DOWN_PCT || 0);
                 if ($('reviewDownAmt') && downPctVal > 0) {
                     $('reviewDownAmt').textContent = peso(Math.round(grandTotal * downPctVal) / 100);
                 }
@@ -1381,7 +1550,114 @@
                 paintPickBar();
                 if (typeof refreshPayQuote === 'function') refreshPayQuote($('lpBookForm'));
             }
-            $('bookDiscountSelect')?.addEventListener('change', refreshActivityTotal);
+                        function syncDiscountVerificationUI(discOpt) {
+                const codeWrap = $('bookDiscountCodeWrap');
+                const proofWrap = $('bookDiscountProofWrap');
+                const descEl = $('bookDiscountDesc');
+                const badge = $('bookDiscountStatusBadge');
+                const errEl = $('bookDiscountError');
+                const codeInput = $('bookDiscountCodeInput');
+                const codeHint = $('bookDiscountCodeHint');
+                const holderInput = $('bookDiscountHolderName');
+                const idNumInput = $('bookDiscountIdNumber');
+                const proofInput = $('bookDiscountProofImage');
+
+                if (!discOpt || !discOpt.value) {
+                    if (codeWrap) codeWrap.hidden = true;
+                    if (proofWrap) proofWrap.hidden = true;
+                    if (descEl) descEl.style.display = 'none';
+                    if (badge) badge.style.display = 'none';
+                    if (errEl) errEl.hidden = true;
+                    [codeInput, holderInput, idNumInput, proofInput].forEach((el) => { if (el) el.required = false; });
+                    return { ready: true, error: '' };
+                }
+
+                const reqCode = (discOpt.dataset.code || '').trim().toUpperCase();
+                const reqId = discOpt.dataset.requiresId === '1';
+                const desc = (discOpt.dataset.desc || '').trim();
+
+                if (descEl) {
+                    descEl.textContent = desc;
+                    descEl.style.display = desc ? 'block' : 'none';
+                }
+                if (codeWrap) codeWrap.hidden = !reqCode;
+                if (proofWrap) proofWrap.hidden = !reqId;
+                if (codeInput) codeInput.required = !!reqCode;
+                if (holderInput) holderInput.required = reqId;
+                if (idNumInput) idNumInput.required = reqId;
+                if (proofInput) proofInput.required = reqId;
+
+                let error = '';
+                if (reqCode) {
+                    const entered = (codeInput?.value || '').trim().toUpperCase();
+                    if (!entered) {
+                        error = 'Enter the promo code to apply this discount.';
+                        if (codeHint) { codeHint.textContent = 'Enter the promo code to activate this discount.'; codeHint.style.color = '#64748b'; }
+                    } else if (entered !== reqCode) {
+                        error = 'Promo code does not match. Check the code and try again.';
+                        if (codeHint) { codeHint.textContent = 'Promo code does not match.'; codeHint.style.color = '#dc2626'; }
+                    } else if (codeHint) {
+                        codeHint.textContent = 'Promo code verified!';
+                        codeHint.style.color = '#059669';
+                    }
+                }
+
+                if (!error && reqId) {
+                    const holderOk = (holderInput?.value || '').trim().length >= 2;
+                    const idOk = (idNumInput?.value || '').trim().length >= 2;
+                    const fileOk = !!(proofInput?.files && proofInput.files.length > 0);
+                    if (!holderOk || !idOk || !fileOk) {
+                        error = 'Fill in the ID holder name, ID number, and upload a clear photo of the valid ID to apply this discount.';
+                    }
+                }
+
+                if (badge) {
+                    badge.style.display = 'inline-block';
+                    if (!error) {
+                        badge.textContent = reqId ? 'ID proof ready · Applied' : 'Applied';
+                        badge.style.background = '#ecfdf5';
+                        badge.style.color = '#047857';
+                        badge.style.border = '1px solid #a7f3d0';
+                    } else {
+                        badge.textContent = reqId ? 'ID details required' : 'Code required';
+                        badge.style.background = '#fffbeb';
+                        badge.style.color = '#b45309';
+                        badge.style.border = '1px solid #fde68a';
+                    }
+                }
+
+                if (!error && errEl) errEl.hidden = true;
+                return { ready: !error, error };
+            }
+
+            $('bookDiscountSelect')?.addEventListener('change', () => {
+                if ($('bookDiscountError')) $('bookDiscountError').hidden = true;
+                refreshActivityTotal();
+            });
+            ['bookDiscountCodeInput', 'bookDiscountHolderName', 'bookDiscountIdNumber'].forEach((id) => {
+                $(id)?.addEventListener('input', refreshActivityTotal);
+            });
+            $('bookDiscountProofImage')?.addEventListener('change', (ev) => {
+                const file = ev.target.files?.[0];
+                const wrap = $('bookDiscountProofPreview');
+                const img = $('bookDiscountProofImg');
+                const nameEl = $('bookDiscountProofName');
+                if (file && wrap && img && nameEl) {
+                    nameEl.textContent = file.name;
+                    const reader = new FileReader();
+                    reader.onload = (e) => { img.src = e.target.result; wrap.hidden = false; };
+                    reader.readAsDataURL(file);
+                } else if (wrap) {
+                    wrap.hidden = true;
+                }
+                refreshActivityTotal();
+            });
+            $('bookDiscountProofClear')?.addEventListener('click', () => {
+                const inp = $('bookDiscountProofImage');
+                if (inp) inp.value = '';
+                if ($('bookDiscountProofPreview')) $('bookDiscountProofPreview').hidden = true;
+                refreshActivityTotal();
+            });
             const ACTIVITY_USAGE = @json((object) ($activityUsage ?? []));
             function activitySpotsLeft(row, day) {
                 const limit = Number(row.dataset.limit || 0);
@@ -1677,6 +1953,17 @@
                 show(3, 'review');
             }
             function openPayment() {
+                const discSel = $('bookDiscountSelect');
+                const discOpt = discSel?.selectedOptions?.[0];
+                if (discOpt && discOpt.value) {
+                    const chk = syncDiscountVerificationUI(discOpt);
+                    if (!chk.ready) {
+                        const errEl = $('bookDiscountError');
+                        if (errEl) { errEl.textContent = chk.error; errEl.hidden = false; }
+                        $('bookDiscountBox')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        return;
+                    }
+                }
                 if (document.body.dataset.signedIn !== '1') { openLoginModal(null, bookingReturn('pay')); return; }
                 show(4, 'pay');
                 if (typeof showPayPanels === 'function') showPayPanels($('lpBookForm'));

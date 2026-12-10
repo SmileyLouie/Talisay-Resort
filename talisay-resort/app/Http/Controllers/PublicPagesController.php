@@ -45,8 +45,15 @@ class PublicPagesController extends Controller
         $tourAssets = TourAsset::active()->get();
         $tourVideo = $tourAssets->firstWhere('type', 'video');
 
-        // Hero slideshow: only resort gallery photos uploaded in File Maintenance -> Resort gallery.
-        $heroSlides = GalleryPhoto::ordered()->get()
+        // Hero slideshow: resort gallery photos uploaded in File Maintenance -> Resort gallery.
+        $heroSlides = GalleryPhoto::gallery()->ordered()->get()
+            ->map(fn (GalleryPhoto $photo) => ['type' => 'image', 'src' => $photo->imageUrl()])
+            ->filter(fn (array $slide) => filled($slide['src']))
+            ->unique('src')
+            ->values();
+
+        // Separate Home Scrolling Gallery Strip photos (falls back to heroSlides if none uploaded yet).
+        $stripSlides = GalleryPhoto::homeStrip()->ordered()->get()
             ->map(fn (GalleryPhoto $photo) => ['type' => 'image', 'src' => $photo->imageUrl()])
             ->filter(fn (array $slide) => filled($slide['src']))
             ->unique('src')
@@ -56,6 +63,7 @@ class PublicPagesController extends Controller
             'roomUnits'      => $units->where('unit_type', 'room')->values(),
             'cottageUnits'   => $units->where('unit_type', 'cottage')->values(),
             'heroSlides'     => $heroSlides,
+            'stripSlides'    => $stripSlides,
             'tourVideoUrl'   => $this->tourVideoUrl($tourVideo),
             'tourVideoTitle' => $tourVideo->title ?? 'Talisay Beach Resort',
             'landingReviews' => $this->publicReviews()->take(12)->get(),
@@ -70,11 +78,15 @@ class PublicPagesController extends Controller
         $units = $this->units();
         $tourAssets = TourAsset::active()->get();
         $tourVideo = $tourAssets->firstWhere('type', 'video');
+        $stripGallery = GalleryPhoto::homeStrip()->ordered()->get();
+        $aboutGallerySection = $stripGallery->isNotEmpty()
+            ? GalleryPhoto::SECTION_HOME_STRIP
+            : GalleryPhoto::SECTION_GALLERY;
 
         return view('public.about', $this->shared('about') + [
             'bannerImage'   => '/images/hero-landing.jpg',
-            'galleryPhotos' => GalleryPhoto::ordered()->get(),
-            'galleryStamp'  => GalleryPhoto::stamp(),
+            'galleryPhotos' => $stripGallery->isNotEmpty() ? $stripGallery : GalleryPhoto::gallery()->ordered()->get(),
+            'galleryStamp'  => GalleryPhoto::stamp($aboutGallerySection),
             'tourScenes'   => $tourAssets,
             'tourVideoUrl' => $this->tourVideoUrl($tourVideo),
             'roomCount'    => $units->where('unit_type', 'room')->count(),
@@ -93,7 +105,11 @@ class PublicPagesController extends Controller
      */
     public function aboutGallery(Request $request)
     {
-        $stamp = GalleryPhoto::stamp();
+        $stripGallery = GalleryPhoto::homeStrip()->ordered()->get();
+        $section = $stripGallery->isNotEmpty()
+            ? GalleryPhoto::SECTION_HOME_STRIP
+            : GalleryPhoto::SECTION_GALLERY;
+        $stamp = GalleryPhoto::stamp($section);
         $headers = ['Cache-Control' => 'no-store', 'X-Gallery-Stamp' => $stamp];
 
         if ($request->query('stamp') === $stamp) {
@@ -101,7 +117,7 @@ class PublicPagesController extends Controller
         }
 
         return response()->view('public.partials.about-gallery', [
-            'galleryPhotos' => GalleryPhoto::ordered()->get(),
+            'galleryPhotos' => $stripGallery->isNotEmpty() ? $stripGallery : GalleryPhoto::gallery()->ordered()->get(),
             'galleryStamp'  => $stamp,
         ], 200, $headers);
     }
@@ -311,12 +327,31 @@ class PublicPagesController extends Controller
             ],
         ]);
 
+        $tax = app(\App\Services\Tax\TaxConfigurationService::class)->current();
+        $downEnabled = \App\Support\BookingRules::downPaymentEnabled();
+        $downPct = $downEnabled ? \App\Support\BookingRules::downPaymentPercent() : 0;
+
         return response()->json([
             'units' => $units,
             'unitStatuses' => $unitStatuses,
             'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
             'fullResortDays' => Booking::fullResortRanges(),
             'activityUsage' => \App\Models\ResortActivity::upcomingUsage(),
+            'policy' => [
+                'down_payment_enabled' => $downEnabled,
+                'down_payment_percent' => $downPct,
+                'down_payment_title' => \App\Support\BookingRules::downPaymentPolicyTitle(),
+                'down_payment_notice' => \App\Support\BookingRules::downPaymentPolicyNotice(),
+                'down_payment_rules' => \App\Support\BookingRules::downPaymentPolicyRules(),
+                'child_free_policy_text' => \App\Support\BookingRules::childFreePolicyText(),
+                'check_in_time' => \App\Support\BookingRules::checkInTime(),
+                'check_out_time' => \App\Support\BookingRules::checkOutTime(),
+                'tax' => [
+                    'active' => $tax->chargesGuestVat(),
+                    'rate' => (float) ($tax->vat_rate ?? 12),
+                    'exclusive' => $tax->pricing_method === \App\Models\TaxConfiguration::METHOD_EXCLUSIVE,
+                ],
+            ],
         ])->header('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
 

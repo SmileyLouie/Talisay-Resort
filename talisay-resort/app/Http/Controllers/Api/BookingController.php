@@ -163,10 +163,12 @@ class BookingController extends Controller
 
     public function store(Request $request)
     {
+        $maxDate = \App\Support\BookingRules::maxBookingDateString();
+        $maxDateLabel = \App\Support\BookingRules::maxBookingDateDisplay();
         $request->validate([
             'accommodation_unit_id' => 'bail|required|integer|exists:accommodation_units,id',
-            'booking_date'          => 'required|date|after_or_equal:today',
-            'check_out_date'        => 'nullable|date|after:booking_date',
+            'booking_date'          => "required|date|after:today|before_or_equal:{$maxDate}",
+            'check_out_date'        => "nullable|date|after:booking_date|before_or_equal:{$maxDate}",
             'stay_type'             => 'nullable|in:night,hour',
             'hours_count'           => 'required_if:stay_type,hour|nullable|integer|min:1|max:12',
             'hour_start'            => ['required_if:stay_type,hour', 'nullable', 'regex:/^(?:[01]\d|2[0-3]):[0-5]\d$/'],
@@ -179,7 +181,13 @@ class BookingController extends Controller
             'activity_people'       => 'nullable|array|max:12',
             'activity_people.*'     => 'nullable|integer|min:1|max:500',
             'payment_method'        => PaymentMethod::methodRule(false),
-        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false), [
+            'booking_date.after'             => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'check_in_date.after'            => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'booking_date.before_or_equal'   => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_in_date.before_or_equal'  => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_out_date.before_or_equal' => "Check-out cannot be more than 1 year from today (latest date: {$maxDateLabel}).",
+        ]);
 
         $user = $request->user();
         if (!$user->isTourist()) {
@@ -257,9 +265,11 @@ class BookingController extends Controller
 
     public function storeSpecial(Request $request)
     {
+        $maxDate = \App\Support\BookingRules::maxBookingDateString();
+        $maxDateLabel = \App\Support\BookingRules::maxBookingDateDisplay();
         $request->validate([
-            'check_in_date'    => 'required|date|after_or_equal:today',
-            'check_out_date'   => 'required|date|after:check_in_date',
+            'check_in_date'    => "required|date|after:today|before_or_equal:{$maxDate}",
+            'check_out_date'   => "required|date|after:check_in_date|before_or_equal:{$maxDate}",
             'guests_count'     => 'required|integer|min:1|max:'.\App\Models\CapacitySchedule::visitorCap(),
             'special_requests' => 'nullable|string|max:1000',
             'activity_ids'     => 'nullable|array|max:12',
@@ -267,7 +277,13 @@ class BookingController extends Controller
             'activity_people'  => 'nullable|array|max:12',
             'activity_people.*' => 'nullable|integer|min:1|max:500',
             'payment_method'   => PaymentMethod::methodRule(),
-        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false), [
+            'booking_date.after'             => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'check_in_date.after'            => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'booking_date.before_or_equal'   => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_in_date.before_or_equal'  => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_out_date.before_or_equal' => "Check-out cannot be more than 1 year from today (latest date: {$maxDateLabel}).",
+        ]);
 
         $user = $request->user();
         if (!$user->isTourist()) {
@@ -480,7 +496,13 @@ class BookingController extends Controller
             'payment_method' => PaymentMethod::methodRule(false),
             'notes' => 'nullable|string|max:500',
             'confirm_transfer' => 'nullable|boolean',
-        ] + PaymentMethod::extraRules($request->input('payment_method'), false));
+        ] + PaymentMethod::extraRules($request->input('payment_method'), false), [
+            'booking_date.after'             => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'check_in_date.after'            => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
+            'booking_date.before_or_equal'   => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_in_date.before_or_equal'  => "Reservations can only be booked up to 1 year in advance (latest date: {$maxDateLabel}).",
+            'check_out_date.before_or_equal' => "Check-out cannot be more than 1 year from today (latest date: {$maxDateLabel}).",
+        ]);
 
         try {
             $preview = $this->extensions->preview(

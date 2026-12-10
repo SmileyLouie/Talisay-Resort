@@ -271,6 +271,8 @@ class AutomationService
             $sent++;
         }
 
+        $sent += app(GuestNotificationService::class)->syncAllActiveGuests();
+
         return $sent;
     }
 

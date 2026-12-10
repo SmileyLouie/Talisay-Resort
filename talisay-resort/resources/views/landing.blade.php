@@ -62,28 +62,66 @@
 @include('partials.public-smart-search')
 
 {{-- ── Resort information ── --}}
+@php
+    $aboutSentences = [
+        $resortInfo['name'].' sits on the tranquil shore of '.$resortInfo['address'].', where gentle ocean breezes, calm turquoise waters, and warm Leyteño hospitality welcome every guest.',
+        'Whether you are planning an overnight getaway in a cozy coastal room, a relaxing day trip in an open-air beachfront cottage, a flexible hourly stay by the water, or an exclusive full-resort celebration, every space is prepared with comfort and care.',
+        'Explore the grounds ahead of time with our interactive 360° virtual tour, check live room and cottage availability online, and add snorkeling, island hopping, crystal kayaking, or a sunset bonfire to make your stay unforgettable.',
+        'With seamless online reservations, secure digital payments, verified Senior Citizen, PWD, and Student discounts, and a 24/7 AI concierge ready to assist you, your coastal escape begins the moment you book.',
+        'Wake up to golden sunrises over the bay, unwind beneath swaying palms, and create lasting seaside memories with family and friends at '.$resortInfo['name'].'.',
+    ];
+@endphp
 <section class="lp-section lp-about lp-center lp-reveal" id="about">
     <div class="lp-label">About the resort</div>
-    <p class="lp-lead">{{ $resortInfo['name'] }} sits on the shore of {{ $resortInfo['address'] }}. Guests can stay overnight in a room or cottage, spend a few hours in a room by the water, and take a 360° tour of the grounds before they ever arrive.</p>
+    <div class="lp-about-scroll-box" id="lpAboutScrollBox" aria-label="About {{ $resortInfo['name'] }}">
+        <div class="lp-about-scroll-track">
+            @for($copy = 0; $copy < 2; $copy++)
+                <div class="lp-about-scroll-group" @if($copy === 1) aria-hidden="true" @endif>
+                    @foreach($aboutSentences as $sentence)
+                        <p>{{ $sentence }}</p>
+                    @endforeach
+                </div>
+            @endfor
+        </div>
+    </div>
     <a class="lp-btn lp-btn-navy" href="{{ route('public.about') }}">More about the resort <i class="bi bi-arrow-right"></i></a>
 </section>
 
-{{-- ── Full-width tour section (gallery photo background only) ── --}}
+{{-- ── Full-width tour section (infinite side-scrolling resort gallery) ── --}}
 @php
-    $tourBgImage = $heroSlides->first()['src'] ?? '/images/hero-landing.jpg';
+    $tourSourceSlides = (isset($stripSlides) && $stripSlides->isNotEmpty()) ? $stripSlides : $heroSlides;
+    $tourGalleryImages = $tourSourceSlides->pluck('src')->filter()->values();
+    if ($tourGalleryImages->isEmpty()) {
+        $tourGalleryImages = collect(['/images/hero-landing.jpg']);
+    }
+    $tourStrip = $tourGalleryImages;
+    while ($tourStrip->count() < 6) {
+        $tourStrip = $tourStrip->concat($tourGalleryImages)->values();
+    }
+    $tourMarqueeDuration = max(24, $tourStrip->count() * 6);
 @endphp
 <section class="lp-video" id="tour">
-    <div class="lp-slide is-active" style="position:absolute;inset:0;background-image:url('{{ $tourBgImage }}');opacity:1;transform:none;"></div>
-    <div class="lp-video-overlay">
-        <div class="lp-label">Tour the resort</div>
-        <h2>{{ $tourVideoTitle }}</h2>
-        <p>Walk the beach, the cottages, and the rooms from your screen. The full 360° tour lets you look around every scene before you reserve.</p>
-        <div class="lp-video-actions">
-            <a class="lp-btn lp-btn-sand" href="{{ route('public.booking') }}" data-book><i class="bi bi-calendar-check"></i> Book a stay</a>
-            <a class="lp-btn lp-btn-ghost" href="{{ route('tour.viewer') }}"><i class="bi bi-badge-vr"></i> Full 360° tour</a>
+    <div class="lp-tour-marquee" id="lpTourMarquee" data-gallery='@json($tourGalleryImages->values())'>
+        <div class="lp-tour-marquee-track" style="--marquee-duration: {{ $tourMarqueeDuration }}s;">
+            @for($loopCopy = 0; $loopCopy < 2; $loopCopy++)
+                <div class="lp-tour-marquee-group">
+                    @foreach($tourStrip as $imgSrc)
+                        <div class="lp-tour-marquee-item" data-gallery-idx="{{ $loop->index % $tourGalleryImages->count() }}" role="button" tabindex="0" aria-label="View gallery photo">
+                            <img src="{{ $imgSrc }}" alt="Talisay Beach Resort gallery" loading="eager">
+                        </div>
+                    @endforeach
+                </div>
+            @endfor
         </div>
     </div>
 </section>
+
+<div class="lp-gallery-lightbox" id="lpGalleryLightbox" role="dialog" aria-modal="true" aria-label="Gallery photo viewer" hidden>
+    <button type="button" class="lp-gallery-lightbox-close" data-lb-close aria-label="Close photo"><i class="bi bi-x-lg"></i></button>
+    <div class="lp-gallery-lightbox-stage">
+        <img id="lpGalleryLightboxImg" src="" alt="Talisay Beach Resort gallery photo">
+    </div>
+</div>
 
 {{-- ── Rooms slideshow ── --}}
 <section class="lp-section lp-reveal" id="rooms">
@@ -95,7 +133,7 @@
             @if($roomUnits->isNotEmpty())
                 <ul class="lp-unit-list">
                     @foreach($roomUnits as $unit)
-                        <li>{{ $unit->unit_number }} · {{ $unit->variant_label }}</li>
+                        <li data-slide-key="unit-{{ $unit->id }}" role="button" tabindex="0">{{ $unit->unit_number }} · {{ $unit->variant_label }}</li>
                     @endforeach
                 </ul>
             @endif
@@ -105,7 +143,7 @@
             <div class="lp-slider" data-slider data-interval="5000" aria-label="Room photos">
                 @foreach($roomSlides as $i => $unit)
                     @php $media = $unitMedia($unit); @endphp
-                    <div class="lp-slider-item {{ $i === 0 ? 'is-active' : '' }}">
+                    <div class="lp-slider-item {{ $i === 0 ? 'is-active' : '' }}" data-slide-key="unit-{{ $unit->id }}">
                         @if($media['type'] === 'image')
                             <img src="{{ $media['src'] }}" alt="{{ $unit->unit_number }}" loading="lazy">
                         @elseif($media['type'] === 'video')
@@ -147,7 +185,7 @@
             @if($cottageUnits->isNotEmpty())
                 <ul class="lp-unit-list">
                     @foreach($cottageUnits as $unit)
-                        <li>{{ $unit->unit_number }} · {{ $unit->variant_label }}</li>
+                        <li data-slide-key="unit-{{ $unit->id }}" role="button" tabindex="0">{{ $unit->unit_number }} · {{ $unit->variant_label }}</li>
                     @endforeach
                 </ul>
             @endif
@@ -157,7 +195,7 @@
             <div class="lp-slider" data-slider data-interval="5600" aria-label="Cottage photos">
                 @foreach($cottageSlides as $i => $unit)
                     @php $media = $unitMedia($unit); @endphp
-                    <div class="lp-slider-item {{ $i === 0 ? 'is-active' : '' }}">
+                    <div class="lp-slider-item {{ $i === 0 ? 'is-active' : '' }}" data-slide-key="unit-{{ $unit->id }}">
                         @if($media['type'] === 'image')
                             <img src="{{ $media['src'] }}" alt="{{ $unit->unit_number }}" loading="lazy">
                         @elseif($media['type'] === 'video')
@@ -198,14 +236,14 @@
             <p class="lp-copy">Snorkeling, island hopping, and other activities arranged at the resort. Add one when you book a room or cottage.</p>
             <ul class="lp-unit-list">
                 @foreach($activities as $activity)
-                    <li>{{ $activity->title }}@if($activity->price !== null) · ₱{{ number_format($activity->price, 0) }}@endif</li>
+                    <li data-slide-key="act-{{ $activity->id }}" role="button" tabindex="0">{{ $activity->title }}@if($activity->price !== null) · ₱{{ number_format($activity->price, 0) }}@endif</li>
                 @endforeach
             </ul>
             <a class="lp-btn lp-btn-navy" href="{{ route('public.activities') }}">See all activities <i class="bi bi-arrow-right"></i></a>
         </div>
         <div class="lp-slider" data-slider data-interval="5200" aria-label="Activity photos">
             @foreach($activities as $i => $activity)
-                <div class="lp-slider-item {{ $i === 0 ? 'is-active' : '' }}">
+                <div class="lp-slider-item {{ $i === 0 ? 'is-active' : '' }}" data-slide-key="act-{{ $activity->id }}">
                     @if($activity->imageUrl())
                         <img src="{{ $activity->imageUrl() }}" alt="{{ $activity->title }}" loading="lazy">
                     @else
@@ -238,37 +276,70 @@
 </section>
 @endif
 
-{{-- ── Arrival and registration information ── --}}
+{{-- ── Arrival and registration information (100% live from Settings & Payment Methods) ── --}}
+@php
+    $livePayNames = \App\Models\PaymentMethod::catalog()->pluck('name')->filter()->values();
+    $livePayList = match ($livePayNames->count()) {
+        0 => 'online payment',
+        1 => $livePayNames->first(),
+        2 => $livePayNames->get(0).' or '.$livePayNames->get(1),
+        default => $livePayNames->slice(0, -1)->implode(', ').', or '.$livePayNames->last(),
+    };
+    $liveOpens = \App\Support\BookingRules::display(\App\Support\BookingRules::openingTime());
+    $liveCloses = \App\Support\BookingRules::display(\App\Support\BookingRules::closingTime());
+    $liveCheckIn = \App\Support\BookingRules::display(\App\Support\BookingRules::checkInTime());
+    $liveCheckOut = \App\Support\BookingRules::display(\App\Support\BookingRules::checkOutTime());
+    $liveHourlyEnabled = \App\Support\BookingRules::hourlyStaysEnabled();
+    $liveHourlyStarts = array_values(\App\Support\BookingRules::hourlyStartTimes());
+    $liveHourlyRange = count($liveHourlyStarts) >= 2
+        ? $liveHourlyStarts[0].' to '.end($liveHourlyStarts)
+        : $liveOpens.' to '.$liveCloses;
+    $liveDownEnabled = \App\Support\BookingRules::downPaymentEnabled();
+    $liveDownPct = \App\Support\BookingRules::downPaymentPercent();
+    $liveCancelDays = \App\Support\ResortPolicy::cancellationCutoffDays();
+@endphp
 <section class="lp-info" id="info">
     <div class="lp-section lp-reveal">
         <div class="lp-label">Convenience</div>
         <h2 class="lp-title">Arrival and Registration at the Resort</h2>
         <div class="lp-info-grid">
             <div class="lp-info-item">
-                <div class="lp-info-icon"><i class="bi bi-receipt"></i></div>
-                <div>
-                    <h4>Bring your booking reference</h4>
-                    <p>Show your reservation reference and your GCash receipt or payment confirmation at the reception area when you arrive. Your My Bookings page keeps both ready on your phone.</p>
+                <div class="lp-info-icon"><i class="bi bi-receipt-cutoff"></i></div>
+                <div class="lp-info-body">
+                    <div class="lp-info-head">
+                        <h4>Bring your booking reference</h4>
+                        <span class="lp-info-badge">Check-in {{ $liveCheckIn }}</span>
+                    </div>
+                    <p>Show your reservation reference and payment confirmation at the front desk when you arrive. Standard check-in starts at {{ $liveCheckIn }} and check-out is at {{ $liveCheckOut }} — your My Bookings page keeps everything ready on your phone.</p>
                 </div>
             </div>
             <div class="lp-info-item">
                 <div class="lp-info-icon"><i class="bi bi-clock-history"></i></div>
-                <div>
-                    <h4>Opening hours</h4>
-                    <p>The resort welcomes guests from {{ $resortInfo['opens'] }} to {{ $resortInfo['closes'] }} daily. Hourly stays can start between 8:00 AM and 8:00 PM and run from 1 to 12 hours.</p>
+                <div class="lp-info-body">
+                    <div class="lp-info-head">
+                        <h4>Opening &amp; stay hours</h4>
+                        <span class="lp-info-badge">{{ $liveOpens }} – {{ $liveCloses }}</span>
+                    </div>
+                    <p>The resort welcomes guests daily from {{ $liveOpens }} to {{ $liveCloses }}.@if($liveHourlyEnabled) Hourly stays can start between {{ $liveHourlyRange }} and end by {{ $liveCloses }}.@endif Online reservations are open from tomorrow up to 1 year in advance.</p>
                 </div>
             </div>
             <div class="lp-info-item">
                 <div class="lp-info-icon"><i class="bi bi-wallet2"></i></div>
-                <div>
-                    <h4>Payment at the resort</h4>
-                    <p>Pay online with GCash or a card, {{ \App\Support\BookingRules::downPaymentEnabled() ? 'either in full or with a ' . \App\Support\BookingRules::downPaymentPercent() . '% down payment, and settle' : 'in full, and settle' }} the balance at the desk.</p>
+                <div class="lp-info-body">
+                    <div class="lp-info-head">
+                        <h4>Payment options</h4>
+                        <span class="lp-info-badge">{{ $liveDownEnabled ? $liveDownPct.'% Downpayment' : 'Full Payment' }}</span>
+                    </div>
+                    <p>Pay online via {{ $livePayList }}, {{ $liveDownEnabled ? 'either in full or with a '.$liveDownPct.'% downpayment and settle the remaining balance at the front desk upon check-in.' : 'in full to confirm your reservation.' }}</p>
                 </div>
             </div>
             <div class="lp-info-item">
                 <div class="lp-info-icon"><i class="bi bi-arrow-counterclockwise"></i></div>
-            <div>
-                    <h4>Changes and cancellations</h4>
+                <div class="lp-info-body">
+                    <div class="lp-info-head">
+                        <h4>Changes and cancellations</h4>
+                        <span class="lp-info-badge">{{ $liveCancelDays }}-Day Free Cutoff</span>
+                    </div>
                     <p>{{ \App\Support\ResortPolicy::cancellationSummary() }} <a href="{{ route('public.terms') }}">Read the full terms</a>.</p>
                 </div>
             </div>
@@ -329,34 +400,6 @@
     </div>
 </section>
 
-{{-- ── Contact ── --}}
-<section class="lp-section lp-reveal" id="contact">
-    <div class="lp-contact-grid">
-        <div>
-            <div class="lp-label">Contact us</div>
-            <h2 class="lp-title">Reach us</h2>
-            <p class="lp-copy">Questions about a stay, a group booking, or the resort itself? Call or email the front desk. To reserve a room or the whole resort, use Booking.</p>
-            <div class="lp-contact-card">
-                <i class="bi bi-geo-alt-fill"></i>
-                <div><strong>Address</strong><span>{{ $resortInfo['address'] }}</span></div>
-            </div>
-            @if($resortInfo['phone'])
-                <div class="lp-contact-card">
-                    <i class="bi bi-telephone-fill"></i>
-                    <div><strong>Phone</strong><a href="tel:{{ preg_replace('/[^0-9+]/', '', $resortInfo['phone']) }}">{{ $resortInfo['phone'] }}</a></div>
-                </div>
-            @endif
-            <div class="lp-contact-card">
-                <i class="bi bi-envelope-fill"></i>
-                <div><strong>Email</strong><a href="mailto:{{ $resortInfo['email'] }}">{{ $resortInfo['email'] }}</a></div>
-            </div>
-            <div class="lp-contact-card">
-                <i class="bi bi-clock-fill"></i>
-                <div><strong>Open daily</strong><span>{{ $resortInfo['opens'] }} – {{ $resortInfo['closes'] }}</span></div>
-            </div>
-        </div>
-</div>
-</section>
 
 @endsection
 
@@ -443,6 +486,107 @@
             soundBtn.setAttribute('aria-label', video.muted ? 'Turn sound on' : 'Turn sound off');
             if (video.paused) video.play().catch(() => {});
         });
+    }
+
+    // Infinite gallery strip: stays scrolling on hover, pauses & opens lightbox on click.
+    const marquee = document.getElementById('lpTourMarquee');
+    const lightbox = document.getElementById('lpGalleryLightbox');
+    const lbImg = document.getElementById('lpGalleryLightboxImg');
+    const lbCounter = document.getElementById('lpGalleryLightboxCounter');
+    if (marquee && lightbox && lbImg) {
+        let galleryList = [];
+        try { galleryList = JSON.parse(marquee.dataset.gallery || '[]'); } catch (e) { galleryList = []; }
+        let lbIdx = 0;
+
+        const showLightbox = (idx) => {
+            if (!galleryList.length) return;
+            lbIdx = ((idx % galleryList.length) + galleryList.length) % galleryList.length;
+            lbImg.src = galleryList[lbIdx];
+            if (lbCounter) lbCounter.textContent = (lbIdx + 1) + ' / ' + galleryList.length;
+            marquee.classList.add('is-paused');
+            lightbox.hidden = false;
+            document.body.style.overflow = 'hidden';
+        };
+
+        const closeLightbox = () => {
+            lightbox.hidden = true;
+            marquee.classList.remove('is-paused');
+            document.body.style.overflow = '';
+        };
+
+        marquee.addEventListener('click', (e) => {
+            const item = e.target.closest('.lp-tour-marquee-item');
+            if (!item) return;
+            showLightbox(Number(item.dataset.galleryIdx) || 0);
+        });
+
+        marquee.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            const item = e.target.closest('.lp-tour-marquee-item');
+            if (!item) return;
+            e.preventDefault();
+            showLightbox(Number(item.dataset.galleryIdx) || 0);
+        });
+
+        lightbox.querySelector('[data-lb-close]')?.addEventListener('click', closeLightbox);
+        lightbox.querySelector('[data-lb-prev]')?.addEventListener('click', () => showLightbox(lbIdx - 1));
+        lightbox.querySelector('[data-lb-next]')?.addEventListener('click', () => showLightbox(lbIdx + 1));
+        lightbox.addEventListener('click', (e) => {
+            if (e.target === lightbox) closeLightbox();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (lightbox.hidden) return;
+            if (e.key === 'Escape') closeLightbox();
+            else if (e.key === 'ArrowLeft') showLightbox(lbIdx - 1);
+            else if (e.key === 'ArrowRight') showLightbox(lbIdx + 1);
+        });
+    }
+
+    // About story box: smooth upward auto-scroll + manual mouse-wheel / touch scroll up & down.
+    const aboutBox = document.getElementById('lpAboutScrollBox');
+    if (aboutBox && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        let userActive = false;
+        let resumeTimer = null;
+        let lastTime = performance.now();
+        let carry = 0;
+
+        const pauseBriefly = (ms) => {
+            userActive = true;
+            clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => { userActive = false; }, ms);
+        };
+
+        aboutBox.addEventListener('wheel', () => pauseBriefly(2200), { passive: true });
+        aboutBox.addEventListener('touchstart', () => pauseBriefly(3000), { passive: true });
+        aboutBox.addEventListener('pointerdown', () => pauseBriefly(3000), { passive: true });
+        aboutBox.addEventListener('scroll', () => {
+            const half = aboutBox.scrollHeight / 2;
+            if (half > 0) {
+                if (aboutBox.scrollTop >= half) aboutBox.scrollTop -= half;
+                else if (aboutBox.scrollTop <= 0 && userActive) aboutBox.scrollTop += half;
+            }
+        }, { passive: true });
+
+        const tick = (now) => {
+            const dt = Math.min(0.05, (now - lastTime) / 1000);
+            lastTime = now;
+            if (!userActive && !document.hidden) {
+                const half = aboutBox.scrollHeight / 2;
+                if (half > 0) {
+                    carry += dt * 24; // smooth 24px/sec upward glide
+                    if (carry >= 1) {
+                        const step = Math.floor(carry);
+                        carry -= step;
+                        aboutBox.scrollTop += step;
+                        if (aboutBox.scrollTop >= half) {
+                            aboutBox.scrollTop -= half;
+                        }
+                    }
+                }
+            }
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
     }
 })();
 </script>

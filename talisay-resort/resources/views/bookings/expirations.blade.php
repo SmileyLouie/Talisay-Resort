@@ -9,7 +9,7 @@
         <p class="text-slate-500 text-sm mb-0">Temporary holds, pending payments, and automatic releases.</p>
     </div>
     <div class="flex flex-wrap gap-2">
-        <a href="{{ route('settings.index', ['tab' => 'holds']) }}" class="btn-secondary-clean"><i class="bi bi-sliders"></i> Expiration settings</a>
+        <a href="{{ route('utilities.index', ['tab' => 'holds']) }}" class="btn-secondary-clean"><i class="bi bi-sliders"></i> Expiration settings</a>
         <form method="POST" action="{{ route('bookings.expirations.run') }}" onsubmit="return confirm('Run the expiration processor now?')">
             @csrf
             <button type="submit" class="btn-ocean"><i class="bi bi-arrow-repeat"></i> Run now</button>

@@ -8,6 +8,8 @@
     $addOld = old('_form') === 'add_photos';
     $editOld = old('_form') === 'edit_photo';
     $aboutUrl = \App\Support\PortalSites::clientUrl('/about#gallery');
+    $homeTourUrl = \App\Support\PortalSites::clientUrl('/#tour');
+    $stripPhotos = $stripPhotos ?? collect();
 @endphp
 
 <div class="res-head">
@@ -20,7 +22,7 @@
             <i class="bi bi-box-arrow-up-right"></i>
             <span>{{ __('View on About page') }}</span>
         </a>
-        <button type="button" class="btn-ocean" onclick="openGalleryUpload()">
+        <button type="button" class="btn-ocean" onclick="openGalleryUpload('gallery')">
             <i class="bi bi-cloud-arrow-up"></i>
             <span>{{ __('Post photos') }}</span>
         </button>
@@ -41,7 +43,7 @@
             <div class="gal-empty">
                 <i class="bi bi-images"></i>
                 <p>{{ __('No photos yet. Post the shore, the sunset, or the places guests come to see.') }}</p>
-                <button type="button" class="btn-ocean" onclick="openGalleryUpload()">
+                <button type="button" class="btn-ocean" onclick="openGalleryUpload('gallery')">
                     <i class="bi bi-cloud-arrow-up"></i>
                     <span>{{ __('Post photos') }}</span>
                 </button>
@@ -108,6 +110,86 @@
             </div>
         @endif
     </div>
+
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden mt-4">
+        <div class="tour-list-head">
+            <div>
+                <h2>{{ __('Home Scrolling Gallery Strip') }}</h2>
+                <p>{{ __('Separate photos for the infinite side-scrolling gallery on the client Home page.') }}</p>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="unit-count">{{ $stripPhotos->count() }} {{ $stripPhotos->count() === 1 ? __('photo') : __('photos') }}</span>
+                <a href="{{ $homeTourUrl }}" target="_blank" rel="noopener" class="btn-secondary-clean">
+                    <i class="bi bi-box-arrow-up-right"></i>
+                    <span>{{ __('View on Home page') }}</span>
+                </a>
+                <button type="button" class="btn-ocean" onclick="openGalleryUpload('home_strip')">
+                    <i class="bi bi-cloud-arrow-up"></i>
+                    <span>{{ __('Post strip photos') }}</span>
+                </button>
+            </div>
+        </div>
+
+        @if($stripPhotos->isEmpty())
+            <div class="gal-empty">
+                <i class="bi bi-collection-play"></i>
+                <p>{{ __('No separate scrolling strip photos yet. Until you upload here, the Home page scrolling strip uses your Resort Gallery photos.') }}</p>
+                <button type="button" class="btn-ocean" onclick="openGalleryUpload('home_strip')">
+                    <i class="bi bi-cloud-arrow-up"></i>
+                    <span>{{ __('Post strip photos') }}</span>
+                </button>
+            </div>
+        @else
+            <div class="gal-grid">
+                @foreach($stripPhotos as $photo)
+                    <article class="gal-card">
+                        <a href="{{ $photo->imageUrl() }}" target="_blank" rel="noopener" class="gal-thumb" title="{{ __('Open full size') }}">
+                            <img src="{{ $photo->imageUrl() }}" alt="{{ $photo->title ?: 'Home strip photo' }}" loading="lazy">
+                            <span class="gal-order">{{ $loop->iteration }}</span>
+                        </a>
+                        <div class="gal-body">
+                            <div class="gal-title">{{ $photo->title ?: __('Untitled photo') }}</div>
+                            <div class="gal-caption">{{ $photo->caption ?: __('No caption') }}</div>
+                        </div>
+                        <div class="gal-actions">
+                            <div class="gal-move">
+                                <form method="POST" action="{{ route('gallery.move', $photo) }}" class="m-0">
+                                    @csrf
+                                    @method('PATCH')
+                                    <input type="hidden" name="direction" value="up">
+                                    <button type="submit" class="res-icon-btn" title="{{ __('Move earlier') }}" aria-label="{{ __('Move earlier') }}" @disabled($loop->first)><i class="bi bi-arrow-left"></i></button>
+                                </form>
+                                <form method="POST" action="{{ route('gallery.move', $photo) }}" class="m-0">
+                                    @csrf
+                                    @method('PATCH')
+                                    <input type="hidden" name="direction" value="down">
+                                    <button type="submit" class="res-icon-btn" title="{{ __('Move later') }}" aria-label="{{ __('Move later') }}" @disabled($loop->last)><i class="bi bi-arrow-right"></i></button>
+                                </form>
+                            </div>
+                            <div class="gal-move">
+                                <button type="button" class="res-icon-btn"
+                                        data-gallery-edit
+                                        data-id="{{ $photo->id }}"
+                                        data-action="{{ route('gallery.update', $photo) }}"
+                                        data-title="{{ $photo->title }}"
+                                        data-caption="{{ $photo->caption }}"
+                                        data-src="{{ $photo->imageUrl() }}"
+                                        onclick="openGalleryEdit(this)"
+                                        title="{{ __('Edit photo') }}" aria-label="{{ __('Edit photo') }}">
+                                    <i class="bi bi-pencil"></i>
+                                </button>
+                                <form method="POST" action="{{ route('gallery.destroy', $photo) }}" class="m-0" onsubmit="return confirm('Remove this photo from the home scrolling strip?')">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit" class="res-icon-btn unit-delete" title="{{ __('Remove photo') }}" aria-label="{{ __('Remove photo') }}"><i class="bi bi-trash"></i></button>
+                                </form>
+                            </div>
+                        </div>
+                    </article>
+                @endforeach
+            </div>
+        @endif
+    </div>
 </div>
 
 {{-- Post photos --}}
@@ -117,7 +199,7 @@
             <div class="manual-head">
                 <div>
                     <h5 id="galleryUploadTitle">{{ __('Post photos') }}</h5>
-                    <p>{{ __('Choose up to 20 photos. They are added to the end of the gallery.') }}</p>
+                    <p id="galleryUploadSubtitle">{{ __('Choose up to 20 photos. They are added to the end of the gallery.') }}</p>
                 </div>
                 <button type="button" class="manual-close" data-bs-dismiss="modal" aria-label="Close">
                     <i class="bi bi-x-lg"></i>
@@ -126,6 +208,7 @@
             <form method="POST" action="{{ route('gallery.store') }}" enctype="multipart/form-data" data-loading>
                 @csrf
                 <input type="hidden" name="_form" value="add_photos">
+                <input type="hidden" name="section" id="gallerySection" value="{{ $addOld ? old('section', 'gallery') : 'gallery' }}">
                 <div class="manual-body">
                     @if($addOld && $errors->any())
                         <div class="unit-modal-error">{{ $errors->first() }}</div>
@@ -133,7 +216,7 @@
                     <label class="gal-drop" id="galleryDrop" for="galleryFiles">
                         <i class="bi bi-images"></i>
                         <strong>{{ __('Click to choose photos, or drop them here') }}</strong>
-                        <span>{{ __('JPG, PNG, or WebP, up to 8 MB each.') }}</span>
+                        <span>{{ __('JPG, PNG, or WebP, up to 20 MB each.') }}</span>
                         <input type="file" name="photos[]" id="galleryFiles" accept="image/jpeg,image/png,image/webp" multiple required>
                     </label>
                     <div class="gal-previews" id="galleryPreviews" hidden></div>
@@ -193,7 +276,7 @@
                         <label for="galleryEditFile">{{ __('Replace photo') }}</label>
                         <div>
                             <input type="file" name="photo" id="galleryEditFile" class="form-control-clean w-100" accept="image/jpeg,image/png,image/webp">
-                            <span class="manual-hint">{{ __('Optional. JPG, PNG, or WebP up to 8 MB.') }}</span>
+                            <span class="manual-hint">{{ __('Optional. JPG, PNG, or WebP up to 20 MB.') }}</span>
                         </div>
                     </div>
                 </div>
@@ -208,7 +291,16 @@
 
 @push('scripts')
 <script>
-function openGalleryUpload() {
+function openGalleryUpload(section) {
+    const target = section === 'home_strip' ? 'home_strip' : 'gallery';
+    const secInput = document.getElementById('gallerySection');
+    if (secInput) secInput.value = target;
+    const titleEl = document.getElementById('galleryUploadTitle');
+    const subEl = document.getElementById('galleryUploadSubtitle');
+    if (titleEl) titleEl.textContent = target === 'home_strip' ? 'Post Home Scrolling Strip photos' : 'Post Resort Gallery photos';
+    if (subEl) subEl.textContent = target === 'home_strip'
+        ? 'Choose up to 20 photos for the infinite side-scrolling gallery strip on the client Home page.'
+        : 'Choose up to 20 photos. They are added to the Resort Gallery (Hero slideshow & About page).';
     bootstrap.Modal.getOrCreateInstance(document.getElementById('galleryUploadModal')).show();
 }
 
@@ -268,7 +360,7 @@ function openGalleryEdit(btn) {
 
     document.addEventListener('DOMContentLoaded', () => {
         if (document.getElementById('galleryUploadModal').dataset.reopen === '1') {
-            openGalleryUpload();
+            openGalleryUpload(document.getElementById('gallerySection')?.value || 'gallery');
         }
         @if($editOld && $errors->any())
         const failed = document.querySelector('[data-gallery-edit][data-id="{{ (int) old('_photo_id') }}"]');

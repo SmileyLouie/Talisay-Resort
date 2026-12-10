@@ -186,9 +186,48 @@
         </label>
     </div>
 @elseif($section === 'discounts')
+    @php
+        $discPresets = \App\Models\Discount::standardPresets();
+        $discPresetMap = [];
+        foreach ($discPresets as $grpItems) {
+            foreach ($grpItems as $pName => $pCfg) {
+                $discPresetMap[$pName] = $pCfg;
+            }
+        }
+        $selectedDiscName = old('name', $row->name ?? '');
+    @endphp
     <div class="fm-row">
-        <label>Discount name <span class="req-star">*</span><span class="hint">Name shown to guests and staff.</span></label>
-        <input type="text" name="name" value="{{ old('name', $row->name ?? '') }}" class="form-control-clean text-xs" minlength="2" maxlength="120" required placeholder="Discount name" aria-label="Discount name">
+        <label>Discount name <span class="req-star">*</span><span class="hint">Select a standard resort discount.</span></label>
+        <select name="name" class="form-select-clean text-xs" required aria-label="Discount name"
+            data-discount-presets='@json($discPresetMap)'
+            onchange="(function(sel){
+                var form = sel.closest('form');
+                if (!form) return;
+                var map = {};
+                try { map = JSON.parse(sel.getAttribute('data-discount-presets') || '{}'); } catch (e) {}
+                var cfg = map[sel.value];
+                if (!cfg) return;
+                var typeEl = form.querySelector('select[name=&quot;type&quot;]');
+                var valEl = form.querySelector('input[name=&quot;value&quot;]');
+                var descEl = form.querySelector('textarea[name=&quot;description&quot;]');
+                var reqEl = form.querySelector('input[type=&quot;checkbox&quot;][name=&quot;requires_id&quot;]');
+                if (typeEl && cfg.type) typeEl.value = cfg.type;
+                if (valEl && cfg.value !== undefined) valEl.value = cfg.value;
+                if (descEl && cfg.description) descEl.value = cfg.description;
+                if (reqEl) reqEl.checked = !!cfg.requires_id;
+            })(this)">
+            <option value="" disabled @selected($selectedDiscName === '')>Select discount...</option>
+            @if($selectedDiscName !== '' && ! array_key_exists($selectedDiscName, $discPresetMap))
+                <option value="{{ $selectedDiscName }}" selected>{{ $selectedDiscName }}</option>
+            @endif
+            @foreach($discPresets as $groupLabel => $groupItems)
+                <optgroup label="{{ $groupLabel }}">
+                    @foreach($groupItems as $presetName => $presetCfg)
+                        <option value="{{ $presetName }}" @selected($selectedDiscName === $presetName)>{{ $presetName }}</option>
+                    @endforeach
+                </optgroup>
+            @endforeach
+        </select>
     </div>
     <div class="fm-row">
         <label>Promo code<span class="hint">Optional. Leave blank if applied without a code.</span></label>
@@ -235,7 +274,7 @@
             <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0">
                 <input type="hidden" name="requires_id" value="0">
                 <input type="checkbox" name="requires_id" value="1" {{ old('requires_id', $row->requires_id ?? false) ? 'checked' : '' }}>
-                Requires valid ID verification (e.g. Senior Citizen / PWD)
+                Requires valid ID verification (Senior Citizen / PWD / Student)
             </label>
             <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0">
                 <input type="hidden" name="is_active" value="0">
@@ -248,6 +287,14 @@
     <div class="fm-row">
         <label>Amenity <span class="req-star">*</span></label>
         <input type="text" name="name" value="{{ old('name', $row->name ?? '') }}" class="form-control-clean text-xs" minlength="2" maxlength="80" required placeholder="Amenity name" aria-label="Amenity name">
+    </div>
+    <div class="fm-row">
+        <label>Applies to <span class="req-star">*</span></label>
+        <select name="applies_to" class="form-select-clean text-xs" required>
+            @foreach(['room' => 'Rooms only', 'cottage' => 'Cottages only', 'both' => 'Rooms and cottages'] as $value => $label)
+                <option value="{{ $value }}" @selected(old('applies_to', $row->applies_to ?? 'both') === $value)>{{ $label }}</option>
+            @endforeach
+        </select>
     </div>
     <div class="fm-row">
         <label>Status</label>

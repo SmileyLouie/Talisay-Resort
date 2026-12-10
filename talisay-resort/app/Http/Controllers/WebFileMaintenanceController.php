@@ -37,7 +37,7 @@ class WebFileMaintenanceController extends Controller
             return redirect()->route('chatbot.index', ['tab' => $section]);
         }
         if (in_array($section, ['resort', 'rules'], true)) {
-            return redirect()->route('settings.index', ['tab' => $section === 'resort' ? 'resort' : 'property']);
+            return redirect()->route('utilities.index', ['tab' => $section === 'resort' ? 'resort' : 'property']);
         }
 
         $recordTabs = [
@@ -52,22 +52,29 @@ class WebFileMaintenanceController extends Controller
             ]);
         }
 
-        if ($section === 'vat') {
+        if (in_array($section, ['vat', 'discounts'], true)) {
             $taxConfig = app(\App\Services\Tax\TaxConfigurationService::class)->current();
             $taxHistory = \App\Models\TaxConfiguration::query()->with('creator:id,name')->latest('id')->limit(20)->get();
             $vatBookings = \App\Models\Booking::query()
                 ->whereNotIn('status', [\App\Models\Booking::STATUS_CANCELLED, \App\Models\Booking::STATUS_EXPIRED])
-                ->get(['total_amount', 'taxable_amount', 'tax_amount']);
+                ->get(['total_amount', 'taxable_amount', 'tax_amount', 'discount_amount']);
             $vatSummary = [
                 'gross' => round((float) $vatBookings->sum('total_amount'), 2),
                 'vat_deducted' => round((float) $vatBookings->sum('tax_amount'), 2),
                 'net_sales' => round((float) $vatBookings->sum(fn ($b) => (float) ($b->tax_amount > 0 ? $b->taxable_amount : $b->total_amount)), 2),
+                'discounts_total' => round((float) $vatBookings->sum('discount_amount'), 2),
                 'count' => $vatBookings->count(),
             ];
+            $discountRows = $this->rows('discounts');
+            $activeTab = ($section === 'discounts' || request()->query('tab') === 'discounts' || session('fm_active_tab') === 'discounts')
+                ? 'discounts'
+                : 'vat';
 
             return view('maintenance.index', $this->counts() + [
                 'section' => 'vat',
-                'rows' => collect(),
+                'activeTab' => $activeTab,
+                'rows' => $discountRows,
+                'discountRows' => $discountRows,
                 'taxConfig' => $taxConfig,
                 'taxHistory' => $taxHistory,
                 'vatSummary' => $vatSummary,
@@ -103,11 +110,19 @@ class WebFileMaintenanceController extends Controller
         $data = $this->validated($request, $section);
         $model = $this->model($section)::create($data + $this->uploads($request, $section));
         $this->syncGcashAccount($section, $model);
-        AuditLog::log('file_maintenance_created', $model, null, ['section' => $section]);
+        AuditLog::log('file_maintenance_created', $model, null, ['section' => $section] + $model->toArray());
 
         $message = $this->label($section).' added.';
         if ($section === 'payments' && $model->is_active && ! $model->offeredToGuests()) {
             $message .= ' Enter the account number so guests can choose it.';
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'ok' => true,
+                'message' => $message,
+                'record' => $model->fresh(),
+            ], 201);
         }
 
         return redirect()
@@ -121,9 +136,10 @@ class WebFileMaintenanceController extends Controller
         $row = $this->model($section)::findOrFail($id);
         $data = $this->validated($request, $section, $row);
         $uploads = $this->uploads($request, $section, $row);
+        $old = $row->toArray();
         $row->update($data + $uploads);
         $this->syncGcashAccount($section, $row);
-        AuditLog::log('file_maintenance_updated', $row, null, ['section' => $section]);
+        AuditLog::log('file_maintenance_updated', $row, ['section' => $section] + $old, ['section' => $section] + $row->fresh()->toArray());
 
         return redirect()
             ->to($this->listUrl($section))
@@ -144,7 +160,7 @@ class WebFileMaintenanceController extends Controller
         $reassignedSummary = '';
         if ($section === 'variants') {
             $deletedSlug = (string) $row->slug;
-            AuditLog::log('file_maintenance_removed', $row, ['section' => $section], null);
+            AuditLog::log('file_maintenance_removed', $row, ['section' => $section] + $row->toArray(), null);
             $row->delete();
 
             $affectedUnits = \App\Models\AccommodationUnit::query()
@@ -459,8 +475,12 @@ class WebFileMaintenanceController extends Controller
             if ($row) {
                 $codeRule->ignore($row->id);
             }
+            $allowedNames = Discount::standardNames();
+            if ($row && ! in_array($row->name, $allowedNames, true)) {
+                $allowedNames[] = $row->name;
+            }
             $data = $request->validate([
-                'name'        => 'required|string|min:2|max:120',
+                'name'        => ['required', 'string', Rule::in($allowedNames)],
                 'code'        => ['nullable', 'string', 'max:40', 'alpha_dash', $codeRule],
                 'type'        => 'required|in:percent,fixed',
                 'value'       => ['required', 'numeric', 'min:0.01', $request->input('type') === 'percent' ? 'max:100' : 'max:1000000'],
@@ -514,11 +534,15 @@ class WebFileMaintenanceController extends Controller
                     }
                 },
             ],
+            'applies_to' => 'nullable|in:room,cottage,both',
             'icon'       => 'nullable|string|max:40',
             'sort_order' => 'nullable|integer|min:0',
             'is_active'  => 'nullable|boolean',
         ]);
         $data['name'] = \App\Support\AmenityDictionary::normalizeName($data['name']);
+        $data['applies_to'] = $request->filled('applies_to')
+            ? (string) $request->input('applies_to')
+            : ($row?->applies_to ?? 'both');
         $data['is_active'] = $request->boolean('is_active', true);
         $data['icon'] = $request->filled('icon')
             ? $data['icon']

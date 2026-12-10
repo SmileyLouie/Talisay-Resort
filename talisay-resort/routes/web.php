@@ -119,6 +119,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings/exclusive', [WebBookingController::class, 'storeExclusive'])->middleware('permission:bookings,create')->name('bookings.exclusive-store');
         Route::put('/bookings/{booking}/exclusive', [WebBookingController::class, 'updateExclusive'])->middleware('permission:bookings,edit')->name('bookings.exclusive-update');
         Route::put('/bookings/{booking}', [WebBookingController::class, 'update'])->middleware('permission:bookings,edit')->name('bookings.update');
+        Route::post('/bookings/{booking}/add-items', [WebBookingController::class, 'addItems'])->middleware('permission:bookings,edit')->name('bookings.add-items');
+        Route::delete('/bookings/{booking}/items/{bookingActivity}', [WebBookingController::class, 'removeItem'])->middleware('permission:bookings,edit')->name('bookings.remove-item');
         Route::delete('/bookings/{booking}', [WebBookingController::class, 'destroy'])->middleware('permission:bookings,delete')->name('bookings.destroy');
         Route::patch('/bookings/{booking}/status', [WebBookingController::class, 'updateStatus'])->middleware('permission:bookings,confirm')->name('bookings.update-status');
         Route::post('/bookings/{booking}/approve-special', [WebBookingController::class, 'approveSpecialBooking'])->middleware('permission:bookings,confirm')->name('bookings.approve-special');
@@ -156,6 +158,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/accommodations', [WebAccommodationController::class, 'store'])->middleware('permission:accommodations,create')->name('accommodations.store');
         Route::put('/accommodations/{accommodation}', [WebAccommodationController::class, 'update'])->middleware('permission:accommodations,edit')->name('accommodations.update');
         Route::delete('/accommodations/{accommodation}', [WebAccommodationController::class, 'destroy'])->middleware('permission:accommodations,delete')->name('accommodations.destroy');
+        Route::get('/accommodations/{accommodation}/schedule', [WebAccommodationController::class, 'schedule'])->middleware('permission:accommodations,view')->name('accommodations.schedule');
         Route::post('/accommodations/{accommodation}/toggle-availability', [WebAccommodationController::class, 'toggleAvailability'])->middleware('permission:accommodations,toggle_availability')->name('accommodations.toggle-availability');
 
         Route::get('/reports', [WebReportController::class, 'index'])->middleware('permission:reports,view')->name('reports.index');
@@ -188,6 +191,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/activities-manage', [WebActivityController::class, 'store'])->middleware('permission:activities,manage')->name('activities.store');
         Route::put('/activities-manage', [WebActivityController::class, 'updateWithoutId'])->middleware('permission:activities,manage');
         Route::put('/activities-manage/{activity}', [WebActivityController::class, 'update'])->middleware('permission:activities,manage')->name('activities.update');
+        Route::get('/activities-manage/{activity}/schedule', [WebActivityController::class, 'schedule'])->middleware('permission:activities,view')->name('activities.schedule');
+        Route::post('/activities-manage/{activity}/toggle-availability', [WebActivityController::class, 'toggleAvailability'])->middleware('permission:activities,manage')->name('activities.toggle-availability');
         Route::delete('/activities-manage/{activity}', [WebActivityController::class, 'destroy'])->middleware('permission:activities,manage')->name('activities.destroy');
 
         // 360° Virtual Tour (staff with tour module; admin via universal access)
@@ -233,6 +238,7 @@ Route::middleware('auth')->group(function () {
         Route::put('/file-maintenance/{section}/{id}', [WebFileMaintenanceController::class, 'update'])->name('maintenance.update');
         Route::delete('/file-maintenance/{section}/{id}', [WebFileMaintenanceController::class, 'destroy'])->name('maintenance.destroy');
 
+        Route::get('/utilities', [WebSettingsController::class, 'utilities'])->name('utilities.index');
         Route::get('/settings', [WebSettingsController::class, 'index'])->name('settings.index');
         Route::put('/settings', [WebSettingsController::class, 'update'])->name('settings.save');
         Route::put('/settings/tax', [\App\Http\Controllers\WebTaxSettingsController::class, 'update'])->name('settings.tax.save');

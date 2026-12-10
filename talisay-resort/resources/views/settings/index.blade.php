@@ -1,10 +1,15 @@
 @extends('layouts.app')
 
-@section('title', __('Settings').' - Talisay Smart Tourism')
+@php
+    $settingsMode = ($settingsMode ?? 'settings') === 'utilities' ? 'utilities' : 'settings';
+    $isUtilities = $settingsMode === 'utilities';
+@endphp
+
+@section('title', ($isUtilities ? __('Utilities') : __('Settings')).' - Talisay Smart Tourism')
 
 @section('content')
 @php
-    $tabs = [
+    $allTabs = [
         'appearance' => ['Appearance', 'bi-palette', 'You'],
         'resort'    => ['Resort profile', 'bi-building', 'Property'],
         'property'  => ['Booking rules', 'bi-calendar-check', 'Property'],
@@ -18,21 +23,33 @@
         'privacy'   => ['Privacy & data', 'bi-shield-lock', 'Operations'],
         'notices'   => ['Notifications', 'bi-bell', 'Operations'],
     ];
-    $tab = request('tab', 'property');
+    if (auth()->user()?->isAdmin()) {
+        $allTabs['history'] = ['Activity history', 'bi-clock-history', 'Operations'];
+    }
+    $utilityKeys = \App\Http\Controllers\WebControllers::UTILITY_TABS;
+    $tabs = array_filter(
+        $allTabs,
+        fn ($key) => $isUtilities ? in_array($key, $utilityKeys, true) : ! in_array($key, $utilityKeys, true),
+        ARRAY_FILTER_USE_KEY
+    );
+    $navGroups = $isUtilities ? ['Property'] : ['You', 'Operations'];
+    $defaultTab = $isUtilities ? 'resort' : 'appearance';
+    $tab = request('tab', $defaultTab);
     if (! array_key_exists($tab, $tabs)) {
-        $tab = 'property';
+        $tab = $defaultTab;
     }
     $val = fn (string $key, $default = '') => old('settings.'.$key, $settings[$key] ?? $default);
     $on = fn (string $key, string $default = '0') => (string) $val($key, $default) === '1';
 @endphp
 
-<div class="fm-shell">
-    <nav class="fm-nav" aria-label="Settings">
+<div class="{{ $isUtilities ? 'fm-page' : 'fm-shell' }}">
+    @unless($isUtilities)
+    <nav class="fm-nav" aria-label="{{ __('Settings') }}">
         <a href="{{ route('admin.dashboard') }}" class="fm-nav-back">
             <i class="bi bi-arrow-left"></i>
             <span>{{ __('Back to dashboard') }}</span>
         </a>
-        @foreach(['You', 'Property', 'Operations'] as $group)
+        @foreach($navGroups as $group)
             <div class="fm-nav-label">{{ __($group) }}</div>
             @foreach($tabs as $key => [$label, $icon, $tabGroup])
                 @if($tabGroup === $group)
@@ -44,11 +61,15 @@
             @endforeach
         @endforeach
     </nav>
+    @endunless
 
-    <div>
+    <div class="{{ $isUtilities ? 'fm-main' : '' }}">
         @if($errors->any())
             <div class="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{{ $errors->first() }}</div>
         @endif
+        @if($tab === 'history' && auth()->user()?->isAdmin())
+            @include('settings.partials.history')
+        @else
         <form method="POST" action="{{ route('settings.save') }}">
             @csrf
             @method('PUT')
@@ -459,11 +480,10 @@
                         </div>
                     </div>
                     <div class="fm-row">
-                        <label>{{ __('Down payment') }}<span class="hint">{{ __('Percent asked when a method allows a partial payment. 0 means full payment.') }}</span></label>
-                        <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="100" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Down payment percent" required>
-                            <span class="text-xs text-slate-400">%</span>
-                        </div>
+                        <label>{{ __('Down payment') }}<span class="hint">{{ __('Managed under Utilities → Downpayment policy so changes stay in sync across the system.') }}</span></label>
+                        <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean text-xs no-underline" style="width:auto;">
+                            <i class="bi bi-wallet2 me-1"></i>{{ __('Manage in Utilities') }} ({{ \App\Support\BookingRules::downPaymentEnabled() ? \App\Support\BookingRules::downPaymentPercent().'%' : __('Off') }})
+                        </a>
                     </div>
                 </div>
             @elseif($tab === 'privacy')
@@ -513,6 +533,7 @@
                 <button type="submit" class="btn-ocean text-xs">{{ __('Save settings') }}</button>
             </div>
         </form>
+        @endif
 
         @if($tab === 'appearance')
         <script>

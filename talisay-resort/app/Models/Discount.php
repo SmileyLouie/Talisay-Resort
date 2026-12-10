@@ -14,6 +14,125 @@ class Discount extends Model
     public const TYPE_PERCENT = 'percent';
     public const TYPE_FIXED = 'fixed';
 
+    /**
+     * Standardized Philippine resort & hospitality discount presets.
+     * Each entry provides sensible default type, value, requires_id, and description.
+     *
+     * @return array<string, array<string, array{type: string, value: float, requires_id: bool, description: string}>>
+     */
+    public static function standardPresets(): array
+    {
+        return [
+            'Statutory & ID-Verified' => [
+                'Senior Citizen Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 20,
+                    'requires_id' => true,
+                    'description' => 'Statutory 20% discount for Senior Citizens upon presentation of a valid OSCA ID.',
+                ],
+                'PWD Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 20,
+                    'requires_id' => true,
+                    'description' => 'Statutory 20% discount for Persons with Disability upon presentation of a valid PWD ID.',
+                ],
+                'National Athlete / Coach Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 20,
+                    'requires_id' => true,
+                    'description' => 'Statutory 20% discount under RA 10699 upon presentation of a valid PNSTM ID.',
+                ],
+                'Student Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => true,
+                    'description' => 'Discount for students upon presentation of a valid school ID.',
+                ],
+            ],
+            'Resort & Promotional' => [
+                'Early Bird Promo' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => false,
+                    'description' => 'Advance booking discount for guests reserving ahead of time.',
+                ],
+                'Seasonal / Summer Promo' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 15,
+                    'requires_id' => false,
+                    'description' => 'Limited-time seasonal resort promotion.',
+                ],
+                'Weekday / Off-Peak Promo' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => false,
+                    'description' => 'Discount for weekday or off-peak resort stays.',
+                ],
+                'Barkada / Group Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 15,
+                    'requires_id' => false,
+                    'description' => 'Group savings for barkada and large party bookings.',
+                ],
+                'Long Stay Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 15,
+                    'requires_id' => false,
+                    'description' => 'Special rate reduction for extended multi-night stays.',
+                ],
+                'Returning / Loyal Guest Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => false,
+                    'description' => 'Appreciation discount for returning resort guests.',
+                ],
+                'Birthday Promo' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => true,
+                    'description' => 'Birthday celebrant discount upon presentation of a valid government ID.',
+                ],
+                'Holiday Special' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => false,
+                    'description' => 'Special promotional discount for holiday dates.',
+                ],
+                'Corporate / Partner Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 15,
+                    'requires_id' => true,
+                    'description' => 'Partner rate for accredited corporate and institutional guests.',
+                ],
+                'Family Package Discount' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 10,
+                    'requires_id' => false,
+                    'description' => 'Discounted rate for family resort getaways.',
+                ],
+                'Flash Sale Promo' => [
+                    'type' => self::TYPE_PERCENT,
+                    'value' => 20,
+                    'requires_id' => false,
+                    'description' => 'Short-window promotional discount for selected bookings.',
+                ],
+            ],
+        ];
+    }
+
+    /** @return list<string> */
+    public static function standardNames(): array
+    {
+        $names = [];
+        foreach (self::standardPresets() as $items) {
+            foreach (array_keys($items) as $name) {
+                $names[] = $name;
+            }
+        }
+
+        return $names;
+    }
+
     protected $fillable = [
         'name',
         'code',

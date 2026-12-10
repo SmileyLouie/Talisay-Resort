@@ -23,7 +23,7 @@
     </div>
     @if(auth()->user()->isAdmin())
     <div class="res-head-actions">
-        <a href="{{ route('settings.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
+        <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
             <i class="bi bi-shield-check"></i>
             <span>{{ __('Downpayment policy') }}</span>
         </a>
@@ -42,8 +42,8 @@
         <span class="text-slate-700">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</span>
     </div>
     @if(auth()->user()->isAdmin())
-    <a href="{{ route('settings.index', ['tab' => 'downpayment']) }}" class="text-xs font-bold text-sky-700 hover:text-sky-900 no-underline whitespace-nowrap">
-        <i class="bi bi-pencil-square me-1"></i>{{ __('Edit in Settings') }}
+    <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="text-xs font-bold text-sky-700 hover:text-sky-900 no-underline whitespace-nowrap">
+        <i class="bi bi-pencil-square me-1"></i>{{ __('Edit in Utilities') }}
     </a>
     @endif
 </div>

@@ -16,7 +16,7 @@
             aria-label="Activity description">{{ old('description', $activity->description ?? '') }}</textarea>
     </div>
     <div>
-        <label>Price <span class="req-star">*</span><span class="hint">Per person. Set 0 for free.</span></label>
+        <label>Price <span class="req-star">*</span><span class="hint">Activity rate in PHP. Set 0 for free.</span></label>
         <div class="act-price">
             <input type="number" step="0.01" min="0" max="1000000" name="price"
                 value="{{ old('price', $activity->price ?? '') }}" class="form-control-clean" required
@@ -25,22 +25,30 @@
         </div>
     </div>
     <div>
-        <label>Photo<span class="hint">Optional. JPG, PNG, or WebP under 8 MB.</span></label>
-        <input type="file" name="image" accept="image/jpeg,image/png,image/webp" class="form-control-clean unit-file">
+        @php $actPrefix = ($mode ?? 'create') === 'edit' ? 'editAct' : 'createAct'; @endphp
+        <label for="{{ $actPrefix }}Photo">Photo<span class="hint">Optional. JPG, PNG, or WebP under 8 MB.</span></label>
+        @if(($mode ?? 'create') === 'edit')
+            <input type="hidden" name="remove_image" id="editActRemoveImage" value="0">
+        @endif
+        <div class="unit-file-bar" id="{{ $actPrefix }}PhotoBar">
+            <label for="{{ $actPrefix }}Photo" class="unit-file-btn">{{ __('Choose File') }}</label>
+            <div class="unit-file-list" id="{{ $actPrefix }}PhotoList">
+                <span class="unit-file-empty">{{ __('No file chosen') }}</span>
+            </div>
+            <input type="file" name="image" id="{{ $actPrefix }}Photo" accept="image/jpeg,image/png,image/webp" class="unit-file-native">
+        </div>
     </div>
     <div>
-        <label>Daily booking limit<span class="hint">Max bookings/spots per day (e.g. 4). Blurs when
-                full.</span></label>
+        <label>Available quantity<span class="hint">How many units or spots of this activity are available. Blurs when full.</span></label>
         <input type="number" min="1" max="5000" step="1" name="daily_limit"
             value="{{ old('daily_limit', $activity->daily_limit ?? '') }}" class="form-control-clean"
-            placeholder="Optional" aria-label="Daily booking limit">
+            placeholder="Optional (unlimited)" aria-label="Available quantity">
     </div>
     <div>
-        <label>Guests <small class="text-slate-400 font-normal">(optional)</small><span class="hint">Optional. Most
-                guests per booking.</span></label>
+        <label>Max guests per booking <small class="text-slate-400 font-normal">(optional)</small><span class="hint">Maximum number of guests allowed in one booking.</span></label>
         <input type="number" min="1" max="500" step="1" name="max_guests"
             value="{{ old('max_guests', $activity->max_guests ?? '') }}" class="form-control-clean"
-            placeholder="Optional (no limit)" aria-label="Guests">
+            placeholder="Optional (no limit)" aria-label="Max guests per booking">
     </div>
     <div>
         <label>Schedule <small class="text-slate-400 font-normal">(optional)</small></label>

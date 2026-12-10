@@ -19,7 +19,6 @@
     const NUMBER_PAIRS = [
         ['settings[min_extension_nights]', 'settings[max_extension_nights]', false],
         ['settings[late_refund_hours]', 'settings[full_refund_hours]', true],
-        ['max_guests', 'daily_limit', false],
         ['price_per_hour', 'price_per_night', true],
     ];
     const SKIP_TYPES = ['hidden', 'submit', 'button', 'reset', 'image', 'search'];

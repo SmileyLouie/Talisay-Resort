@@ -890,5 +890,6 @@ function handleLandingChatSubmit(e) {
 document.addEventListener('DOMContentLoaded', initLandingChatbot);
 </script>
 
+@include('partials.auto-hero-slides')
 </body>
 </html>

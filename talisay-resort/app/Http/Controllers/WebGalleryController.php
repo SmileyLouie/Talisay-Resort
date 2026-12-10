@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
 use App\Models\GalleryPhoto;
+use App\Support\HighQualityImageUploader;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -16,7 +17,8 @@ class WebGalleryController extends Controller
     public function index()
     {
         return view('gallery.index', [
-            'photos' => GalleryPhoto::ordered()->get(),
+            'photos'      => GalleryPhoto::gallery()->ordered()->get(),
+            'stripPhotos' => GalleryPhoto::homeStrip()->ordered()->get(),
         ]);
     }
 
@@ -24,37 +26,47 @@ class WebGalleryController extends Controller
     {
         $data = $request->validate([
             'photos'   => 'required|array|min:1|max:20',
-            'photos.*' => 'image|mimes:jpg,jpeg,png,webp|max:8192',
+            'photos.*' => 'image|mimes:jpg,jpeg,png,webp|max:20480',
             'title'    => 'nullable|string|max:80',
             'caption'  => 'nullable|string|max:160',
+            'section'  => 'nullable|in:gallery,home_strip',
         ], [
             'photos.required' => 'Choose at least one photo of a view or attraction.',
             'photos.max'      => 'Upload up to 20 photos at a time.',
             'photos.*.image'  => 'Each gallery file must be a photo.',
             'photos.*.mimes'  => 'Photos must be JPG, PNG, or WebP.',
-            'photos.*.max'    => 'Each photo must be 8 MB or smaller.',
+            'photos.*.max'    => 'Each photo must be 20 MB or smaller.',
         ]);
+
+        $section = ($data['section'] ?? GalleryPhoto::SECTION_GALLERY) === GalleryPhoto::SECTION_HOME_STRIP
+            ? GalleryPhoto::SECTION_HOME_STRIP
+            : GalleryPhoto::SECTION_GALLERY;
 
         $files = $request->file('photos', []);
         $single = count($files) === 1;
         $title = $single ? $this->text($data['title'] ?? null) : null;
         $caption = $single ? $this->text($data['caption'] ?? null) : null;
-        $order = (int) GalleryPhoto::query()->max('sort_order');
+        $order = (int) GalleryPhoto::section($section)->max('sort_order');
 
         foreach ($files as $file) {
             $photo = GalleryPhoto::create([
                 'title'      => $title,
                 'caption'    => $caption,
-                'image_path' => $file->store('gallery', 'public'),
+                'image_path' => HighQualityImageUploader::store($file, 'gallery'),
+                'section'    => $section,
                 'sort_order' => ++$order,
             ]);
-            AuditLog::log('gallery_photo_uploaded', $photo, null, ['title' => $photo->title]);
+            AuditLog::log('gallery_photo_uploaded', $photo, null, [
+                'title'   => $photo->title,
+                'section' => $section,
+            ]);
         }
 
         $count = count($files);
+        $targetLabel = $section === GalleryPhoto::SECTION_HOME_STRIP ? 'home scrolling gallery' : 'resort gallery';
 
         return redirect()->route('gallery.manage')
-            ->with('success', $count === 1 ? 'Photo posted to the gallery.' : $count.' photos posted to the gallery.');
+            ->with('success', $count === 1 ? "Photo posted to the {$targetLabel}." : "{$count} photos posted to the {$targetLabel}.");
     }
 
     public function update(Request $request, GalleryPhoto $photo)
@@ -62,11 +74,11 @@ class WebGalleryController extends Controller
         $data = $request->validate([
             'title'   => 'nullable|string|max:80',
             'caption' => 'nullable|string|max:160',
-            'photo'   => 'nullable|image|mimes:jpg,jpeg,png,webp|max:8192',
+            'photo'   => 'nullable|image|mimes:jpg,jpeg,png,webp|max:20480',
         ], [
             'photo.image' => 'The new file must be a photo.',
             'photo.mimes' => 'Photos must be JPG, PNG, or WebP.',
-            'photo.max'   => 'The photo must be 8 MB or smaller.',
+            'photo.max'   => 'The photo must be 20 MB or smaller.',
         ]);
 
         $changes = [
@@ -76,7 +88,7 @@ class WebGalleryController extends Controller
 
         if ($request->hasFile('photo')) {
             $old = $photo->image_path;
-            $changes['image_path'] = $request->file('photo')->store('gallery', 'public');
+            $changes['image_path'] = HighQualityImageUploader::store($request->file('photo'), 'gallery');
             if ($old) {
                 Storage::disk('public')->delete($old);
             }
@@ -97,7 +109,8 @@ class WebGalleryController extends Controller
         $direction = $request->validate(['direction' => 'required|in:up,down,first'])['direction'];
 
         DB::transaction(function () use ($photo, $direction) {
-            $ids = GalleryPhoto::ordered()->pluck('id')->all();
+            $section = $photo->section ?: GalleryPhoto::SECTION_GALLERY;
+            $ids = GalleryPhoto::section($section)->ordered()->pluck('id')->all();
             $index = array_search($photo->id, $ids, true);
 
             if ($direction === 'first') {

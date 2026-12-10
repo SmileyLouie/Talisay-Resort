@@ -19,6 +19,8 @@ class WebBookingController extends WebControllers
     public function storeExclusive(Request $request) { return $this->storeExclusiveBooking($request); }
     public function updateExclusive(Request $request, Booking $booking) { return $this->updateExclusiveBooking($request, $booking); }
     public function update(Request $request, Booking $booking) { return $this->updateRegularBooking($request, $booking); }
+    public function addItems(Request $request, Booking $booking) { return $this->addBookingItems($request, $booking); }
+    public function removeItem(Request $request, Booking $booking, \App\Models\BookingActivity $bookingActivity) { return $this->removeBookingItem($request, $booking, $bookingActivity); }
     public function destroy(Booking $booking) { return $this->destroyBooking($booking); }
     public function extensionsIndex(Request $request) { return $this->bookingExtensionsIndex($request); }
     public function approveExtension(Request $request, BookingExtension $extension) { return $this->approveBookingExtension($request, $extension); }

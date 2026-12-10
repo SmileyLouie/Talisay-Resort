@@ -744,9 +744,10 @@ class WebControllers extends Controller
             'accommodation_unit_id'   => 'bail|required_without:accommodation_unit_ids|nullable|integer|exists:accommodation_units,id',
             'accommodation_unit_ids'  => 'required_without:accommodation_unit_id|array|min:1|max:20',
             'accommodation_unit_ids.*'=> 'bail|integer|distinct|exists:accommodation_units,id',
-            'booking_date'          => 'required|date',
+            'booking_date'          => 'required|date|before_or_equal:'.\App\Support\BookingRules::maxBookingDateString(),
             'stay_type'             => 'nullable|in:night,hour',
-            'check_out_date'        => 'nullable|date|after:booking_date',
+            'check_out_date'        => 'nullable|date|after:booking_date|before_or_equal:'.\App\Support\BookingRules::maxBookingDateString(),
+            'check_in_time'         => 'nullable|date_format:H:i',
             'hour_start'            => 'required_if:stay_type,hour|nullable|date_format:H:i',
             'hours_count'           => 'required_if:stay_type,hour|nullable|integer|min:1|max:12',
             'adults'                => 'nullable|integer|min:1|max:200',
@@ -782,12 +783,29 @@ class WebControllers extends Controller
         $hourly = $request->input('stay_type') === 'hour';
         [$walkInName, $walkInContact] = $this->walkInGuestDetails($request);
 
+        $effectiveCheckInTime = null;
+        $effectiveCheckOutTime = null;
+        if (! $hourly && $request->filled('check_in_time')) {
+            $effectiveCheckInTime = (string) $request->input('check_in_time');
+            [$inH, $inM] = array_map('intval', explode(':', $effectiveCheckInTime));
+            [$stdInH, $stdInM] = array_map('intval', explode(':', \App\Support\BookingRules::checkInTime()));
+            [$stdOutH, $stdOutM] = array_map('intval', explode(':', \App\Support\BookingRules::checkOutTime()));
+            $stdNightMins = (24 * 60) - ($stdInH * 60 + $stdInM) + ($stdOutH * 60 + $stdOutM);
+            if ($stdNightMins <= 0 || $stdNightMins > 24 * 60) {
+                $stdNightMins = 22 * 60;
+            }
+            $outTotalMins = (($inH * 60 + $inM) + $stdNightMins) % (24 * 60);
+            $effectiveCheckOutTime = sprintf('%02d:%02d', intdiv($outTotalMins, 60), $outTotalMins % 60);
+        }
+
         try {
             $bookings = app(BookingService::class)->createGroup($units->all(), [
-                'check_in'            => $request->booking_date,
-                'check_out'           => $hourly ? null : $request->check_out_date,
-                'stay_type'           => $hourly ? 'hour' : 'night',
-                'hour_start'          => $hourly ? $request->hour_start : null,
+                'check_in'                 => $request->booking_date,
+                'check_out'                => $hourly ? null : $request->check_out_date,
+                'stay_type'                => $hourly ? 'hour' : 'night',
+                'effective_check_in_time'  => $effectiveCheckInTime,
+                'effective_check_out_time' => $effectiveCheckOutTime,
+                'hour_start'               => $hourly ? $request->hour_start : null,
                 'hours_count'         => $hourly ? (int) $request->hours_count : null,
                 'guests_count'        => $guestTotal,
                 'adults'              => $adults,
@@ -1033,7 +1051,8 @@ class WebControllers extends Controller
         }
 
         return redirect()->route('bookings.index', ['type' => 'exclusive'])
-            ->with('success', "Exclusive booking {$booking->reference_no} was updated. New total is ₱".number_format((float) $booking->total_amount, 2).'.');
+            ->with('success', "Exclusive booking {$booking->reference_no} was updated. New total is ₱".number_format((float) $booking->total_amount, 2).'.')
+            ->with('reopen_booking_id', $booking->id);
     }
 
     public function updateRegularBooking(Request $request, Booking $booking)
@@ -1056,7 +1075,9 @@ class WebControllers extends Controller
             'custom_addon_title'       => 'nullable|string|max:120',
             'custom_addon_price'       => 'nullable|numeric|min:0|max:500000',
             'custom_addon_qty'         => 'nullable|integer|min:1|max:50',
-            'guests_count'             => 'required|integer|min:1|max:200',
+            'guests_count'             => 'required_without:adults|nullable|integer|min:1|max:200',
+            'adults'                   => 'nullable|integer|min:1|max:200',
+            'children'                 => 'nullable|integer|min:0|max:200',
             'special_requests'         => 'nullable|string|max:1000',
             'guest_name'               => SignupChecks::nameRules(false, $booking->guest_name_manual, true),
             'guest_contact'            => 'nullable|string|max:100',
@@ -1084,11 +1105,19 @@ class WebControllers extends Controller
                 'hours_count'              => $request->input('hours_count'),
                 'extra_hours'              => $request->input('extra_hours'),
                 'effective_check_out_time' => $request->input('effective_check_out_time') ?: null,
-                'guests_count'             => $request->guests_count,
-                'special_requests'         => $request->special_requests,
+                'guests_count'             => $request->filled('adults')
+                    ? max(1, (int) $request->input('adults') + max(0, (int) $request->input('children', 0)))
+                    : (int) $request->guests_count,
                 'guest_name_manual'        => $request->guest_name,
                 'guest_contact_manual'     => $request->guest_contact,
             ];
+            if ($request->filled('adults')) {
+                $payload['adults'] = (int) $request->input('adults');
+                $payload['children'] = max(0, (int) $request->input('children', 0));
+            }
+            if ($request->has('special_requests')) {
+                $payload['special_requests'] = $request->special_requests;
+            }
             if ($request->boolean('sync_activities')) {
                 $payload['activity_ids'] = $request->input('activity_ids', []);
                 $payload['activity_quantities'] = $request->input('activity_quantities', []);
@@ -1119,7 +1148,334 @@ class WebControllers extends Controller
             $message .= ' New total is ₱'.number_format((float) $booking->total_amount, 2).'.';
         }
 
-        return back()->with('success', $message);
+        return back()->with('success', $message)->with('reopen_booking_id', $booking->id);
+    }
+
+    public function addBookingItems(Request $request, Booking $booking)
+    {
+        $request->validate([
+            'accommodation_unit_ids'   => 'nullable|array|max:20',
+            'accommodation_unit_ids.*' => 'integer|exists:accommodation_units,id',
+            'activity_ids'             => 'nullable|array|max:20',
+            'activity_ids.*'           => 'integer|exists:resort_activities,id',
+        ]);
+
+        $unitIds = collect((array) $request->input('accommodation_unit_ids', []))->map(fn ($v) => (int) $v)->filter()->unique()->values()->all();
+        $actIds = collect((array) $request->input('activity_ids', []))->map(fn ($v) => (int) $v)->filter()->unique()->values()->all();
+
+        if (empty($unitIds) && empty($actIds)) {
+            return back()->with('error', 'Select at least one room, cottage, or activity to add.')->with('reopen_booking_id', $booking->id);
+        }
+
+        $nights = $booking->isHourly() ? 1 : max(1, (int) ($booking->nights_count ?: 1));
+        $checkIn = $booking->checkInDate()->format('Y-m-d');
+        $checkOut = $booking->checkOutDate()->format('Y-m-d');
+        $addedLabels = [];
+
+        if (! empty($unitIds)) {
+            $checkUnits = AccommodationUnit::query()->whereIn('id', $unitIds)->get();
+            foreach ($checkUnits as $unit) {
+                if (! $unit->is_available) {
+                    return back()->with('error', "{$unit->unit_number} is currently unavailable ({$unit->statusLabel()}).")->with('reopen_booking_id', $booking->id);
+                }
+                if (! $booking->isSpecialResort() && Booking::hasOverlap($unit->id, $checkIn, $checkOut, $booking->id)) {
+                    return back()->with('error', "{$unit->unit_number} is already booked on those dates.")->with('reopen_booking_id', $booking->id);
+                }
+            }
+        }
+
+        DB::transaction(function () use ($booking, $unitIds, $actIds, $nights, &$addedLabels) {
+            if (! empty($unitIds)) {
+                $units = AccommodationUnit::query()->whereIn('id', $unitIds)->get();
+                foreach ($units as $unit) {
+                    $periodUnit = $unit->unit_type === 'cottage' ? ($nights === 1 ? 'day' : 'days') : ($nights === 1 ? 'night' : 'nights');
+                    $title = trim($unit->unit_number.($unit->variant_label ? ' · '.$unit->variant_label : '')).' ('.$nights.' '.$periodUnit.')';
+                    \App\Models\BookingActivity::create([
+                        'booking_id' => $booking->id,
+                        'resort_activity_id' => null,
+                        'title' => $title,
+                        'price' => round((float) $unit->price_per_night, 2),
+                        'quantity' => $nights,
+                    ]);
+                    $addedLabels[] = $unit->unit_number;
+                }
+            }
+
+            if (! empty($actIds)) {
+                $acts = \App\Models\ResortActivity::query()->whereIn('id', $actIds)->get();
+                foreach ($acts as $act) {
+                    $existing = $booking->activities()->where('resort_activity_id', $act->id)->first();
+                    if ($existing) {
+                        $existing->increment('quantity');
+                    } else {
+                        \App\Models\BookingActivity::create([
+                            'booking_id' => $booking->id,
+                            'resort_activity_id' => $act->id,
+                            'title' => $act->title,
+                            'price' => round((float) $act->price, 2),
+                            'quantity' => 1,
+                        ]);
+                    }
+                    $addedLabels[] = $act->title;
+                }
+            }
+
+            $booking->unsetRelation('activities');
+            $booking->load(['accommodationUnit', 'activities', 'payment']);
+
+            $items = [];
+            if ($booking->isSpecialResort()) {
+                $exRate = app(BookingService::class)->exclusiveNightlyRate();
+                $items[] = [
+                    'key' => 'exclusive_package',
+                    'category' => 'accommodation',
+                    'description' => 'Exclusive full-resort package — '.$nights.' '.($nights === 1 ? 'night' : 'nights'),
+                    'quantity' => $nights,
+                    'unit_price' => $exRate,
+                    'tax_class' => 'standard',
+                ];
+            } elseif ($booking->accommodationUnit) {
+                $u = $booking->accommodationUnit;
+                if ($booking->isHourly()) {
+                    $hrs = max(1, (int) ($booking->hours_count ?: 1));
+                    $items[] = [
+                        'key' => 'accommodation',
+                        'category' => 'accommodation',
+                        'description' => $u->unit_number.' — '.$hrs.' '.($hrs === 1 ? 'hour' : 'hours'),
+                        'quantity' => $hrs,
+                        'unit_price' => $u->hourlyRate(),
+                        'tax_class' => 'standard',
+                    ];
+                } else {
+                    $items[] = [
+                        'key' => 'accommodation',
+                        'category' => 'accommodation',
+                        'description' => $u->unit_number.' — '.$nights.' '.($nights === 1 ? 'night' : 'nights'),
+                        'quantity' => $nights,
+                        'unit_price' => (float) $u->price_per_night,
+                        'tax_class' => 'standard',
+                    ];
+                }
+            }
+
+            $extraHours = (int) ($booking->extra_hours ?? 0);
+            if ($extraHours > 0 && ! $booking->isHourly() && $booking->accommodationUnit) {
+                $items[] = [
+                    'key' => 'extra_hours',
+                    'category' => 'fee',
+                    'description' => 'Extended time — '.$extraHours.' extra '.($extraHours === 1 ? 'hour' : 'hours'),
+                    'quantity' => $extraHours,
+                    'unit_price' => $booking->accommodationUnit->hourlyRate(),
+                    'tax_class' => 'standard',
+                ];
+            }
+
+            foreach ($booking->activities as $actRow) {
+                $items[] = [
+                    'key' => 'activity_'.$actRow->id,
+                    'category' => 'activity',
+                    'description' => $actRow->title,
+                    'quantity' => max(1, (int) $actRow->quantity),
+                    'unit_price' => (float) $actRow->price,
+                    'tax_class' => 'standard',
+                ];
+            }
+
+            $discountParam = null;
+            if ($booking->discount_id && ($dModel = \App\Models\Discount::find($booking->discount_id))) {
+                $grossSub = round(array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items)), 2);
+                $actSub = round(array_sum(array_map(fn ($i) => ($i['category'] ?? '') === 'activity' ? $i['quantity'] * $i['unit_price'] : 0.0, $items)), 2);
+                $eligibleSub = match ($dModel->applies_to) {
+                    'room' => $booking->accommodationUnit?->unit_type === 'room' ? round($grossSub - $actSub, 2) : 0.0,
+                    'cottage' => $booking->accommodationUnit?->unit_type === 'cottage' ? round($grossSub - $actSub, 2) : 0.0,
+                    'activity' => $actSub,
+                    default => $grossSub,
+                };
+                $amt = $dModel->computeAmount($eligibleSub);
+                if ($amt > 0) {
+                    $discountParam = ['id' => $dModel->id, 'label' => $dModel->name.' ('.$dModel->formattedValue().')', 'amount' => $amt];
+                }
+            } elseif ((float) $booking->discount_amount > 0) {
+                $discountParam = ['amount' => (float) $booking->discount_amount];
+            }
+            $breakdown = app(\App\Services\Pricing\PriceBreakdownService::class)->calculate($items, $discountParam, [
+                'payment_method' => $booking->payment?->gateway ?? 'cash',
+                'payment_plan' => $booking->payment?->metadata['payment_plan'] ?? 'full',
+            ]);
+
+            $booking->update(array_merge([
+                'modified_at' => now(),
+                'modification_notes' => 'Added '.implode(', ', $addedLabels).' by '.Auth::user()->name.'.',
+            ], $breakdown->snapshotColumns()));
+            app(\App\Services\Pricing\PriceBreakdownService::class)->persist($booking, $breakdown);
+
+            if ($booking->payment) {
+                $meta = $booking->payment->metadata ?? [];
+                $total = $breakdown->grandTotal;
+                $paid = $booking->payment->amountCollected();
+                $meta['stay_total'] = $total;
+                $meta['balance'] = round(max(0, $total - $paid), 2);
+                $paymentData = ['metadata' => $meta];
+                if ($booking->payment->status === 'pending') {
+                    $paymentData['amount'] = $total;
+                }
+                $booking->payment->update($paymentData);
+            }
+        });
+
+        $fresh = $booking->fresh(['accommodationUnit', 'activities', 'payment', 'user']);
+        broadcast(new \App\Events\BookingUpdated($fresh));
+        app(\App\Services\SupabaseSyncService::class)->pushBooking($fresh);
+        \App\Support\Realtime::bumpBookings();
+
+        if ($fresh->user_id) {
+            \App\Models\NotificationModel::notifyUser(
+                $fresh->user_id,
+                'booking',
+                'Booking Add-ons Added',
+                'Added '.implode(', ', $addedLabels)." to your booking {$fresh->reference_no}. New total is ₱".number_format((float) $fresh->total_amount, 2).'.',
+                ['booking_id' => $fresh->id]
+            );
+        }
+
+        return redirect()->route('bookings.index')
+            ->with('success', 'Added '.implode(', ', $addedLabels)." to {$fresh->reference_no}. New total is ₱".number_format((float) $fresh->total_amount, 2).'.')
+            ->with('reopen_booking_id', $fresh->id);
+    }
+
+    public function removeBookingItem(Request $request, Booking $booking, \App\Models\BookingActivity $bookingActivity)
+    {
+        if ((int) $bookingActivity->booking_id !== (int) $booking->id) {
+            abort(404);
+        }
+
+        $removedTitle = $bookingActivity->title;
+        $nights = $booking->isHourly() ? 1 : max(1, (int) ($booking->nights_count ?: 1));
+
+        DB::transaction(function () use ($booking, $bookingActivity, $removedTitle, $nights) {
+            $bookingActivity->delete();
+
+            $booking->unsetRelation('activities');
+            $booking->load(['accommodationUnit', 'activities', 'payment']);
+
+            $items = [];
+            if ($booking->isSpecialResort()) {
+                $exRate = app(BookingService::class)->exclusiveNightlyRate();
+                $items[] = [
+                    'key' => 'exclusive_package',
+                    'category' => 'accommodation',
+                    'description' => 'Exclusive full-resort package — '.$nights.' '.($nights === 1 ? 'night' : 'nights'),
+                    'quantity' => $nights,
+                    'unit_price' => $exRate,
+                    'tax_class' => 'standard',
+                ];
+            } elseif ($booking->accommodationUnit) {
+                $u = $booking->accommodationUnit;
+                if ($booking->isHourly()) {
+                    $hrs = max(1, (int) ($booking->hours_count ?: 1));
+                    $items[] = [
+                        'key' => 'accommodation',
+                        'category' => 'accommodation',
+                        'description' => $u->unit_number.' — '.$hrs.' '.($hrs === 1 ? 'hour' : 'hours'),
+                        'quantity' => $hrs,
+                        'unit_price' => $u->hourlyRate(),
+                        'tax_class' => 'standard',
+                    ];
+                } else {
+                    $items[] = [
+                        'key' => 'accommodation',
+                        'category' => 'accommodation',
+                        'description' => $u->unit_number.' — '.$nights.' '.($nights === 1 ? 'night' : 'nights'),
+                        'quantity' => $nights,
+                        'unit_price' => (float) $u->price_per_night,
+                        'tax_class' => 'standard',
+                    ];
+                }
+            }
+
+            $extraHours = (int) ($booking->extra_hours ?? 0);
+            if ($extraHours > 0 && ! $booking->isHourly() && $booking->accommodationUnit) {
+                $items[] = [
+                    'key' => 'extra_hours',
+                    'category' => 'fee',
+                    'description' => 'Extended time — '.$extraHours.' extra '.($extraHours === 1 ? 'hour' : 'hours'),
+                    'quantity' => $extraHours,
+                    'unit_price' => $booking->accommodationUnit->hourlyRate(),
+                    'tax_class' => 'standard',
+                ];
+            }
+
+            foreach ($booking->activities as $actRow) {
+                $items[] = [
+                    'key' => 'activity_'.$actRow->id,
+                    'category' => 'activity',
+                    'description' => $actRow->title,
+                    'quantity' => max(1, (int) $actRow->quantity),
+                    'unit_price' => (float) $actRow->price,
+                    'tax_class' => 'standard',
+                ];
+            }
+
+            $discountParam = null;
+            if ($booking->discount_id && ($dModel = \App\Models\Discount::find($booking->discount_id))) {
+                $grossSub = round(array_sum(array_map(fn ($i) => $i['quantity'] * $i['unit_price'], $items)), 2);
+                $actSub = round(array_sum(array_map(fn ($i) => ($i['category'] ?? '') === 'activity' ? $i['quantity'] * $i['unit_price'] : 0.0, $items)), 2);
+                $eligibleSub = match ($dModel->applies_to) {
+                    'room' => $booking->accommodationUnit?->unit_type === 'room' ? round($grossSub - $actSub, 2) : 0.0,
+                    'cottage' => $booking->accommodationUnit?->unit_type === 'cottage' ? round($grossSub - $actSub, 2) : 0.0,
+                    'activity' => $actSub,
+                    default => $grossSub,
+                };
+                $amt = $dModel->computeAmount($eligibleSub);
+                if ($amt > 0) {
+                    $discountParam = ['id' => $dModel->id, 'label' => $dModel->name.' ('.$dModel->formattedValue().')', 'amount' => $amt];
+                }
+            } elseif ((float) $booking->discount_amount > 0) {
+                $discountParam = ['amount' => (float) $booking->discount_amount];
+            }
+            $breakdown = app(\App\Services\Pricing\PriceBreakdownService::class)->calculate($items, $discountParam, [
+                'payment_method' => $booking->payment?->gateway ?? 'cash',
+                'payment_plan' => $booking->payment?->metadata['payment_plan'] ?? 'full',
+            ]);
+
+            $booking->update(array_merge([
+                'modified_at' => now(),
+                'modification_notes' => 'Removed '.$removedTitle.' by '.Auth::user()->name.'.',
+            ], $breakdown->snapshotColumns()));
+            app(\App\Services\Pricing\PriceBreakdownService::class)->persist($booking, $breakdown);
+
+            if ($booking->payment) {
+                $meta = $booking->payment->metadata ?? [];
+                $total = $breakdown->grandTotal;
+                $paid = $booking->payment->amountCollected();
+                $meta['stay_total'] = $total;
+                $meta['balance'] = round(max(0, $total - $paid), 2);
+                $paymentData = ['metadata' => $meta];
+                if ($booking->payment->status === 'pending') {
+                    $paymentData['amount'] = $total;
+                }
+                $booking->payment->update($paymentData);
+            }
+        });
+
+        $fresh = $booking->fresh(['accommodationUnit', 'activities', 'payment', 'user']);
+        broadcast(new \App\Events\BookingUpdated($fresh));
+        app(\App\Services\SupabaseSyncService::class)->pushBooking($fresh);
+        \App\Support\Realtime::bumpBookings();
+
+        if ($fresh->user_id) {
+            \App\Models\NotificationModel::notifyUser(
+                $fresh->user_id,
+                'booking',
+                'Booking Add-on Removed',
+                "Removed {$removedTitle} from your booking {$fresh->reference_no}. New total is ₱".number_format((float) $fresh->total_amount, 2).'.',
+                ['booking_id' => $fresh->id]
+            );
+        }
+
+        return redirect()->route('bookings.index')
+            ->with('success', "Removed {$removedTitle} from {$fresh->reference_no}. New total is ₱".number_format((float) $fresh->total_amount, 2).'.')
+            ->with('reopen_booking_id', $fresh->id);
     }
 
     public function destroyBooking(Booking $booking)
@@ -1758,7 +2114,7 @@ class WebControllers extends Controller
         return view('tour.viewer', [
             'assets' => $assets,
             'navActive' => 'tour',
-            'navSolid' => true,
+            'navSolid' => false,
             'resortInfo' => $this->clientResortInfo(),
         ]);
     }
@@ -2923,9 +3279,23 @@ class WebControllers extends Controller
     }
 
     // ─── Settings Logic ───────────────────────────────────────
+    /** Tabs that live under Utilities instead of Settings. */
+    public const UTILITY_TABS = ['resort', 'property', 'downpayment', 'hours', 'arrivals', 'holds'];
+
     public function settingsIndex(?Request $request = null)
     {
-        return view('settings.index', $this->settingsViewData($request));
+        $request = $request ?? request();
+        $tab = (string) $request->query('tab', '');
+        if (in_array($tab, self::UTILITY_TABS, true)) {
+            return redirect()->route('utilities.index', ['tab' => $tab]);
+        }
+
+        return view('settings.index', $this->settingsViewData($request) + ['settingsMode' => 'settings']);
+    }
+
+    public function utilitiesIndex(?Request $request = null)
+    {
+        return view('settings.index', $this->settingsViewData($request) + ['settingsMode' => 'utilities']);
     }
 
     public function settingsViewData(?Request $request = null): array
@@ -2968,6 +3338,68 @@ class WebControllers extends Controller
         $aiProviders = $aiService->getProviders();
         $taxConfig = app(\App\Services\Tax\TaxConfigurationService::class)->current();
 
+        $auditLogs = null;
+        $auditActors = collect();
+        $auditCategories = AuditLog::categories();
+        $auditStats = [
+            'total' => 0,
+            'today' => 0,
+            'bookings_payments' => 0,
+            'inventory_settings' => 0,
+        ];
+
+        if ($request->query('tab') === 'history' && auth()->user()?->isAdmin()) {
+            $historyQuery = AuditLog::query()
+                ->with('user:id,name,email,role')
+                ->whereNotIn('action', ['user_login', 'user_logout'])
+                ->whereHas('user', function ($uq) {
+                    $uq->withTrashed()->whereIn('role', ['admin', 'staff']);
+                });
+
+            $hSearch = trim((string) $request->query('h_search', ''));
+            if ($hSearch !== '') {
+                $historyQuery->where(function ($q) use ($hSearch) {
+                    $q->where('action', 'like', "%{$hSearch}%")
+                      ->orWhere('model_type', 'like', "%{$hSearch}%")
+                      ->orWhere('model_id', 'like', "%{$hSearch}%")
+                      ->orWhere('old_values', 'like', "%{$hSearch}%")
+                      ->orWhere('new_values', 'like', "%{$hSearch}%")
+                      ->orWhereHas('user', function ($uq) use ($hSearch) {
+                          $uq->withTrashed()
+                             ->where('name', 'like', "%{$hSearch}%")
+                             ->orWhere('email', 'like', "%{$hSearch}%");
+                      });
+                });
+            }
+
+            $hCategory = (string) $request->query('h_category', '');
+            if ($hCategory !== '' && array_key_exists($hCategory, $auditCategories)) {
+                $historyQuery->inCategory($hCategory);
+            }
+
+            $hActor = (string) $request->query('h_actor', '');
+            if (ctype_digit($hActor)) {
+                $historyQuery->where('user_id', (int) $hActor);
+            }
+
+            $hDate = (string) $request->query('h_date', '');
+            if ($hDate !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $hDate)) {
+                $historyQuery->whereDate('created_at', $hDate);
+            }
+
+            $auditLogs = $historyQuery
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->paginate(20, ['*'], 'h_page')
+                ->withQueryString();
+
+            $auditActors = User::withTrashed()
+                ->whereIn('role', ['admin', 'staff'])
+                ->orderBy('role')
+                ->orderBy('name')
+                ->get(['id', 'name', 'role', 'email']);
+        }
+
         return compact(
             'settings',
             'users',
@@ -2980,7 +3412,11 @@ class WebControllers extends Controller
             'deletedCount',
             'chatbotConfig',
             'aiProviders',
-            'taxConfig'
+            'taxConfig',
+            'auditLogs',
+            'auditActors',
+            'auditCategories',
+            'auditStats'
         );
     }
 
@@ -3003,6 +3439,7 @@ class WebControllers extends Controller
         $secretKeys = ['stripe_secret', 'stripe_webhook_secret'];
         $clearable  = ['public_hotline', 'cancellation_policy_note', 'resort_policies', 'terms_extra', 'about_story', 'about_vision', 'about_mission', 'access_instructions', 'exclusive_nightly_rate', 'exclusive_occasions', 'down_payment_policy_title', 'down_payment_policy_notice', 'down_payment_balance_rule', 'down_payment_policy_rules'];
         $saved      = [];
+        $previous   = [];
 
         foreach ($incoming as $key => $value) {
             if ($value === null && in_array($key, $clearable, true)) {
@@ -3017,8 +3454,13 @@ class WebControllers extends Controller
             if ($key === 'ui_locale' && ! \App\Support\UiLocales::allows((string) $value)) {
                 continue;
             }
+            $oldVal = SystemSetting::get($key);
             SystemSetting::set($key, $value);
-            $saved[$key] = in_array($key, $secretKeys, true) ? '[redacted]' : $value;
+            $isSecret = in_array($key, $secretKeys, true);
+            $saved[$key] = $isSecret ? '[redacted]' : $value;
+            if ((string) ($oldVal ?? '') !== (string) $value) {
+                $previous[$key] = $isSecret ? '[redacted]' : $oldVal;
+            }
         }
 
         if (array_key_exists('daily_visitor_cap', $saved)) {
@@ -3027,7 +3469,7 @@ class WebControllers extends Controller
             ]);
         }
 
-        AuditLog::log('settings_updated', null, null, $saved);
+        AuditLog::log('settings_updated', null, $previous ?: null, $saved);
 
         if ($request->input('return_section') === 'exclusive') {
             return redirect()->route('maintenance.section', 'exclusive')->with('success', __('Exclusive booking updated.'));
@@ -3037,6 +3479,10 @@ class WebControllers extends Controller
         $allowedTabs = ['appearance', 'resort', 'property', 'downpayment', 'hours', 'arrivals', 'holds', 'requests', 'engine', 'policies', 'privacy', 'notices'];
         if (! in_array($tab, $allowedTabs, true)) {
             $tab = 'property';
+        }
+
+        if (in_array($tab, self::UTILITY_TABS, true)) {
+            return redirect()->route('utilities.index', ['tab' => $tab])->with('success', __('Utilities updated successfully.'));
         }
 
         return redirect()->route('settings.index', ['tab' => $tab])->with('success', __('Settings updated successfully.'));

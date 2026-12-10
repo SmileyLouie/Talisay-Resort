@@ -4,13 +4,19 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\NotificationModel;
+use App\Services\GuestNotificationService;
 use Illuminate\Http\Request;
 
 class NotificationController extends Controller
 {
     public function index(Request $request)
     {
-        $notifications = NotificationModel::where('user_id', $request->user()->id)
+        $user = $request->user();
+        if ($user && $user->isTourist()) {
+            app(GuestNotificationService::class)->syncForUser($user);
+        }
+
+        $notifications = NotificationModel::where('user_id', $user->id)
             ->orderBy('created_at', 'desc')
             ->paginate(20);
 
@@ -23,6 +29,10 @@ class NotificationController extends Controller
     public function pulse(Request $request)
     {
         $user = $request->user();
+        if ($user && $user->isTourist()) {
+            app(GuestNotificationService::class)->syncForUser($user);
+        }
+
         $items = NotificationModel::where('user_id', $user->id)
             ->orderByDesc('created_at')
             ->limit(10)

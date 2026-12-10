@@ -558,7 +558,7 @@
             }
         }
     </style>
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=114">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=122">
 </head>
 @php
     $cbUser = auth()->user();
@@ -660,6 +660,9 @@
                 @if($authUser->isAdmin())
                     @php
                         $fmSection = request()->routeIs('maintenance.section') ? request()->route('section') : null;
+                        if ($fmSection === 'discounts') {
+                            $fmSection = 'vat';
+                        }
                         if (request()->routeIs('maintenance.housekeeping')) {
                             $fmSection = 'housekeeping';
                         } elseif (request()->routeIs('tour.manage*')) {
@@ -684,11 +687,7 @@
                             __('Bookings') => [
                                 'exclusive' => [__('Exclusive booking'), 'bi-gem', route('maintenance.section', 'exclusive')],
                                 'payments' => [__('Payments'), 'bi-wallet2', route('maintenance.section', 'payments')],
-                                'discounts' => [__('Discounts'), 'bi-tag', route('maintenance.section', 'discounts')],
-                                'vat' => [__('VAT / Tax'), 'bi-percent', route('maintenance.section', 'vat')],
-                            ],
-                            __('Operations') => [
-                                'housekeeping' => [__('Assign housekeeping'), 'bi-brush', route('maintenance.housekeeping')],
+                                'vat' => [__('VAT / Tax & Discounts'), 'bi-percent', route('maintenance.section', 'vat')],
                             ],
                             __('Media') => [
                                 'tour' => [__('360° Virtual Tour'), 'bi-badge-vr', route('tour.manage')],
@@ -720,6 +719,7 @@
                             @endforeach
                         </div>
                     </div>
+
                 @endif
 
                 @if($authUser->isAdmin() || $authUser->hasModuleAccess('bookings'))
@@ -823,6 +823,39 @@
                         <i class="bi bi-people me-3"></i>
                         <span class="sidebar-text">{{ __('Staff Role Management') }}</span>
                     </a>
+                    @php
+                        $utilityTabs = \App\Http\Controllers\WebControllers::UTILITY_TABS;
+                        $utTab = null;
+                        if (request()->routeIs('utilities.index')) {
+                            $utTab = in_array(request('tab'), $utilityTabs, true) ? request('tab') : 'resort';
+                        }
+                        $utItems = [
+                            'resort' => [__('Resort profile'), 'bi-building'],
+                            'property' => [__('Booking rules'), 'bi-calendar-check'],
+                            'downpayment' => [__('Downpayment policy'), 'bi-wallet2'],
+                            'hours' => [__('Hours & capacity'), 'bi-sun'],
+                            'arrivals' => [__('Arrivals'), 'bi-box-arrow-in-right'],
+                            'holds' => [__('Holds & selling'), 'bi-hourglass'],
+                        ];
+                    @endphp
+                    <div class="sidebar-drop" x-data="{ utOpen: {{ $utTab ? 'true' : 'false' }} }">
+                        <button type="button" class="sidebar-link sidebar-drop-toggle {{ $utTab ? 'active' : '' }}"
+                            @click="(!sidebarOpen && window.innerWidth >= 768) ? window.location.href = @js(route('utilities.index', ['tab' => 'resort'])) : utOpen = !utOpen"
+                            :aria-expanded="utOpen ? 'true' : 'false'" aria-controls="utSidebarMenu"
+                            title="{{ __('Utilities') }}">
+                            <i class="bi bi-tools me-3"></i>
+                            <span class="sidebar-text">{{ __('Utilities') }}</span>
+                            <i class="bi bi-chevron-down sidebar-drop-caret sidebar-text" :class="{ 'is-open': utOpen }"></i>
+                        </button>
+                        <div class="sidebar-drop-menu" id="utSidebarMenu" x-show="utOpen" x-cloak>
+                            @foreach($utItems as $utKey => [$utLabel, $utIcon])
+                                <a href="{{ route('utilities.index', ['tab' => $utKey]) }}" class="sidebar-sublink {{ $utTab === $utKey ? 'active' : '' }}">
+                                    <i class="bi {{ $utIcon }}"></i>
+                                    <span>{{ $utLabel }}</span>
+                                </a>
+                            @endforeach
+                        </div>
+                    </div>
                 @endif
 
             </nav>

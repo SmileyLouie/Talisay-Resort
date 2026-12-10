@@ -42,6 +42,8 @@ class SystemSetting extends Model
     /** @var array<string, mixed|null> Request-lifetime cache; cleared whenever a key is written. */
     private static array $memo = [];
 
+    private static bool $loadedAll = false;
+
     // ──────────────────────────────────────────────────────────
     // STATIC METHODS
     // ──────────────────────────────────────────────────────────
@@ -49,7 +51,8 @@ class SystemSetting extends Model
     /**
      * Retrieve a setting value by its key from the database.
      * Returns $default if no matching setting is found.
-     * This is the method called by the global setting() helper.
+     * Loaded once per HTTP request so changes made in Utilities/Settings
+     * take effect immediately across both admin and guest portals.
      *
      * @param  string $key     The setting key to look up (e.g., 'daily_visitor_cap')
      * @param  mixed  $default Fallback value if the key doesn't exist in the database
@@ -57,26 +60,26 @@ class SystemSetting extends Model
      */
     public static function get(string $key, $default = null): mixed
     {
-        if (array_key_exists($key, self::$memo)) {
-            $value = self::$memo[$key];
-
-            return $value !== null ? $value : $default;
+        if (! self::$loadedAll) {
+            try {
+                self::$memo = static::query()->pluck('value', 'key')->all();
+                self::$loadedAll = true;
+            } catch (\Throwable) {
+                return $default;
+            }
         }
 
-        $value = Cache::remember('system_setting:'.$key, 60, function () use ($key) {
-            $setting = static::where('key', $key)->first();
+        if (array_key_exists($key, self::$memo) && self::$memo[$key] !== null) {
+            return self::$memo[$key];
+        }
 
-            return $setting ? $setting->value : null;
-        });
-        self::$memo[$key] = $value;
-
-        return $value !== null ? $value : $default;
+        return $default;
     }
 
     /**
      * Create or update a setting by its key.
      * If the key already exists, update its value. If not, create a new row.
-     * Used by the Settings admin page to persist changes.
+     * Used by the Settings/Utilities admin pages to persist changes.
      *
      * @param  string $key   The setting key to create or update
      * @param  mixed  $value The new value to store (will be cast to string in DB)
@@ -88,7 +91,7 @@ class SystemSetting extends Model
             ['key' => $key],
             ['value' => $value]
         );
-        unset(self::$memo[$key]);
+        self::$memo[$key] = $setting->value;
         Cache::forget('system_setting:'.$key);
 
         return $setting;
@@ -98,6 +101,7 @@ class SystemSetting extends Model
     public static function clearMemo(): void
     {
         self::$memo = [];
+        self::$loadedAll = false;
     }
 
     /**

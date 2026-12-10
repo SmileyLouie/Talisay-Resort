@@ -26,6 +26,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'is_available',
     'status',
     'status_reason',
+    'unavailable_from',
+    'unavailable_until',
     'status_updated_at',
     'deleted_reason',
     'housekeeping_status',
@@ -61,6 +63,8 @@ class AccommodationUnit extends Model
             'amenities' => 'array',
             'images' => 'array',
             'is_available' => 'boolean',
+            'unavailable_from' => 'date',
+            'unavailable_until' => 'date',
             'status_updated_at' => 'datetime',
             'price_per_night' => 'decimal:2',
             'price_per_hour' => 'decimal:2',
@@ -235,6 +239,51 @@ class AccommodationUnit extends Model
         return $query->where('is_available', true);
     }
 
+    public function hasScheduledUnavailability(): bool
+    {
+        return in_array($this->status, [self::STATUS_UNDER_MAINTENANCE, self::STATUS_UNAVAILABLE], true)
+            && $this->unavailable_from !== null;
+    }
+
+    public function unavailableUntilDate(): ?\Carbon\Carbon
+    {
+        if (! $this->unavailable_from) {
+            return null;
+        }
+
+        return ($this->unavailable_until ?? $this->unavailable_from)->copy()->startOfDay();
+    }
+
+    public function unavailableDateRangeLabel(): ?string
+    {
+        if (! $this->hasScheduledUnavailability()) {
+            return null;
+        }
+        $from = $this->unavailable_from->format('m/d/Y');
+        $until = $this->unavailableUntilDate()->format('m/d/Y');
+
+        return $from === $until ? $from : "{$from} – {$until}";
+    }
+
+    /**
+     * Whether this unit's scheduled unavailability overlaps a requested [checkIn, checkOut) stay.
+     */
+    public function isBlockedOnDates(string $checkIn, ?string $checkOut = null): bool
+    {
+        if (! $this->hasScheduledUnavailability()) {
+            return false;
+        }
+        $blockFrom = $this->unavailable_from->copy()->startOfDay();
+        $blockUntilExclusive = $this->unavailableUntilDate()->copy()->addDay();
+        $reqIn = \Carbon\Carbon::parse($checkIn)->startOfDay();
+        $reqOut = $checkOut ? \Carbon\Carbon::parse($checkOut)->startOfDay() : $reqIn->copy()->addDay();
+        if ($reqOut->lte($reqIn)) {
+            $reqOut = $reqIn->copy()->addDay();
+        }
+
+        return $reqIn->lt($blockUntilExclusive) && $reqOut->gt($blockFrom);
+    }
+
     public function effectiveStatus(): string
     {
         if (! $this->is_available) {
@@ -242,17 +291,39 @@ class AccommodationUnit extends Model
                 ? $this->status
                 : self::STATUS_UNAVAILABLE;
         }
+        if ($this->hasScheduledUnavailability()) {
+            $today = now()->startOfDay();
+            $from = $this->unavailable_from->copy()->startOfDay();
+            $until = $this->unavailableUntilDate();
+            if ($today->betweenIncluded($from, $until)) {
+                return $this->status;
+            }
+        }
 
         return self::STATUS_AVAILABLE;
     }
 
     public function statusLabel(): string
     {
-        return match ($this->effectiveStatus()) {
-            self::STATUS_UNDER_MAINTENANCE => 'Under Maintenance',
-            self::STATUS_UNAVAILABLE => 'Unavailable',
-            default => 'Available',
-        };
+        if (! $this->is_available) {
+            return match ($this->effectiveStatus()) {
+                self::STATUS_UNDER_MAINTENANCE => 'Under Maintenance',
+                self::STATUS_UNAVAILABLE => 'Unavailable',
+                default => 'Available',
+            };
+        }
+        if ($this->hasScheduledUnavailability()) {
+            $today = now()->startOfDay();
+            $from = $this->unavailable_from->copy()->startOfDay();
+            $until = $this->unavailableUntilDate();
+            if ($today->betweenIncluded($from, $until)) {
+                return $this->status === self::STATUS_UNDER_MAINTENANCE ? 'Under Maintenance' : 'Unavailable';
+            }
+
+            return $this->status === self::STATUS_UNDER_MAINTENANCE ? 'Scheduled Maintenance' : 'Scheduled Unavailable';
+        }
+
+        return 'Available';
     }
 
     public function activeOrUpcomingBookings()
