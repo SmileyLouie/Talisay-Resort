@@ -14,6 +14,7 @@
         'amenities'  => ['Amenities', 'bi-check2-square'],
         'replies'    => ['Chat replies', 'bi-chat-left-text'],
         'exclusive'  => ['Exclusive booking', 'bi-gem'],
+        'roles'      => ['Staff Roles', 'bi-person-badge'],
     ];
     $copy = [
         'variants'   => 'Add a style for rooms only, cottages only, or both.',
@@ -128,6 +129,8 @@
             @include('maintenance.payments')
         @elseif($section === 'vat')
             @include('maintenance.vat')
+        @elseif($section === 'roles')
+            @include('maintenance.roles')
         @elseif($section === 'exclusive')
             @php
                 $occasionLines = collect(preg_split('/\r\n|\r|\n/', (string) ($exclusiveOccasions ?? '')))

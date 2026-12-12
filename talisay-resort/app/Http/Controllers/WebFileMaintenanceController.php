@@ -9,6 +9,8 @@ use App\Models\Discount;
 use App\Models\GalleryPhoto;
 use App\Models\PaymentMethod;
 use App\Models\ResortActivity;
+use App\Models\StaffPermission;
+use App\Models\StaffRole;
 use App\Models\SystemSetting;
 use App\Models\TourAsset;
 use App\Models\UnitVariant;
@@ -139,17 +141,32 @@ class WebFileMaintenanceController extends Controller
         $old = $row->toArray();
         $row->update($data + $uploads);
         $this->syncGcashAccount($section, $row);
+        $syncedCount = 0;
+        if ($section === 'roles' && $request->boolean('sync_existing_staff', true)) {
+            $syncedCount = $this->syncStaffForRole($row, (string) ($old['position'] ?? ''));
+        }
         AuditLog::log('file_maintenance_updated', $row, ['section' => $section] + $old, ['section' => $section] + $row->fresh()->toArray());
+
+        $msg = $this->label($section).' updated.';
+        if ($syncedCount > 0) {
+            $msg .= ' '.$syncedCount.' assigned staff '.($syncedCount === 1 ? 'account was' : 'accounts were').' synced.';
+        }
 
         return redirect()
             ->to($this->listUrl($section))
-            ->with('success', $this->label($section).' updated.');
+            ->with('success', $msg);
     }
 
     public function destroy(string $section, int $id)
     {
         abort_unless($this->isSection($section), 404);
         $row = $this->model($section)::findOrFail($id);
+        if ($section === 'roles') {
+            $assigned = $row->assignedStaffCount();
+            if ($assigned > 0) {
+                return back()->with('error', "Cannot remove \"{$row->name}\" because {$assigned} staff ".($assigned === 1 ? 'member currently holds' : 'members currently hold').' this job. Reassign them in Staff Role Management first.');
+            }
+        }
         if ($section !== 'variants' && ($row->is_system ?? false) === true) {
             return back()->with('error', 'Built-in records stay in the system.');
         }
@@ -268,7 +285,7 @@ class WebFileMaintenanceController extends Controller
 
     private function isSection(string $section): bool
     {
-        return in_array($section, ['variants', 'payments', 'amenities', 'replies', 'discounts'], true);
+        return in_array($section, ['variants', 'payments', 'amenities', 'replies', 'discounts', 'roles'], true);
     }
 
     private function listUrl(string $section): string
@@ -286,6 +303,7 @@ class WebFileMaintenanceController extends Controller
             'payments'   => 'Payment method',
             'amenities'  => 'Amenity',
             'discounts'  => 'Discount',
+            'roles'      => 'Staff role',
             'replies'    => 'Chat reply',
             default      => 'Record',
         };
@@ -299,6 +317,7 @@ class WebFileMaintenanceController extends Controller
             'payments'   => PaymentMethod::class,
             'amenities'  => AmenityItem::class,
             'discounts'  => Discount::class,
+            'roles'      => StaffRole::class,
             'replies'    => ChatbotIntent::class,
         };
     }
@@ -309,11 +328,17 @@ class WebFileMaintenanceController extends Controller
         if ($section === 'replies') {
             return $query->orderBy('category')->orderBy('keyword')->get();
         }
+        if ($section === 'variants') {
+            return $query->orderByRaw('LOWER(label) ASC')->orderBy('id')->get();
+        }
         if ($section === 'amenities') {
             return $query->orderByRaw('LOWER(name) ASC')->get();
         }
         if ($section === 'discounts') {
             return $query->orderByDesc('is_active')->orderByDesc('id')->get();
+        }
+        if ($section === 'roles') {
+            return $query->where('slug', '!=', 'housekeeping')->orderByRaw('LOWER(name) ASC')->orderBy('id')->get();
         }
 
         return $query->orderBy('sort_order')->orderBy('id')->get();
@@ -327,6 +352,7 @@ class WebFileMaintenanceController extends Controller
             'paymentCount'  => PaymentMethod::query()->count(),
             'amenityCount'  => AmenityItem::query()->count(),
             'discountCount' => Discount::ready() ? Discount::query()->count() : 0,
+            'roleCount'     => StaffRole::ready() ? StaffRole::query()->where('slug', '!=', 'housekeeping')->count() : 0,
             'replyCount'    => ChatbotIntent::query()->count(),
             'galleryCount'  => GalleryPhoto::query()->count(),
             'tourCount'     => TourAsset::query()->count(),
@@ -502,6 +528,64 @@ class WebFileMaintenanceController extends Controller
             return $data;
         }
 
+        if ($section === 'roles') {
+            $data = $request->validate([
+                'name'           => 'required|string|min:2|max:100',
+                'position'       => 'required|string|min:2|max:100',
+                'department'     => 'required|string|min:2|max:100',
+                'description'    => 'nullable|string|max:500',
+                'allow_multiple' => 'nullable|boolean',
+                'is_active'      => 'nullable|boolean',
+                'modules'        => 'required|array|min:1',
+            ], [
+                'modules.required' => 'Choose at least one module permission for this job role.',
+                'modules.min'      => 'Choose at least one module permission for this job role.',
+            ]);
+
+            $cleanModules = [];
+            $allowedModules = StaffPermission::visibleModules();
+            foreach ((array) $request->input('modules', []) as $modKey => $modCfg) {
+                if (! isset($allowedModules[$modKey])) {
+                    continue;
+                }
+                $enabled = is_array($modCfg) && ! empty($modCfg['enabled']);
+                if (! $enabled) {
+                    continue;
+                }
+                $allowedActions = $allowedModules[$modKey]['actions'];
+                $picked = array_values(array_intersect(
+                    array_map('strval', (array) ($modCfg['actions'] ?? [])),
+                    $allowedActions
+                ));
+                if ($picked === []) {
+                    $picked = ['view'];
+                }
+                $cleanModules[$modKey] = $picked;
+            }
+
+            if ($cleanModules === []) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'modules' => 'Enable at least one module permission for this job role.',
+                ]);
+            }
+
+            $data['name'] = trim($data['name']);
+            $data['position'] = trim($data['position']);
+            $data['department'] = trim($data['department']);
+            $data['description'] = filled($data['description'] ?? null) ? trim((string) $data['description']) : null;
+            $data['modules'] = $cleanModules;
+            $data['allow_multiple'] = $request->boolean('allow_multiple');
+            $data['is_active'] = $request->boolean('is_active', true);
+
+            if (! $row) {
+                $data['slug'] = StaffRole::uniqueSlug($data['name']);
+                $data['is_system'] = false;
+                $data['sort_order'] = (int) StaffRole::query()->max('sort_order') + 1;
+            }
+
+            return $data;
+        }
+
         if ($section === 'replies') {
             $data = $request->validate([
                 'keyword'   => 'required|string|max:255',
@@ -614,5 +698,44 @@ class WebFileMaintenanceController extends Controller
                 SystemSetting::set('card_number', (string) $row->account_number);
             }
         }
+    }
+
+    /**
+     * Sync updated position, department, and module permissions to existing staff holding this role.
+     */
+    private function syncStaffForRole(StaffRole $role, string $previousPosition): int
+    {
+        $matchPositions = array_values(array_unique(array_filter([
+            mb_strtolower(trim($previousPosition)),
+            mb_strtolower(trim($role->position)),
+        ])));
+        if ($matchPositions === []) {
+            return 0;
+        }
+
+        $staffUsers = User::query()
+            ->where('role', 'staff')
+            ->whereIn(\Illuminate\Support\Facades\DB::raw('lower(trim(position))'), $matchPositions)
+            ->get();
+
+        $modules = is_array($role->modules) ? $role->modules : [];
+        foreach ($staffUsers as $staff) {
+            $staff->update([
+                'position'   => $role->position,
+                'department' => $role->department,
+            ]);
+            $staff->permissions()->delete();
+            foreach ($modules as $moduleKey => $actions) {
+                $cleanActions = array_values(array_filter(array_map('strval', (array) $actions)));
+                if ($cleanActions !== []) {
+                    $staff->permissions()->create([
+                        'module'  => $moduleKey,
+                        'actions' => $cleanActions,
+                    ]);
+                }
+            }
+        }
+
+        return $staffUsers->count();
     }
 }

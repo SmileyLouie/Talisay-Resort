@@ -31,7 +31,7 @@ class WebStaffManagementController extends Controller
      */
     private function jobAllowsMultiple(string $position): bool
     {
-        foreach (StaffPermission::PRESETS as $preset) {
+        foreach (StaffPermission::allPresets(false) as $preset) {
             if (mb_strtolower(trim((string) ($preset['position'] ?? ''))) === mb_strtolower(trim($position))) {
                 return ! empty($preset['allow_multiple']);
             }
@@ -73,8 +73,8 @@ class WebStaffManagementController extends Controller
         }
 
         $staffMembers = $staffQuery->orderBy('name')->get();
-        $modules      = StaffPermission::MODULES;
-        $presets      = StaffPermission::PRESETS;
+        $modules      = StaffPermission::visibleModules();
+        $presets      = StaffPermission::allPresets(true);
 
         $holdersByJob = User::where('role', 'staff')
             ->whereNotNull('position')
@@ -151,6 +151,7 @@ class WebStaffManagementController extends Controller
      */
     public function staffStore(Request $request)
     {
+        $activePresets = StaffPermission::allPresets(true);
         $data = $request->validate([
             'first_name'     => ['required_without:name', 'nullable', 'string', 'max:80', SignupChecks::rule(fn ($v) => SignupChecks::who(SignupChecks::name($v, 'first name', false), true))],
             'middle_name'    => ['nullable', 'string', 'max:80', SignupChecks::rule(fn ($v) => SignupChecks::who(SignupChecks::name($v, 'middle name', false, true), true))],
@@ -159,7 +160,7 @@ class WebStaffManagementController extends Controller
             'email'          => ['bail', 'required', 'string', 'email', 'max:255', User::uniqueActiveColumn('email'), SignupChecks::emailCheck(null, true)],
             'phone'          => ['nullable', 'string', 'max:20', new \App\Rules\PhoneNumber],
             'staff_id'       => ['nullable', 'string', 'max:50', User::uniqueActiveColumn('staff_id')],
-            'preset'         => ['required_without:position', 'nullable', Rule::in(array_keys(StaffPermission::PRESETS))],
+            'preset'         => ['required_without:position', 'nullable', Rule::in(array_keys($activePresets))],
             'position'       => 'nullable|string|max:100',
             'department'     => 'required_with:position|nullable|string|max:100',
             'account_status' => 'nullable|in:active,inactive,on_leave,suspended',
@@ -172,8 +173,8 @@ class WebStaffManagementController extends Controller
         ]);
 
         if (filled($data['preset'] ?? null)) {
-            $data['position'] = StaffPermission::PRESETS[$data['preset']]['position'];
-            $data['department'] = StaffPermission::PRESETS[$data['preset']]['department'];
+            $data['position'] = $activePresets[$data['preset']]['position'];
+            $data['department'] = $activePresets[$data['preset']]['department'];
         }
 
         if (! $this->jobAllowsMultiple($data['position']) && ($holder = $this->jobHolder($data['position']))) {
@@ -422,7 +423,8 @@ class WebStaffManagementController extends Controller
             return null;
         }
 
-        foreach (StaffPermission::PRESETS as $preset) {
+        $allPresets = StaffPermission::allPresets(false);
+        foreach ($allPresets as $preset) {
             if (mb_strtolower(trim((string) ($preset['position'] ?? ''))) === $needle) {
                 return $preset;
             }
@@ -433,7 +435,7 @@ class WebStaffManagementController extends Controller
             return null;
         }
 
-        foreach (StaffPermission::PRESETS as $preset) {
+        foreach ($allPresets as $preset) {
             $title = mb_strtolower(trim((string) ($preset['position'] ?? '')));
             $name = mb_strtolower(trim((string) ($preset['name'] ?? '')));
             $titleFirst = explode(' ', $title)[0] ?? '';

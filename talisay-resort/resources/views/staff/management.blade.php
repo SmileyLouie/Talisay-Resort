@@ -176,6 +176,10 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
         <p>Add staff accounts, choose what each person can open, and manage account status. Guest accounts are in File Maintenance and System Settings.</p>
     </div>
     <div class="res-head-actions">
+        <a href="{{ route('maintenance.section', 'roles') }}" class="btn-secondary-clean">
+            <i class="bi bi-person-badge"></i>
+            <span>{{ __('Manage job roles') }}</span>
+        </a>
         <button type="button" onclick="openAddStaffModal()" class="btn-ocean" id="staff-add-btn">
             <i class="bi bi-person-plus"></i>
             <span>{{ __('Add staff') }}</span>

@@ -121,6 +121,51 @@ class StaffPermission extends Model
     ];
 
     /**
+     * Modules visible in UI (excludes hidden housekeeping).
+     */
+    public static function visibleModules(): array
+    {
+        return array_filter(
+            self::MODULES,
+            fn ($key) => $key !== 'housekeeping',
+            ARRAY_FILTER_USE_KEY
+        );
+    }
+
+    /**
+     * Load job role presets dynamically from the staff_roles table (falling back to PRESETS).
+     */
+    public static function allPresets(bool $onlyActive = true): array
+    {
+        if (StaffRole::ready()) {
+            $query = StaffRole::query()
+                ->where('slug', '!=', 'housekeeping')
+                ->orderByRaw('LOWER(name) ASC')
+                ->orderBy('id');
+
+            if ($onlyActive) {
+                $query->where('is_active', true);
+            }
+
+            $rows = $query->get();
+            if ($rows->isNotEmpty() || ! $onlyActive) {
+                $out = [];
+                foreach ($rows as $role) {
+                    $out[$role->slug] = $role->toPresetArray();
+                }
+
+                return $out;
+            }
+        }
+
+        return array_filter(
+            self::PRESETS,
+            fn ($key) => $key !== 'housekeeping',
+            ARRAY_FILTER_USE_KEY
+        );
+    }
+
+    /**
      * Permission belongs to a User.
      */
     public function user()

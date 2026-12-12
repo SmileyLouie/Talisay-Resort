@@ -27,18 +27,21 @@
                 <div>
                     <span>{{ __('Arrivals') }}</span>
                     <strong data-dash="arrivals">{{ $todayStats['arrivals'] }}</strong>
-                    <em>{{ __(':in checked in · :left to arrive', ['in' => $todayStats['arrived'], 'left' => $todayStats['arrivals'] - $todayStats['arrived']]) }}</em>
+                    <em><a href="{{ route('bookings.index', ['today' => 'arrivals']) }}"
+                            class="pay-link">{{ __(':in checked in · :left to arrive', ['in' => $todayStats['arrived'], 'left' => $todayStats['arrivals'] - $todayStats['arrived']]) }}</a></em>
                 </div>
                 <div>
                     <span>{{ __('Departures') }}</span>
                     <strong data-dash="departures">{{ $todayStats['departures'] }}</strong>
-                    <em>{{ __(':out checked out · :left to leave', ['out' => $todayStats['departed'], 'left' => $todayStats['departures'] - $todayStats['departed']]) }}</em>
+                    <em><a href="{{ route('bookings.index', ['today' => 'departures']) }}"
+                            class="pay-link">{{ __(':out checked out · :left to leave', ['out' => $todayStats['departed'], 'left' => $todayStats['departures'] - $todayStats['departed']]) }}</a></em>
                 </div>
                 <div>
                     <span>{{ __('In-house now') }}</span>
                     <strong data-dash="in-house">{{ $todayStats['in_house'] }}</strong>
-                    <em>{{ trans_choice(':count guest|:count guests', $todayStats['in_house_guests'], ['count' => $todayStats['in_house_guests']]) }}
-                        · {{ __('cap :cap a day', ['cap' => $resortCapacity]) }}</em>
+                    <em><a href="{{ route('bookings.index', ['status' => 'check_in']) }}"
+                            class="pay-link">{{ trans_choice(':count guest|:count guests', $todayStats['in_house_guests'], ['count' => $todayStats['in_house_guests']]) }}
+                            · {{ __('cap :cap a day', ['cap' => $resortCapacity]) }}</a></em>
                 </div>
                 <div>
                     <span>{{ __('New bookings') }}</span>
@@ -76,7 +79,6 @@
                             <th>{{ __('Amount') }}</th>
                             <th>{{ __('Method') }}</th>
                             <th>{{ __('Payment') }}</th>
-                            <th>{{ __('Receipt') }}</th>
                         </tr>
                     </thead>
                     <tbody data-live-region="dash-bookings">
@@ -88,8 +90,6 @@
                                 }
                                 $payment = $booking->payment;
                                 $payStatusLabels = ['pending' => __('Pending'), 'success' => __('Paid'), 'failed' => __('Failed'), 'refunded' => __('Refunded')];
-                                $receiptNo = $payment?->guestReference();
-                                $proof = $payment?->proofUrl();
                                 $balanceDue = $booking->balanceDue();
                             @endphp
                             <tr class="booking-row {{ $payment && $payment->status === 'pending' ? 'pay-row-pending' : '' }}"
@@ -162,26 +162,10 @@
                                         <span class="res-note">—</span>
                                     @endif
                                 </td>
-                                <td>
-                                    @if($payment && ($receiptNo || $proof))
-                                        @if($receiptNo)
-                                        <div class="pay-receipt-no">{{ $receiptNo }}</div>@endif
-                                        @if($proof)
-                                            <a href="{{ $proof }}" target="_blank" rel="noopener" class="pay-proof"><i
-                                                    class="bi bi-image"></i> {{ __('View receipt') }}</a>
-                                        @endif
-                                        <a href="{{ route('payments.show', $payment) }}"
-                                            class="res-note">{{ __('Payment details') }}</a>
-                                    @elseif($payment)
-                                        <span class="res-note">{{ __('No receipt yet') }}</span>
-                                    @else
-                                        <span class="res-note">—</span>
-                                    @endif
-                                </td>
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="11" class="dash-empty">{{ __('No reservations yet.') }}</td>
+                                <td colspan="10" class="dash-empty">{{ __('No reservations yet.') }}</td>
                             </tr>
                         @endforelse
                     </tbody>

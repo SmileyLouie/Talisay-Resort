@@ -496,6 +496,20 @@ class WebControllers extends Controller
             }
         }
 
+        if (in_array($request->query('today'), ['arrivals', 'departures'], true)) {
+            $todayFilter = (string) $request->query('today');
+            $today = now()->toDateString();
+            $stayDate = 'date(coalesce(check_in_date, booking_date))';
+            $matchingIds = Booking::query()
+                ->whereNotIn('status', [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED])
+                ->whereRaw("$stayDate between ? and ?", [now()->subDays(365)->toDateString(), $today])
+                ->get()
+                ->filter(fn (Booking $b) => $todayFilter === 'arrivals' ? $b->arrivalAt()->isToday() : $b->departureAt()->isToday())
+                ->pluck('id')
+                ->all();
+            $query->whereIn('id', $matchingIds !== [] ? $matchingIds : [0]);
+        }
+
         if ($request->filled('search')) {
             $search = $request->search;
             $query->where(function ($q) use ($search) {

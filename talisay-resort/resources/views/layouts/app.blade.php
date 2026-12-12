@@ -695,6 +695,7 @@
                             ],
                             __('Accounts') => [
                                 'accounts' => [__('User accounts'), 'bi-people', route('maintenance.section', 'accounts')],
+                                'roles' => [__('Staff Roles'), 'bi-person-badge', route('maintenance.section', 'roles')],
                             ],
                         ];
                     @endphp

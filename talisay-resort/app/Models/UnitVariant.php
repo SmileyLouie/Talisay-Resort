@@ -23,7 +23,7 @@ class UnitVariant extends Model
 
     public function scopeActive($query)
     {
-        return $query->where('is_active', true)->orderBy('sort_order')->orderBy('label');
+        return $query->where('is_active', true)->orderByRaw('LOWER(label) ASC')->orderBy('id');
     }
 
     public static function ready(): bool
