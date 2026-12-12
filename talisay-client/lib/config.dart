@@ -8,12 +8,12 @@ import 'package:flutter/foundation.dart';
 /// Keep `publicGuestUrl` / `lanHost` in sync via `talisay-resort/start-public.ps1`.
 class AppConfig {
   /// Current PC Wi‑Fi LAN IP (`php artisan serve --host=0.0.0.0 --port=8000`).
-  static const lanHost = '192.168.254.106';
+  static const lanHost = '192.168.137.209';
 
   /// Live guest portal from `start-public.ps1` (changes when tunnels restart).
   static const publicGuestUrl = String.fromEnvironment(
     'PUBLIC_GUEST_URL',
-    defaultValue: 'https://guidance-catherine-crossword-ted.trycloudflare.com',
+    defaultValue: 'https://pretty-basic-three-computation.trycloudflare.com',
   );
 
   static const apiBaseOverride = String.fromEnvironment('API_BASE', defaultValue: '');

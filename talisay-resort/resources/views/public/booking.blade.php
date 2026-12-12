@@ -457,7 +457,7 @@
                             <div id="reviewDiscountRow" hidden><span id="reviewDiscountLabel">Discount</span><strong
                                     id="reviewDiscount" style="color:#059669;">-₱0.00</strong></div>
                             @if($bookingTaxActive)
-                                <div id="reviewTaxableRow"><span>VATable sales <small style="color:#94a3b8;font-weight:500;">({{ $bookingTaxExclusive ? 'Subtotal' : 'Total ÷ '.$bookingTaxDivisor }})</small></span><strong id="reviewTaxable">₱0.00</strong>
+                                <div id="reviewTaxableRow"><span>VATable sales</span><strong id="reviewTaxable">₱0.00</strong>
                                 </div>
                                 <div id="reviewVatRow"><span>{{ $bookingTax->tax_name ?: 'VAT' }}
                                         ({{ $bookingTaxRateLabel }}% of VATable sales){{ $bookingTaxExclusive ? '' : ' · included' }}</span><strong
@@ -540,7 +540,10 @@
             const UNITS = @json($bookingUnits);
             const EXCLUSIVE_BUSY = @json($exclusiveBusy ?? []);
             const FULL_RESORT = @json($fullResortDays ?? []);
-            const CHECK_OUT_TIME = @json($checkOutTime ?? '12:00');
+            let CHECK_IN_TIME = @json(\App\Support\BookingRules::checkInTime());
+            let CHECK_OUT_TIME = @json($checkOutTime ?? \App\Support\BookingRules::checkOutTime());
+            let MIN_NIGHTS = Math.max(1, Number(@json(\App\Support\BookingRules::minNights())));
+            let HOURLY_STAYS_ENABLED = @json(\App\Support\BookingRules::hourlyStaysEnabled());
             const AVAILABILITY_URL = @json(route('public.booking.availability'));
             const RESUME = @json($resumeUrl);
             const DONE = @json($doneRef);
@@ -549,7 +552,7 @@
             const EXCLUSIVE_NIGHT = @json((float) ($exclusiveNightlyRate ?? 0));
             const EXCLUSIVE_TITLE = @json($exclusiveTitle ?? 'Exclusive full resort');
             const EXCLUSIVE_INFO = @json($exclusiveInformation ?? '');
-            const VISITOR_CAP = @json((int) ($visitorCap ?? 100));
+            let VISITOR_CAP = @json((int) ($visitorCap ?? 100));
             const text = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
             const params = new URLSearchParams(location.search);
             const PARTY_FROM_SEARCH = params.has('adults') || params.has('children');
@@ -767,7 +770,7 @@
                 $('exclusiveStart').classList.toggle('is-on', exclusive);
                 $('exclusiveHint').hidden = !exclusive;
                 const pinnedUnit = lockedUnit();
-                const nightsOnly = !!(pinnedUnit && pinnedUnit.hourly === false);
+                const nightsOnly = !HOURLY_STAYS_ENABLED || !!(pinnedUnit && pinnedUnit.hourly === false);
                 const hourButton = $('stayToggle').querySelector('[data-stay="hour"]');
                 if (hourButton) {
                     hourButton.hidden = nightsOnly;
@@ -810,10 +813,12 @@
                 } else {
                     $('stayLengthLabel').textContent = 'Number of night(s)';
                     $('stayLength').textContent = state.inn && state.out ? nightsBetween(state.inn, state.out) + ' night(s)' : '—';
-                    $('calBarTimes').innerHTML = NIGHT_BAR;
+                    $('calBarTimes').innerHTML = '<strong>Check-in:</strong> ' + CHECK_IN_LABEL + ' &nbsp;|&nbsp; <strong>Check-out:</strong> ' + CHECK_OUT_LABEL + (MIN_NIGHTS > 1 ? ' &nbsp;|&nbsp; <strong>Min stay:</strong> ' + MIN_NIGHTS + ' nights' : '');
                     $('calBarNote').textContent = state.kind === 'exclusive'
                         ? '* Gray dates already have a booking, so the full resort cannot be reserved then.'
-                        : '* Gray dates are already fully booked. Prices are shown on the next step.';
+                        : (MIN_NIGHTS > 1
+                            ? '* Minimum overnight stay is ' + MIN_NIGHTS + ' nights. Gray dates are already fully booked.'
+                            : '* Gray dates are already fully booked. Prices are shown on the next step.');
                 }
                 draw($('calA'), $('calTitleA'), state.cursor);
                 $('calPrev').disabled = state.cursor <= new Date(today.getFullYear(), today.getMonth(), 1);
@@ -824,6 +829,7 @@
                 const nightly = state.stay === 'night' || state.kind === 'exclusive';
                 if (!state.inn) return nightly ? 'Choose your check-in and check-out dates first.' : 'Choose your check-in date first.';
                 if (nightly && !state.out) return 'Choose your check-out date first.';
+                if (nightly && state.inn && state.out && nightsBetween(state.inn, state.out) < MIN_NIGHTS) return 'Minimum stay is ' + MIN_NIGHTS + ' nights. Choose a later check-out date.';
                 return '';
             }
             function paintDateContinue() {
@@ -847,7 +853,8 @@
                     btn.className = 'lp-day';
                     btn.innerHTML = '<span>' + day + '</span>';
                     const past = date < earliestDate || date > maxDate;
-                    const locked = !past && choosingOut() && key <= state.inn;
+                    const tooShort = !past && choosingOut() && key > state.inn && nightsBetween(state.inn, key) < MIN_NIGHTS;
+                    const locked = !past && choosingOut() && (key <= state.inn || tooShort);
                     const exclusive = state.kind === 'exclusive';
                     const resort = past || locked ? null : (choosingOut() ? fullResortIn(state.inn, key) : fullResortOn(key));
                     const closed = !resort && (exclusive && choosingOut() ? !locked && exclusiveClash(state.inn, key) : nightClosed(date));
@@ -873,7 +880,7 @@
                     if (locked) {
                         btn.classList.add('is-locked');
                         btn.disabled = true;
-                        btn.title = key === state.inn ? 'Your check-in date. Use the Check-in box to change it.' : 'Before your check-in date';
+                        btn.title = tooShort ? ('Minimum stay is ' + MIN_NIGHTS + ' nights.') : (key === state.inn ? 'Your check-in date. Use the Check-in box to change it.' : 'Before your check-in date');
                     }
                     if (state.inn && key === state.inn) btn.classList.add('is-start');
                     if (state.stay === 'night' && state.out && key === state.out) btn.classList.add('is-end');
@@ -892,13 +899,13 @@
                     return;
                 }
                 if (choosingOut()) {
-                    if (key <= state.inn) return;
+                    if (key <= state.inn || nightsBetween(state.inn, key) < MIN_NIGHTS) return;
                     state.out = key;
                     paint(); closeDates();
                     return;
                 }
                 state.inn = key;
-                if (state.out && (state.out <= key || (state.kind === 'exclusive' && exclusiveClash(key, state.out)))) state.out = null;
+                if (state.out && (state.out <= key || nightsBetween(key, state.out) < MIN_NIGHTS || (state.kind === 'exclusive' && exclusiveClash(key, state.out)))) state.out = null;
                 paint();
                 if (state.out) closeDates(); else openDates('out');
             }
@@ -1468,6 +1475,52 @@
                         }
                     }
                 });
+                let rulesChanged = false;
+                if (typeof policy.min_nights !== 'undefined') {
+                    const nextMin = Math.max(1, Number(policy.min_nights || 1));
+                    if (nextMin !== MIN_NIGHTS) {
+                        MIN_NIGHTS = nextMin;
+                        if (state.stay === 'night' && state.inn && state.out && nightsBetween(state.inn, state.out) < MIN_NIGHTS) {
+                            state.out = null;
+                        }
+                        rulesChanged = true;
+                    }
+                }
+                if (typeof policy.hourly_stays_enabled !== 'undefined') {
+                    const nextHourly = !!policy.hourly_stays_enabled;
+                    if (nextHourly !== HOURLY_STAYS_ENABLED) {
+                        HOURLY_STAYS_ENABLED = nextHourly;
+                        rulesChanged = true;
+                    }
+                }
+                if (policy.check_in_time && policy.check_in_time !== CHECK_IN_TIME) {
+                    CHECK_IN_TIME = policy.check_in_time;
+                    CHECK_IN_LABEL = clock(toMinutes(CHECK_IN_TIME));
+                    rulesChanged = true;
+                }
+                if (policy.check_out_time && policy.check_out_time !== CHECK_OUT_TIME) {
+                    CHECK_OUT_TIME = policy.check_out_time;
+                    CHECK_OUT_LABEL = clock(toMinutes(CHECK_OUT_TIME));
+                    rulesChanged = true;
+                }
+                if (policy.opening_time && policy.closing_time) {
+                    const nextOpen = toMinutes(policy.opening_time);
+                    const nextClose = toMinutes(policy.closing_time);
+                    if (nextOpen !== OPENING_MINUTES || nextClose !== CLOSING_MINUTES) {
+                        OPENING_MINUTES = nextOpen;
+                        CLOSING_MINUTES = nextClose;
+                        CLOSING_LABEL = clock(nextClose);
+                        fillHourStart();
+                        rulesChanged = true;
+                    }
+                }
+                if (typeof policy.visitor_cap !== 'undefined') {
+                    VISITOR_CAP = Math.max(1, Number(policy.visitor_cap || 100));
+                }
+                if (rulesChanged) {
+                    paintModes();
+                    paint();
+                }
                 if (typeof refreshActivityTotal === 'function') refreshActivityTotal();
             }
             function refreshActivityTotal() {
@@ -1788,8 +1841,8 @@
             }
             const presetActivity = new URLSearchParams(window.location.search).get('activity');
             if (presetActivity) state.pendingActs = [[presetActivity, 0]];
-            const CHECK_IN_LABEL = @json(\Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkInTime())->format('g:i A'));
-            const CHECK_OUT_LABEL = @json(\Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkOutTime())->format('g:i A'));
+            let CHECK_IN_LABEL = @json(\Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkInTime())->format('g:i A'));
+            let CHECK_OUT_LABEL = @json(\Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkOutTime())->format('g:i A'));
             function partyOptions(from, to) {
                 let html = '';
                 for (let n = from; n <= to; n++) html += '<option value="' + n + '">' + n + '</option>';

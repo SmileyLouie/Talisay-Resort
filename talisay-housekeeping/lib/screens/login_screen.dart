@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:talisay_housekeeping/api.dart';
 import 'package:talisay_housekeeping/config.dart';
@@ -22,6 +24,24 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _showServer = false;
   bool _submitted = false;
   String? _error;
+  List<String> _heroImages = const [];
+  int _slideIndex = 0;
+  Timer? _slideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.api.heroImages().then((imgs) {
+      if (!mounted || imgs.isEmpty) return;
+      setState(() => _heroImages = imgs);
+      if (imgs.length > 1) {
+        _slideTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+          if (!mounted) return;
+          setState(() => _slideIndex = (_slideIndex + 1) % _heroImages.length);
+        });
+      }
+    });
+  }
 
   String? get _loginError {
     final v = _login.text.trim();
@@ -53,6 +73,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _slideTimer?.cancel();
     _login.dispose();
     _password.dispose();
     _server.dispose();
@@ -92,39 +113,62 @@ class _LoginScreenState extends State<LoginScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 36, 24, 24),
           children: [
-            Container(
-              height: 160,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(24),
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [HkTheme.navyDeep, HkTheme.azure],
+            ClipRRect(
+              borderRadius: BorderRadius.circular(24),
+              child: SizedBox(
+                height: 172,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (_heroImages.isNotEmpty)
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 900),
+                        child: Image.network(
+                          _heroImages[_slideIndex % _heroImages.length],
+                          key: ValueKey(_heroImages[_slideIndex % _heroImages.length]),
+                          fit: BoxFit.cover,
+                          width: double.infinity,
+                          height: double.infinity,
+                          errorBuilder: (_, __, ___) => const ColoredBox(color: HkTheme.navyDeep),
+                        ),
+                      ),
+                    Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: _heroImages.isNotEmpty
+                              ? const [Color(0xA6082F49), Color(0xCC0C4A6E)]
+                              : const [HkTheme.navyDeep, HkTheme.azure],
+                        ),
+                      ),
+                      padding: const EdgeInsets.all(22),
+                      child: const Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.cleaning_services_rounded, color: Colors.white, size: 28),
+                          Spacer(),
+                          Text(
+                            AppConfig.resortName,
+                            style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'Staff & Housekeeping Portal',
+                            style: TextStyle(color: Color(0xFFBAE6FD), fontSize: 14, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              padding: const EdgeInsets.all(22),
-              child: const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.cleaning_services_rounded, color: Colors.white, size: 28),
-                  Spacer(),
-                  Text(
-                    AppConfig.resortName,
-                    style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    'Housekeeping staff',
-                    style: TextStyle(color: Color(0xFFBAE6FD), fontSize: 14, fontWeight: FontWeight.w600),
-                  ),
-                ],
               ),
             ),
             const SizedBox(height: 28),
             const Text('Sign in', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
             const SizedBox(height: 6),
             const Text(
-              'For housekeeping attendants only. Guests use the client app.',
+              'For housekeeping attendants and resort staff. Guests use the client app.',
               style: TextStyle(color: HkTheme.muted, height: 1.4),
             ),
             const SizedBox(height: 22),
@@ -134,7 +178,7 @@ class _LoginScreenState extends State<LoginScreen> {
               textInputAction: TextInputAction.next,
               decoration: const InputDecoration(
                 labelText: 'Email or Staff ID',
-                hintText: 'staff@… or TBR-STF-005',
+                hintText: 'Email or Staff ID',
               ),
             ),
             const SizedBox(height: 12),

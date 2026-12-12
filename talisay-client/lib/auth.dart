@@ -468,13 +468,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ),
         const SizedBox(height: 14),
         const AuthLabel('Gender', help: 'Used for demographic reporting and guest accommodation service.'),
-        Row(
-          children: [
-            for (final choice in const [('female', 'Female'), ('male', 'Male'), ('other', 'Custom')]) ...[
-              Expanded(child: _GenderChoice(label: choice.$2, selected: _gender == choice.$1, onTap: () => setState(() => _gender = choice.$1))),
-              if (choice.$1 != 'other') const SizedBox(width: 8),
-            ],
-          ],
+        _menu<String>(
+          value: _gender,
+          hint: 'Select gender',
+          items: const [('female', 'Female'), ('male', 'Male'), ('other', 'Custom')],
+          onChanged: (v) => setState(() => _gender = v),
         ),
         const SizedBox(height: 14),
         const AuthLabel('Email address', required: true),
@@ -845,36 +843,6 @@ class _SocialButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [icon, const SizedBox(width: 10), Text(label, style: TextStyle(color: foreground, fontWeight: FontWeight.w700, fontSize: 14))],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _GenderChoice extends StatelessWidget {
-  const _GenderChoice({required this.label, required this.selected, required this.onTap});
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        height: 50,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: selected ? ResortTheme.ocean50 : const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: selected ? ResortTheme.azure : const Color(0xFFE2E8F0), width: selected ? 1.6 : 1),
-        ),
-        child: Row(
-          children: [
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: ResortTheme.ink))),
-            Icon(selected ? Icons.radio_button_checked : Icons.radio_button_off, size: 18, color: selected ? ResortTheme.azure : const Color(0xFF94A3B8)),
-          ],
         ),
       ),
     );

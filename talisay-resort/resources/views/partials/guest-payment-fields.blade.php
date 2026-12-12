@@ -68,8 +68,6 @@
                         Now · Fully Paid</small></span>
             </label>
         </div>
-        <div class="pay-quote lp-pay-quote" style="margin-top:0.65rem;">
-            <div><span>Pay now</span><strong class="js-pay-now">₱0.00</strong></div>
             <div><span>Pay later (balance at resort)</span><strong class="js-pay-balance">₱0.00</strong></div>
         </div>
     </div>

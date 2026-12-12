@@ -4,8 +4,15 @@ import 'package:talisay_housekeeping/theme.dart';
 import 'package:talisay_housekeeping/widgets.dart';
 
 class RequestsScreen extends StatefulWidget {
-  const RequestsScreen({super.key, required this.api});
+  const RequestsScreen({
+    super.key,
+    required this.api,
+    this.refreshSignal,
+    this.onDataChanged,
+  });
   final HousekeepingApi api;
+  final ValueNotifier<int>? refreshSignal;
+  final VoidCallback? onDataChanged;
 
   @override
   State<RequestsScreen> createState() => _RequestsScreenState();
@@ -29,10 +36,18 @@ class _RequestsScreenState extends State<RequestsScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_load);
     _load();
   }
 
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_load);
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -43,6 +58,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      if (!mounted) return;
       setState(() {
         _requests = list;
         _selectedStatuses.clear();
@@ -55,11 +71,13 @@ class _RequestsScreenState extends State<RequestsScreen> {
         _loading = false;
       });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.message;
         _loading = false;
       });
     } catch (_) {
+      if (!mounted) return;
       setState(() {
         _error = 'Could not load requests.';
         _loading = false;
@@ -78,6 +96,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
         SnackBar(content: Text('Status updated to ${nextStatus.replaceAll('_', ' ')}.')),
       );
       await _load();
+      widget.onDataChanged?.call();
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));

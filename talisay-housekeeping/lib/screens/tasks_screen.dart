@@ -5,8 +5,15 @@ import 'package:talisay_housekeeping/theme.dart';
 import 'package:talisay_housekeeping/widgets.dart';
 
 class TasksScreen extends StatefulWidget {
-  const TasksScreen({super.key, required this.api});
+  const TasksScreen({
+    super.key,
+    required this.api,
+    this.refreshSignal,
+    this.onDataChanged,
+  });
   final HousekeepingApi api;
+  final ValueNotifier<int>? refreshSignal;
+  final VoidCallback? onDataChanged;
 
   @override
   State<TasksScreen> createState() => _TasksScreenState();
@@ -21,10 +28,18 @@ class _TasksScreenState extends State<TasksScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_load);
     _load();
   }
 
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_load);
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -35,16 +50,19 @@ class _TasksScreenState extends State<TasksScreen> {
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      if (!mounted) return;
       setState(() {
         _tasks = rows;
         _loading = false;
       });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.message;
         _loading = false;
       });
     } catch (_) {
+      if (!mounted) return;
       setState(() {
         _error = 'Could not load tasks.';
         _loading = false;
@@ -58,7 +76,10 @@ class _TasksScreenState extends State<TasksScreen> {
         builder: (_) => TaskDetailScreen(api: widget.api, task: task),
       ),
     );
-    if (changed == true) _load();
+    if (changed == true) {
+      await _load();
+      widget.onDataChanged?.call();
+    }
   }
 
   @override

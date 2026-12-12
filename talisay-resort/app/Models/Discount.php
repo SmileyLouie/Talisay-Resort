@@ -140,6 +140,7 @@ class Discount extends Model
         'value',
         'applies_to',
         'min_amount',
+        'max_bookings',
         'valid_from',
         'valid_until',
         'requires_id',
@@ -152,6 +153,7 @@ class Discount extends Model
         return [
             'value' => 'decimal:2',
             'min_amount' => 'decimal:2',
+            'max_bookings' => 'integer',
             'valid_from' => 'date',
             'valid_until' => 'date',
             'requires_id' => 'boolean',
@@ -168,6 +170,34 @@ class Discount extends Model
         }
     }
 
+    public function usedBookingsCount(): int
+    {
+        if (! $this->exists || ! Schema::hasColumn('bookings', 'discount_id')) {
+            return 0;
+        }
+
+        return Booking::query()
+            ->where('discount_id', $this->id)
+            ->whereNotIn('status', [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED])
+            ->count();
+    }
+
+    public function remainingBookings(): ?int
+    {
+        if (! $this->max_bookings || (int) $this->max_bookings <= 0) {
+            return null;
+        }
+
+        return max(0, (int) $this->max_bookings - $this->usedBookingsCount());
+    }
+
+    public function hasReachedLimit(): bool
+    {
+        return $this->max_bookings !== null
+            && (int) $this->max_bookings > 0
+            && $this->usedBookingsCount() >= (int) $this->max_bookings;
+    }
+
     public function isCurrentlyValid(?Carbon $at = null): bool
     {
         if (! $this->is_active) {
@@ -180,6 +210,9 @@ class Discount extends Model
         if ($this->valid_until && $today->gt($this->valid_until->copy()->startOfDay())) {
             return false;
         }
+        if ($this->hasReachedLimit()) {
+            return false;
+        }
 
         return true;
     }
@@ -190,7 +223,17 @@ class Discount extends Model
 
         return $query->where('is_active', true)
             ->where(fn ($q) => $q->whereNull('valid_from')->orWhereDate('valid_from', '<=', $today))
-            ->where(fn ($q) => $q->whereNull('valid_until')->orWhereDate('valid_until', '>=', $today));
+            ->where(fn ($q) => $q->whereNull('valid_until')->orWhereDate('valid_until', '>=', $today))
+            ->when(
+                Schema::hasColumn('discounts', 'max_bookings') && Schema::hasColumn('bookings', 'discount_id'),
+                fn ($q) => $q->where(fn ($sub) => $sub
+                    ->whereNull('max_bookings')
+                    ->orWhere('max_bookings', '<=', 0)
+                    ->orWhereRaw(
+                        '(SELECT COUNT(*) FROM bookings WHERE bookings.discount_id = discounts.id AND bookings.status NOT IN (?, ?)) < discounts.max_bookings',
+                        [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED]
+                    ))
+            );
     }
 
     public function formattedValue(): string

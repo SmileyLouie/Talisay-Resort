@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AccommodationUnit;
 use App\Models\Booking;
 use App\Models\CapacitySchedule;
+use App\Models\Discount;
 use App\Models\GalleryPhoto;
 use App\Models\PaymentMethod;
 use App\Models\ResortActivity;
@@ -51,7 +52,7 @@ class MobileClientController extends Controller
     public function checkSignup(Request $request)
     {
         $data = $request->validate([
-            'field' => ['required', 'in:'.implode(',', SignupChecks::CHECKED_FIELDS)],
+            'field' => ['required', 'in:' . implode(',', SignupChecks::CHECKED_FIELDS)],
             'value' => ['nullable', 'string', 'max:255'],
             'signup' => ['nullable', 'boolean'],
             'required' => ['nullable', 'boolean'],
@@ -75,9 +76,9 @@ class MobileClientController extends Controller
             'password' => ['required', 'string'],
         ]);
 
-        $user = User::where('email', $data['email'])->first();
+        $user = User::whereRaw('lower(email) = ?', [mb_strtolower(trim($data['email']))])->first();
 
-        if (! $user || ! $user->isTourist() || ! Hash::check($data['password'], $user->password)) {
+        if (!$user || !$user->isTourist() || !Hash::check($data['password'], $user->password)) {
             throw ValidationException::withMessages([
                 'email' => ['Invalid email or password. Please try again.'],
             ]);
@@ -116,12 +117,12 @@ class MobileClientController extends Controller
 
         $user = User::query()
             ->where(function ($q) use ($loginInput) {
-                $q->where('email', $loginInput)
+                $q->whereRaw('lower(email) = ?', [mb_strtolower($loginInput)])
                     ->orWhereRaw('upper(staff_id) = ?', [mb_strtoupper($loginInput)]);
             })
             ->first();
 
-        if (! $user || ! Hash::check($data['password'], $user->password)) {
+        if (!$user || !Hash::check($data['password'], $user->password)) {
             throw ValidationException::withMessages([
                 'email' => ['Invalid email or password. Please try again.'],
             ]);
@@ -133,7 +134,7 @@ class MobileClientController extends Controller
             ]);
         }
 
-        if (! $user->isAdmin() && ! ($user->isStaff() && $user->hasPermission('housekeeping', 'view'))) {
+        if (!$user->isAdmin() && !($user->isStaff() && $user->hasPermission('housekeeping', 'view'))) {
             throw ValidationException::withMessages([
                 'email' => ['This account does not have housekeeping mobile access.'],
             ]);
@@ -189,13 +190,36 @@ class MobileClientController extends Controller
             'opening_time' => BookingRules::openingTime(),
             'closing_time' => BookingRules::closingTime(),
             'hour_options' => collect(BookingRules::hourlyStartTimes())
-                ->map(fn ($label, $value) => ['value' => $value, 'label' => $label])
+                ->map(fn($label, $value) => ['value' => $value, 'label' => $label])
                 ->values(),
             'activity_usage' => (object) ResortActivity::upcomingUsage(),
             'exclusive_busy' => Booking::exclusiveBlockedRanges(),
             'full_resort_days' => Booking::fullResortRanges(),
+            'check_in_time' => BookingRules::checkInTime(),
             'check_out_time' => BookingRules::checkOutTime(),
-            'activities' => ResortActivity::bookable()->map(fn ($activity) => [
+            'min_booking_date' => now()->addDay()->format('Y-m-d'),
+            'max_booking_date' => BookingRules::maxBookingDateString(),
+            'discounts' => Discount::ready()
+                ? Discount::query()
+                    ->activeValid()
+                    ->orderBy('name')
+                    ->get()
+                    ->map(fn(Discount $d) => [
+                        'id' => $d->id,
+                        'name' => $d->name,
+                        'code' => $d->code,
+                        'type' => $d->type,
+                        'value' => (float) $d->value,
+                        'summary' => $d->formattedValue() . ' off',
+                        'requires_id_proof' => (bool) $d->requires_id,
+                        'is_promo' => filled($d->code),
+                        'min_amount' => $d->min_amount !== null ? (float) $d->min_amount : null,
+                        'max_bookings' => $d->max_bookings,
+                        'remaining_bookings' => $d->remainingBookings(),
+                    ])
+                    ->values()
+                : [],
+            'activities' => ResortActivity::bookable()->map(fn($activity) => [
                 'id' => $activity->id,
                 'title' => $activity->title,
                 'description' => $activity->description,
@@ -236,7 +260,7 @@ class MobileClientController extends Controller
             }
         };
         $tourAssets = TourAsset::active()->get();
-        $tourVideo = $tourAssets->first(fn ($asset) => $asset->type === 'video');
+        $tourVideo = $tourAssets->first(fn($asset) => $asset->type === 'video');
         $videoPath = $tourVideo ? $tourVideo->mediaUrl() : (file_exists(public_path('videos/virtual-tour.mp4')) ? '/videos/virtual-tour.mp4' : null);
         $reviews = Review::with(['user', 'booking.accommodationUnit'])->approved()->commentActive()
             ->whereNotNull('comment')->where('comment', '!=', '')
@@ -244,21 +268,41 @@ class MobileClientController extends Controller
             ->take(20)
             ->get();
 
-        $galleryImages = GalleryPhoto::ordered()->get()
-            ->map(fn (GalleryPhoto $photo) => $this->absoluteUrl($photo->imageUrl()))
+        $heroGallery = GalleryPhoto::gallery()->ordered()->get();
+        $heroImages = $heroGallery
+            ->map(fn(GalleryPhoto $photo) => $this->absoluteUrl($photo->imageUrl()))
             ->filter()
             ->unique()
             ->values();
-        $heroImages = $galleryImages->isNotEmpty()
-            ? $galleryImages
-            : collect([$this->absoluteUrl('/images/hero-landing.jpg')]);
+        if ($heroImages->isEmpty()) {
+            $heroImages = collect([$this->absoluteUrl('/images/hero-landing.jpg')]);
+        }
+
+        $stripGallery = GalleryPhoto::homeStrip()->ordered()->get();
+        $aboutGallerySource = $stripGallery->isNotEmpty() ? $stripGallery : $heroGallery;
+
+        $livePayNames = PaymentMethod::catalog()->pluck('name')->filter()->values();
+        $livePayList = match ($livePayNames->count()) {
+            0 => 'online payment',
+            1 => $livePayNames->first(),
+            2 => $livePayNames->get(0) . ' or ' . $livePayNames->get(1),
+            default => $livePayNames->slice(0, -1)->implode(', ') . ', or ' . $livePayNames->last(),
+        };
+        $liveOpens = BookingRules::display(BookingRules::openingTime());
+        $liveCloses = BookingRules::display(BookingRules::closingTime());
+        $liveCheckIn = BookingRules::display(BookingRules::checkInTime());
+        $liveCheckOut = BookingRules::display(BookingRules::checkOutTime());
+        $liveHourlyStarts = array_values(BookingRules::hourlyStartTimes());
+        $liveHourlyRange = count($liveHourlyStarts) >= 2
+            ? $liveHourlyStarts[0] . ' to ' . end($liveHourlyStarts)
+            : $liveOpens . ' to ' . $liveCloses;
 
         return response()->json([
             'hero' => [
-                'eyebrow' => $name.' · Baybay City, Leyte',
+                'eyebrow' => $name . ' · Baybay City, Leyte',
                 'title' => 'Welcome to Talisay',
                 'title_accent' => 'Beach Resort.',
-                'lead' => 'Rooms and cottages by the beach, a 360° look at the grounds before you arrive, and booking by the night or by the hour with Card, GCash, or cash on arrival.',
+                'lead' => 'Rooms and cottages by the beach, a 360° look at the grounds before you arrive, and booking by the night, by the hour, or exclusive full-resort with ' . $livePayList . '.',
                 'images' => $heroImages,
             ],
             'resort' => [
@@ -266,24 +310,42 @@ class MobileClientController extends Controller
                 'email' => setting('contact_email', 'info@talisayresort.com'),
                 'phone' => setting('contact_phone', ''),
                 'address' => $address,
-                'opens' => $clock(setting('opening_time', '06:00'), '6:00 AM'),
-                'closes' => $clock(setting('closing_time', '22:00'), '10:00 PM'),
+                'opens' => $liveOpens,
+                'closes' => $liveCloses,
+                'check_in' => $liveCheckIn,
+                'check_out' => $liveCheckOut,
+                'hourly_enabled' => BookingRules::hourlyStaysEnabled(),
+                'hourly_range' => $liveHourlyRange,
+                'min_booking_date' => now()->addDay()->format('Y-m-d'),
+                'max_booking_date' => BookingRules::maxBookingDateString(),
                 'late_refund' => (int) setting('late_cancellation_refund_percent', 50),
                 'same_day' => (int) setting('same_day_cancellation_refund', 0),
+                'cancellation_cutoff_days' => ResortPolicy::cancellationCutoffDays(),
             ],
             'about' => [
-                'story' => $this->siteText('about_story', $name.' is a family beach resort in '.$address.'. Guests stay overnight in a room or cottage, spend a few hours by the water, and take a 360° tour of the grounds before they arrive.'),
+                'story' => $this->siteText('about_story', $name . ' is a family beach resort in ' . $address . '. Guests stay overnight in a room or cottage, spend a few hours by the water, and take a 360° tour of the grounds before they arrive.'),
+                'story_paragraphs' => [
+                    $this->siteText('about_story', $name . ' is a family beach resort in ' . $address . '. Guests stay overnight in a room or cottage, spend a few hours by the water, and take a 360° tour of the grounds before they arrive.'),
+                    'Named after the coastal talisay trees that naturally shade the shoreline of Baybay City, Leyte, ' . $name . ' began as a peaceful family seaside haven where locals and visiting travelers could gather by calm turquoise waters, listen to the gentle surf, and unwind beneath golden Leyte sunsets.',
+                    'Today, the resort is designed for every kind of coastal getaway — from quiet overnight stays and flexible hourly rests in clean, breezy rooms to sunlit family gatherings in open-air beachfront cottages and exclusive full-resort reservations for reunions, birthdays, and private celebrations.',
+                    'Powered by our Smart Tourism System, planning your trip is effortless from the very start. Walk through the grounds in our interactive 360° virtual tour, check real-time availability, add snorkeling, island hopping, crystal kayaking, or a sunset bonfire to your itinerary, and book online with transparent pricing, verified Senior Citizen, PWD, and Student discounts, and 24/7 AI concierge support.',
+                ],
                 'vision' => $this->siteText('about_vision', 'To be the most welcoming beach destination in Baybay City, where every guest finds rest, clean water, and a warm Leyteño welcome.'),
                 'mission' => $this->siteText('about_mission', 'We are committed to safe, clean, and affordable stays by the sea, honest pricing by the night or by the hour, and a booking experience that is as simple on a phone as it is at the front desk.'),
             ],
             'tour_video_url' => $this->absoluteUrl($videoPath),
             'tour_scenes' => $tourAssets->count(),
-            'gallery' => GalleryPhoto::query()->orderBy('sort_order')->orderBy('id')->get()->map(fn (GalleryPhoto $photo) => [
+            'gallery' => $aboutGallerySource->map(fn(GalleryPhoto $photo) => [
                 'title' => $photo->title,
                 'caption' => $photo->caption,
                 'image' => $this->absoluteUrl($photo->imageUrl()),
             ])->values(),
-            'activities' => ResortActivity::catalog()->map(fn (ResortActivity $activity) => [
+            'strip_gallery' => $aboutGallerySource->map(fn(GalleryPhoto $photo) => [
+                'title' => $photo->title,
+                'caption' => $photo->caption,
+                'image' => $this->absoluteUrl($photo->imageUrl()),
+            ])->values(),
+            'activities' => ResortActivity::catalog()->map(fn(ResortActivity $activity) => [
                 'id' => $activity->id,
                 'title' => $activity->title,
                 'description' => $activity->description,
@@ -301,7 +363,7 @@ class MobileClientController extends Controller
             'reviews' => $reviews->map(function (Review $review) {
                 $author = trim((string) ($review->user?->name ?? ''));
                 $parts = $author !== '' ? preg_split('/\s+/', $author) : [];
-                $shown = $author === '' ? 'Resort guest' : $parts[0].(count($parts) > 1 ? ' '.mb_substr(end($parts), 0, 1).'.' : '');
+                $shown = $author === '' ? 'Resort guest' : $parts[0] . (count($parts) > 1 ? ' ' . mb_substr(end($parts), 0, 1) . '.' : '');
 
                 return [
                     'name' => $shown,
@@ -319,9 +381,11 @@ class MobileClientController extends Controller
             ],
             'policies' => [
                 'cancellation' => ResortPolicy::cancellationSummary(),
-                'payment' => 'Pay online with GCash or a card, '.(BookingRules::downPaymentEnabled()
-                    ? 'either in full or with a '.BookingRules::downPaymentPercent().'% down payment, and settle'
-                    : 'in full, and settle').' the balance at the desk.',
+                'payment' => 'Pay online via ' . $livePayList . ', ' . (BookingRules::downPaymentEnabled()
+                    ? 'either in full or with a ' . BookingRules::downPaymentPercent() . '% downpayment and settle the remaining balance at the front desk upon check-in.'
+                    : 'in full to confirm your reservation.'),
+                'advance_booking' => 'Online reservations are open from tomorrow up to 1 year in advance. Standard check-in starts at ' . $liveCheckIn . ' and check-out is at ' . $liveCheckOut . '.',
+                'down_payment_percent' => BookingRules::downPaymentEnabled() ? BookingRules::downPaymentPercent() : 0,
             ],
             'links' => [
                 'forgot_password' => PortalSites::clientUrl(route('password.request', [], false)),
@@ -334,7 +398,7 @@ class MobileClientController extends Controller
     public function units()
     {
         $units = AccommodationUnit::orderBy('unit_type')->orderBy('sort_order')->orderBy('unit_number')->get()
-            ->map(fn (AccommodationUnit $unit) => [
+            ->map(fn(AccommodationUnit $unit) => [
                 'id' => $unit->id,
                 'unit_number' => $unit->unit_number,
                 'unit_type' => $unit->unit_type,
@@ -350,8 +414,14 @@ class MobileClientController extends Controller
                 'floor_area_sqm' => $unit->floor_area_sqm,
                 'bed_configuration' => $unit->bed_configuration,
                 'is_available' => (bool) $unit->is_available,
-                'images' => collect($unit->images ?? [])->map(fn ($path) => url('storage/'.$path))->values(),
-                'tour_video_url' => $unit->tour_video_path ? url('storage/'.$unit->tour_video_path) : null,
+                'status' => $unit->status ?: ($unit->is_available ? 'available' : 'unavailable'),
+                'status_label' => match ($unit->status ?: ($unit->is_available ? 'available' : 'unavailable')) {
+                    'under_maintenance' => 'Under Maintenance',
+                    'unavailable' => 'Unavailable',
+                    default => 'Available',
+                },
+                'images' => collect($unit->images ?? [])->map(fn($path) => url('storage/' . $path))->values(),
+                'tour_video_url' => $unit->tour_video_path ? url('storage/' . $unit->tour_video_path) : null,
                 'ranges' => Booking::getBookedDateRangesForUnit($unit->id),
             ]);
 
@@ -360,17 +430,22 @@ class MobileClientController extends Controller
 
     public function stay(Request $request, AccommodationUnit $unit)
     {
+        $maxDate = BookingRules::maxBookingDateString();
         $data = $request->validate([
-            'check_in' => ['required', 'date', 'after_or_equal:today'],
-            'check_out' => ['required_unless:stay_type,hour', 'nullable', 'date', 'after:check_in'],
+            'check_in' => ['required', 'date', 'after:today', "before_or_equal:{$maxDate}"],
+            'check_out' => ['required_unless:stay_type,hour', 'nullable', 'date', 'after:check_in', "before_or_equal:{$maxDate}"],
             'stay_type' => ['nullable', 'in:night,hour'],
             'hours_count' => ['required_if:stay_type,hour', 'nullable', 'integer', 'min:1', 'max:12'],
             'hour_start' => ['required_if:stay_type,hour', 'nullable', 'regex:/^(?:[01]\d|2[0-3]):[0-5]\d$/'],
+        ], [
+            'check_in.after' => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow (' . now()->addDay()->format('m/d/Y') . ').',
+            'check_in.before_or_equal' => 'Reservations can only be booked up to 1 year in advance (latest date: ' . BookingRules::maxBookingDateDisplay() . ').',
+            'check_out.before_or_equal' => 'Check-out cannot be more than 1 year from today (latest date: ' . BookingRules::maxBookingDateDisplay() . ').',
         ]);
 
         $hourly = ($data['stay_type'] ?? 'night') === 'hour';
 
-        if ($hourly && ! $unit->allowsHourly()) {
+        if ($hourly && !$unit->allowsHourly()) {
             return response()->json(['message' => 'Cottages are booked by the day only. Choose a day stay, or pick a room for an hourly stay.', 'errors' => ['stay_type' => ['Cottages are booked by the day only.']]], 422);
         }
 
@@ -379,7 +454,7 @@ class MobileClientController extends Controller
         $passed = false;
 
         if ($hourly) {
-            $startAt = Carbon::parse(Carbon::parse($data['check_in'])->format('Y-m-d').' '.$hourStart);
+            $startAt = Carbon::parse(Carbon::parse($data['check_in'])->format('Y-m-d') . ' ' . $hourStart);
             $passed = $startAt->lt(now());
             $endAt = $startAt->copy()->addHours($hours);
             $exclusive = $endAt->copy()->startOfDay();
@@ -395,7 +470,7 @@ class MobileClientController extends Controller
             $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut);
         }
 
-        $open = (bool) $unit->is_available && $conflict === null && ! $passed;
+        $open = (bool) $unit->is_available && $conflict === null && !$passed;
         $breakdown = app(BookingService::class)->quoteStay(
             $unit,
             $hourly,
@@ -407,7 +482,7 @@ class MobileClientController extends Controller
         );
 
         $booked = collect(Booking::getBookedDateRangesForUnit($unit->id))
-            ->map(fn (array $range) => [
+            ->map(fn(array $range) => [
                 'check_in' => $range['check_in'],
                 'check_out' => $range['check_out'],
             ])
@@ -427,7 +502,7 @@ class MobileClientController extends Controller
                 : ($passed
                     ? 'Choose a start time that has not already passed.'
                     : ($unit->is_available
-                        ? ($hourly ? $unit->unit_number.' is already booked for that time.' : $unit->unit_number.' is already booked on these dates.')
+                        ? ($hourly ? $unit->unit_number . ' is already booked for that time.' : $unit->unit_number . ' is already booked on these dates.')
                         : 'This stay is not open for booking.')),
             'booked' => $booked,
         ]);

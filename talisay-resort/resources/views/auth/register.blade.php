@@ -754,28 +754,20 @@ body {
 
             {{-- 3. Gender --}}
             <div class="fb-field-group">
-                <label class="fb-field-label">
+                <label class="fb-field-label" for="gender">
                     Gender
                     <span class="fb-help-icon" title="Used for demographic reporting and guest accommodation service.">
                         <i class="bi bi-question-circle"></i>
                     </span>
                 </label>
-                <div class="fb-gender-row">
-                    <label class="fb-gender-card" id="genderFemale">
-                        <span class="fb-gender-text">Female</span>
-                        <span class="fb-gender-circle"></span>
-                        <input type="radio" name="gender" value="female">
-                    </label>
-                    <label class="fb-gender-card" id="genderMale">
-                        <span class="fb-gender-text">Male</span>
-                        <span class="fb-gender-circle"></span>
-                        <input type="radio" name="gender" value="male">
-                    </label>
-                    <label class="fb-gender-card" id="genderOther">
-                        <span class="fb-gender-text">Custom</span>
-                        <span class="fb-gender-circle"></span>
-                        <input type="radio" name="gender" value="other">
-                    </label>
+                <div class="fb-select-wrap">
+                    <select id="gender" name="gender" class="fb-select" aria-label="Gender">
+                        <option value="" @selected(! old('gender'))>Select gender</option>
+                        <option value="female" @selected(old('gender') === 'female')>Female</option>
+                        <option value="male" @selected(old('gender') === 'male')>Male</option>
+                        <option value="other" @selected(old('gender') === 'other')>Custom</option>
+                    </select>
+                    <i class="bi bi-chevron-down fb-select-arrow"></i>
                 </div>
             </div>
 

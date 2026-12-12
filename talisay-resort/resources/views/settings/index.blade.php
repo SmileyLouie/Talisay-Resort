@@ -434,7 +434,7 @@
                     <div class="fm-row">
                         <label>{{ __('Grace period') }}<span class="hint">{{ __('Extra minutes after the deadline before the scheduler expires a request (helps delayed payment webhooks).') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" min="0" max="1440" step="1" name="settings[expiration_grace_minutes]" value="{{ $val('expiration_grace_minutes', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Grace period minutes" required>
+                            <input type="number" min="0" max="120" step="1" name="settings[expiration_grace_minutes]" value="{{ $val('expiration_grace_minutes', '2') }}" class="form-control-clean text-xs" style="max-width: 120px;" aria-label="Grace period minutes" required>
                             <span class="text-xs text-slate-400">min</span>
                         </div>
                     </div>

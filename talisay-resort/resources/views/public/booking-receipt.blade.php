@@ -345,7 +345,7 @@
                             <div class="row"><span>Discount{{ $booking->discount_label ? ' ('.$booking->discount_label.')' : '' }}</span><span>-₱{{ number_format($discountAmt, 2) }}</span></div>
                         @endif
                         @if($taxAmt > 0)
-                            <div class="row"><span>VATable sales <small style="color:#94a3b8;font-weight:500;">({{ $taxPricing === 'inclusive' ? 'Total ÷ '.number_format(1 + ($taxRateVal / 100), 2) : 'Subtotal' }})</small></span><span>₱{{ number_format($taxableAmt, 2) }}</span></div>
+                            <div class="row"><span>VATable sales</span><span>₱{{ number_format($taxableAmt, 2) }}</span></div>
                             <div class="row">
                                 <span>{{ $taxSnap['name'] ?? 'VAT' }} ({{ $taxRateLabel }}% of VATable sales){{ $taxIncludedLabel }}</span>
                                 <span>₱{{ number_format($taxAmt, 2) }}</span>

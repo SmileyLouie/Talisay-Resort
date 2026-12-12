@@ -375,9 +375,9 @@
     <div class="unit-stats unit-stats-variants">
         @foreach($units as $unit)
         @php
-            $uStatus = $unit->availabilityStatus();
-            $uStatusText = $uStatus === 'maintenance' ? 'Under Maintenance' : ($uStatus === 'unavailable' ? 'Unavailable' : 'Available');
-            $uStatusClass = $uStatus === 'available' ? 'text-emerald-600' : ($uStatus === 'maintenance' ? 'text-amber-600' : 'text-rose-600');
+            $uStatus = $unit->effectiveStatus();
+            $uStatusText = $unit->statusLabel();
+            $uStatusClass = $uStatus === 'available' ? 'text-emerald-600' : ($uStatus === 'under_maintenance' ? 'text-amber-600' : 'text-rose-600');
         @endphp
         <div>
             <span>{{ $unit->unit_number }}</span>

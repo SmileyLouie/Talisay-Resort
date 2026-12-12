@@ -196,53 +196,126 @@
         }
         $selectedDiscName = old('name', $row->name ?? '');
     @endphp
+    @php
+        $isCustomDiscName = $selectedDiscName !== '' && ! array_key_exists($selectedDiscName, $discPresetMap);
+        $oldCustomName = old('custom_name', $isCustomDiscName ? $selectedDiscName : '');
+        $selectDiscVal = old('name') === '__custom__' || $isCustomDiscName ? '__custom__' : $selectedDiscName;
+    @endphp
     <div class="fm-row">
-        <label>Discount name <span class="req-star">*</span><span class="hint">Select a standard resort discount.</span></label>
-        <select name="name" class="form-select-clean text-xs" required aria-label="Discount name"
-            data-discount-presets='@json($discPresetMap)'
+        <label>Discount name <span class="req-star">*</span><span class="hint">Choose a standard discount or add a new custom name.</span></label>
+        <div class="space-y-2 w-full">
+            <select name="name" class="form-select-clean text-xs" required aria-label="Discount name"
+                data-discount-presets='@json($discPresetMap)'
+                onchange="(function(sel){
+                    var form = sel.closest('form');
+                    if (!form) return;
+                    var customWrap = form.querySelector('[data-custom-discount-wrap]');
+                    var customInput = form.querySelector('input[name=&quot;custom_name&quot;]');
+                    var isCustom = sel.value === '__custom__';
+                    if (customWrap) customWrap.hidden = !isCustom;
+                    if (customInput) {
+                        customInput.disabled = !isCustom;
+                        customInput.required = isCustom;
+                        if (isCustom) customInput.focus();
+                    }
+                    if (isCustom) return;
+                    var map = {};
+                    try { map = JSON.parse(sel.getAttribute('data-discount-presets') || '{}'); } catch (e) {}
+                    var cfg = map[sel.value];
+                    if (!cfg) return;
+                    var typeEl = form.querySelector('select[name=&quot;type&quot;]');
+                    var valEl = form.querySelector('input[name=&quot;value&quot;]');
+                    var descEl = form.querySelector('textarea[name=&quot;description&quot;]');
+                    var reqEl = form.querySelector('input[type=&quot;checkbox&quot;][name=&quot;requires_id&quot;]');
+                    if (typeEl && cfg.type) { typeEl.value = cfg.type; typeEl.dispatchEvent(new Event('change')); }
+                    if (valEl && cfg.value !== undefined) valEl.value = cfg.value;
+                    if (descEl && cfg.description) descEl.value = cfg.description;
+                    if (reqEl) reqEl.checked = !!cfg.requires_id;
+                })(this)">
+                <option value="" disabled @selected($selectDiscVal === '')>Select discount...</option>
+                <option value="__custom__" @selected($selectDiscVal === '__custom__')>+ Add new / custom discount name</option>
+                @foreach($discPresetMap as $presetName => $presetCfg)
+                    <option value="{{ $presetName }}" @selected($selectDiscVal === $presetName)>{{ $presetName }}</option>
+                @endforeach
+            </select>
+            <div data-custom-discount-wrap @if($selectDiscVal !== '__custom__') hidden @endif>
+                <input type="text" name="custom_name" value="{{ $oldCustomName }}"
+                    class="form-control-clean text-xs w-full" maxlength="120"
+                    placeholder="Enter new discount name" aria-label="Custom discount name"
+                    @disabled($selectDiscVal !== '__custom__') @required($selectDiscVal === '__custom__')>
+            </div>
+        </div>
+    </div>
+    @php
+        $discTypeVal = old('type', $row->type ?? 'percent');
+        $isPctDisc = $discTypeVal === 'percent';
+        $rawDiscVal = old('value', $row->value ?? '');
+        if ($rawDiscVal !== '' && is_numeric($rawDiscVal)) {
+            $rawDiscVal = rtrim(rtrim(number_format((float) $rawDiscVal, 2, '.', ''), '0'), '.');
+        }
+    @endphp
+    <div class="fm-row">
+        <label>Discount type <span class="req-star">*</span></label>
+        <select name="type" class="form-select-clean text-xs" required
             onchange="(function(sel){
                 var form = sel.closest('form');
                 if (!form) return;
-                var map = {};
-                try { map = JSON.parse(sel.getAttribute('data-discount-presets') || '{}'); } catch (e) {}
-                var cfg = map[sel.value];
-                if (!cfg) return;
-                var typeEl = form.querySelector('select[name=&quot;type&quot;]');
-                var valEl = form.querySelector('input[name=&quot;value&quot;]');
-                var descEl = form.querySelector('textarea[name=&quot;description&quot;]');
-                var reqEl = form.querySelector('input[type=&quot;checkbox&quot;][name=&quot;requires_id&quot;]');
-                if (typeEl && cfg.type) typeEl.value = cfg.type;
-                if (valEl && cfg.value !== undefined) valEl.value = cfg.value;
-                if (descEl && cfg.description) descEl.value = cfg.description;
-                if (reqEl) reqEl.checked = !!cfg.requires_id;
+                var isPct = sel.value === 'percent';
+                var lbl = form.querySelector('[data-disc-val-label]');
+                var hint = form.querySelector('[data-disc-val-hint]');
+                var prefix = form.querySelector('[data-disc-val-prefix]');
+                var suffix = form.querySelector('[data-disc-val-suffix]');
+                var inp = form.querySelector('input[name=&quot;value&quot;]');
+                if (lbl) lbl.textContent = isPct ? 'Percentage (%)' : 'Fixed amount (₱)';
+                if (hint) hint.textContent = isPct ? 'Enter a percentage from 1 to 100.' : 'Enter a fixed peso discount amount.';
+                if (prefix) prefix.hidden = isPct;
+                if (suffix) suffix.hidden = !isPct;
+                if (inp) {
+                    inp.max = isPct ? '100' : '1000000';
+                    inp.step = isPct ? '1' : '0.01';
+                    inp.placeholder = isPct ? 'Percentage (1–100)' : 'Peso amount';
+                    inp.style.paddingLeft = isPct ? '' : '2rem';
+                    inp.style.paddingRight = isPct ? '2.25rem' : '';
+                    var num = parseFloat(inp.value);
+                    if (isPct && !isNaN(num) && num > 100) inp.value = '100';
+                }
             })(this)">
-            <option value="" disabled @selected($selectedDiscName === '')>Select discount...</option>
-            @if($selectedDiscName !== '' && ! array_key_exists($selectedDiscName, $discPresetMap))
-                <option value="{{ $selectedDiscName }}" selected>{{ $selectedDiscName }}</option>
-            @endif
-            @foreach($discPresets as $groupLabel => $groupItems)
-                <optgroup label="{{ $groupLabel }}">
-                    @foreach($groupItems as $presetName => $presetCfg)
-                        <option value="{{ $presetName }}" @selected($selectedDiscName === $presetName)>{{ $presetName }}</option>
-                    @endforeach
-                </optgroup>
-            @endforeach
+            <option value="percent" @selected($isPctDisc)>Percentage (%)</option>
+            <option value="fixed" @selected(! $isPctDisc)>Fixed amount (₱)</option>
         </select>
     </div>
     <div class="fm-row">
-        <label>Promo code<span class="hint">Optional. Leave blank if applied without a code.</span></label>
-        <input type="text" name="code" value="{{ old('code', $row->code ?? '') }}" class="form-control-clean text-xs uppercase" maxlength="40" placeholder="Promo code" aria-label="Promo code">
-    </div>
-    <div class="fm-row">
-        <label>Discount type <span class="req-star">*</span></label>
-        <select name="type" class="form-select-clean text-xs" required>
-            <option value="percent" @selected(old('type', $row->type ?? 'percent') === 'percent')>Percentage (%)</option>
-            <option value="fixed" @selected(old('type', $row->type ?? 'percent') === 'fixed')>Fixed amount (₱)</option>
-        </select>
-    </div>
-    <div class="fm-row">
-        <label>Value <span class="req-star">*</span><span class="hint">Percent (1–100) or fixed peso amount.</span></label>
-        <input type="number" name="value" step="0.01" min="0.01" max="1000000" value="{{ old('value', $row->value ?? '') }}" class="form-control-clean text-xs" required placeholder="Discount value" aria-label="Discount value">
+        <label>
+            <span data-disc-val-label>{{ $isPctDisc ? 'Percentage (%)' : 'Fixed amount (₱)' }}</span> <span class="req-star">*</span>
+            <span class="hint" data-disc-val-hint>{{ $isPctDisc ? 'Enter a percentage from 1 to 100.' : 'Enter a fixed peso discount amount.' }}</span>
+        </label>
+        <div class="relative w-full">
+            <span data-disc-val-prefix @if($isPctDisc) hidden @endif
+                style="position:absolute;left:0.75rem;top:50%;transform:translateY(-50%);pointer-events:none;font-weight:700;font-size:0.8rem;color:#94a3b8;">₱</span>
+            <input type="number" name="value"
+                step="{{ $isPctDisc ? '1' : '0.01' }}"
+                min="0.01"
+                max="{{ $isPctDisc ? '100' : '1000000' }}"
+                value="{{ $rawDiscVal }}"
+                class="form-control-clean text-xs w-full"
+                style="{{ $isPctDisc ? 'padding-right:2.25rem;' : 'padding-left:2rem;' }}"
+                required
+                placeholder="{{ $isPctDisc ? 'Percentage (1–100)' : 'Peso amount' }}"
+                aria-label="Discount value"
+                oninput="(function(inp){
+                    var form = inp.closest('form');
+                    var typeEl = form ? form.querySelector('select[name=&quot;type&quot;]') : null;
+                    var isPct = !typeEl || typeEl.value === 'percent';
+                    if (inp.value === '') return;
+                    var num = parseFloat(inp.value);
+                    if (isNaN(num)) return;
+                    if (num < 0) { inp.value = ''; return; }
+                    if (isPct && num > 100) inp.value = '100';
+                    if (!isPct && num > 1000000) inp.value = '1000000';
+                })(this)">
+            <span data-disc-val-suffix @if(! $isPctDisc) hidden @endif
+                style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);pointer-events:none;font-weight:700;font-size:0.8rem;color:#94a3b8;">%</span>
+        </div>
     </div>
     <div class="fm-row">
         <label>Applies to <span class="req-star">*</span></label>
@@ -254,8 +327,8 @@
         </select>
     </div>
     <div class="fm-row">
-        <label>Minimum booking amount (₱)<span class="hint">Optional. Set 0 for no minimum.</span></label>
-        <input type="number" name="min_amount" step="0.01" min="0" max="10000000" value="{{ old('min_amount', $row->min_amount ?? 0) }}" class="form-control-clean text-xs" placeholder="0.00" aria-label="Minimum amount">
+        <label>Maximum bookings<span class="hint">Optional. Leave blank for unlimited bookings.</span></label>
+        <input type="number" name="max_bookings" step="1" min="1" max="100000" value="{{ old('max_bookings', $row->max_bookings ?? '') }}" class="form-control-clean text-xs" placeholder="Unlimited" aria-label="Maximum bookings">
     </div>
     <div class="fm-row">
         <label>Valid dates<span class="hint">Optional validity period (leave blank for always valid).</span></label>

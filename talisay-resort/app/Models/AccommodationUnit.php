@@ -284,6 +284,11 @@ class AccommodationUnit extends Model
         return $reqIn->lt($blockUntilExclusive) && $reqOut->gt($blockFrom);
     }
 
+    public function availabilityStatus(): string
+    {
+        return $this->effectiveStatus();
+    }
+
     public function effectiveStatus(): string
     {
         if (! $this->is_available) {

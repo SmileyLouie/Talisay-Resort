@@ -293,27 +293,71 @@ class ResortRepository {
     bool agreeTerms = true,
     List<int> activityIds = const [],
     Map<int, int> activityPeople = const {},
+    int? discountId,
+    String? promoCode,
+    String? discountIdName,
+    String? discountIdNumber,
+    String? discountIdProofPath,
   }) async {
-    final result = await _post('/api/bookings', {
-      'accommodation_unit_id': unitId,
-      'booking_date': _date(checkIn),
-      if (checkOut != null) 'check_out_date': _date(checkOut),
-      'stay_type': stayType,
-      if (stayType == 'hour') 'hours_count': hours,
-      if (stayType == 'hour') 'hour_start': hourStart,
-      'guests_count': guests,
-      if (adults != null) 'adults': adults,
-      if (children != null) 'children': children,
-      'payment_method': paymentMethod,
-      'payment_plan': paymentPlan,
-      'gcash_method': gcashMethod,
-      if (cardLastFour != null && cardLastFour.isNotEmpty) 'card_last_four': cardLastFour,
-      if (referenceNumber != null && referenceNumber.trim().isNotEmpty) 'reference_number': referenceNumber.trim(),
-      'special_requests': notes,
-      'agree_terms': agreeTerms ? '1' : '0',
-      if (activityIds.isNotEmpty) 'activity_ids': activityIds,
-      if (activityIds.isNotEmpty) 'activity_people': _people(activityIds, activityPeople),
-    });
+    late final Map<String, dynamic> result;
+    if (discountIdProofPath != null && discountIdProofPath.isNotEmpty) {
+      final req = http.MultipartRequest('POST', Uri.parse('${AppConfig.apiBase}/api/bookings'));
+      req.headers.addAll(_headers(true));
+      req.fields['accommodation_unit_id'] = '$unitId';
+      req.fields['booking_date'] = _date(checkIn);
+      if (checkOut != null) req.fields['check_out_date'] = _date(checkOut);
+      req.fields['stay_type'] = stayType;
+      if (stayType == 'hour' && hours != null) req.fields['hours_count'] = '$hours';
+      if (stayType == 'hour' && hourStart != null) req.fields['hour_start'] = hourStart;
+      req.fields['guests_count'] = '$guests';
+      if (adults != null) req.fields['adults'] = '$adults';
+      if (children != null) req.fields['children'] = '$children';
+      req.fields['payment_method'] = paymentMethod;
+      req.fields['payment_plan'] = paymentPlan;
+      req.fields['gcash_method'] = gcashMethod;
+      if (cardLastFour != null && cardLastFour.isNotEmpty) req.fields['card_last_four'] = cardLastFour;
+      if (referenceNumber != null && referenceNumber.trim().isNotEmpty) req.fields['reference_number'] = referenceNumber.trim();
+      if (notes != null && notes.isNotEmpty) req.fields['special_requests'] = notes;
+      req.fields['agree_terms'] = agreeTerms ? '1' : '0';
+      for (var i = 0; i < activityIds.length; i++) {
+        final id = activityIds[i];
+        req.fields['activity_ids[$i]'] = '$id';
+        req.fields['activity_people[$id]'] = '${activityPeople[id] ?? 1}';
+      }
+      if (discountId != null) req.fields['discount_id'] = '$discountId';
+      if (promoCode != null && promoCode.trim().isNotEmpty) req.fields['promo_code'] = promoCode.trim();
+      if (discountIdName != null && discountIdName.trim().isNotEmpty) req.fields['discount_id_name'] = discountIdName.trim();
+      if (discountIdNumber != null && discountIdNumber.trim().isNotEmpty) req.fields['discount_id_number'] = discountIdNumber.trim();
+      req.files.add(await http.MultipartFile.fromPath('discount_id_proof', discountIdProofPath));
+      final streamed = await req.send().timeout(const Duration(seconds: 45));
+      final response = await http.Response.fromStream(streamed);
+      result = _decode(response);
+    } else {
+      result = await _post('/api/bookings', {
+        'accommodation_unit_id': unitId,
+        'booking_date': _date(checkIn),
+        if (checkOut != null) 'check_out_date': _date(checkOut),
+        'stay_type': stayType,
+        if (stayType == 'hour') 'hours_count': hours,
+        if (stayType == 'hour') 'hour_start': hourStart,
+        'guests_count': guests,
+        if (adults != null) 'adults': adults,
+        if (children != null) 'children': children,
+        'payment_method': paymentMethod,
+        'payment_plan': paymentPlan,
+        'gcash_method': gcashMethod,
+        if (cardLastFour != null && cardLastFour.isNotEmpty) 'card_last_four': cardLastFour,
+        if (referenceNumber != null && referenceNumber.trim().isNotEmpty) 'reference_number': referenceNumber.trim(),
+        'special_requests': notes,
+        'agree_terms': agreeTerms ? '1' : '0',
+        if (activityIds.isNotEmpty) 'activity_ids': activityIds,
+        if (activityIds.isNotEmpty) 'activity_people': _people(activityIds, activityPeople),
+        if (discountId != null) 'discount_id': discountId,
+        if (promoCode != null && promoCode.trim().isNotEmpty) 'promo_code': promoCode.trim(),
+        if (discountIdName != null && discountIdName.trim().isNotEmpty) 'discount_id_name': discountIdName.trim(),
+        if (discountIdNumber != null && discountIdNumber.trim().isNotEmpty) 'discount_id_number': discountIdNumber.trim(),
+      });
+    }
     return await _attachInitialProofIfPresent(result, referenceNumber: referenceNumber, proofPath: proofPath);
   }
 
@@ -400,10 +444,12 @@ class ResortRepository {
     required int bookingId,
     required int unitId,
     String? notes,
+    String? paymentTiming,
   }) async {
     return await _post('/api/bookings/$bookingId/modify', {
       'new_accommodation_unit_id': unitId,
       'modification_notes': notes,
+      if (paymentTiming != null && paymentTiming.isNotEmpty) 'payment_timing': paymentTiming,
     });
   }
 

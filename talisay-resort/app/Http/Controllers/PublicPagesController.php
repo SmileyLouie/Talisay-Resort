@@ -346,6 +346,13 @@ class PublicPagesController extends Controller
                 'child_free_policy_text' => \App\Support\BookingRules::childFreePolicyText(),
                 'check_in_time' => \App\Support\BookingRules::checkInTime(),
                 'check_out_time' => \App\Support\BookingRules::checkOutTime(),
+                'opening_time' => \App\Support\BookingRules::openingTime(),
+                'closing_time' => \App\Support\BookingRules::closingTime(),
+                'min_nights' => \App\Support\BookingRules::minNights(),
+                'hourly_stays_enabled' => \App\Support\BookingRules::hourlyStaysEnabled(),
+                'hold_minutes' => \App\Support\BookingRules::holdMinutes(),
+                'visitor_cap' => CapacitySchedule::visitorCap(),
+                'cancellation_cutoff_days' => \App\Support\ResortPolicy::cancellationCutoffDays(),
                 'tax' => [
                     'active' => $tax->chargesGuestVat(),
                     'rate' => (float) ($tax->vat_rate ?? 12),

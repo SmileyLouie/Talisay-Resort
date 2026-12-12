@@ -225,6 +225,10 @@ class _HomeTabState extends State<HomeTab> {
                     onSeeAll: () => openSection(context, 'activities'),
                     child: _ActivityRail(activities: activities),
                   ),
+                if (_maps(site['strip_gallery']).isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  _HomeGalleryStrip(photos: _maps(site['strip_gallery'])),
+                ],
                 _TourCard(
                   videoUrl: site['tour_video_url']?.toString(),
                   backgroundUrl: (_map(site['hero'])['images'] is List && (_map(site['hero'])['images'] as List).isNotEmpty)
@@ -287,11 +291,9 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                 ),
                 _HomeSection(
-                  title: 'Contact the resort',
-                  subtitle: 'Open daily ${resort['opens'] ?? '6:00 AM'} – ${resort['closes'] ?? '10:00 PM'}',
-                  onSeeAll: () => openSection(context, 'contact'),
-                  seeAllLabel: 'Details',
-                  child: _ContactActions(resort: resort),
+                  title: 'How to get here',
+                  subtitle: resort['address']?.toString() ?? AppConfig.location,
+                  child: _HowToGetHereCard(resort: resort),
                 ),
               ],
             );
@@ -420,7 +422,7 @@ class _QuickActions extends StatelessWidget {
     ('tour', '360° tour', Icons.threesixty),
     ('reviews', 'Reviews', Icons.star_outline_rounded),
     ('about', 'About', Icons.info_outline),
-    ('contact', 'Contact', Icons.call_outlined),
+    ('booking', 'Book stay', Icons.event_available_outlined),
   ];
 
   @override
@@ -856,18 +858,24 @@ class _GoodToKnow extends StatelessWidget {
         'Cancel 48 hours or more before your stay for a full refund of a confirmed payment. Between 24 and 48 hours, $late% is refunded. Within 24 hours, ${same == 0 ? 'the payment is no longer refundable' : '$same% is refunded'}.';
     final payment = policies['payment']?.toString() ??
         'Pay online with GCash or a card, either in full or with a down payment, and settle the balance at the desk.';
+    final checkIn = resort['check_in']?.toString() ?? '2:00 PM';
+    final checkOut = resort['check_out']?.toString() ?? '12:00 PM';
+    final opens = resort['opens']?.toString() ?? '6:00 AM';
+    final closes = resort['closes']?.toString() ?? '10:00 PM';
+    final hourlyEnabled = resort['hourly_enabled'] != false;
+    final hourlyRange = resort['hourly_range']?.toString() ?? '$opens to $closes';
     final items = [
       (
         Icons.receipt_long_outlined,
         'Bring your booking reference',
-        'Show your reservation reference and your Card or GCash payment confirmation at the reception area when you arrive. The Bookings tab keeps both ready on your phone.',
+        'Show your reservation reference and payment confirmation at the front desk when you arrive. Standard check-in starts at $checkIn and check-out is at $checkOut.',
       ),
       (
         Icons.history,
-        'Opening hours',
-        'The resort welcomes guests from ${resort['opens'] ?? '6:00 AM'} to ${resort['closes'] ?? '10:00 PM'} daily. Hourly stays can start between 8:00 AM and 8:00 PM and run from 1 to 12 hours.',
+        'Opening & stay hours',
+        'The resort welcomes guests daily from $opens to $closes.${hourlyEnabled ? ' Hourly stays can start between $hourlyRange and end by $closes.' : ''} Online reservations are open from tomorrow up to 1 year in advance.',
       ),
-      (Icons.account_balance_wallet_outlined, 'Payment at the resort', payment),
+      (Icons.account_balance_wallet_outlined, 'Payment options', payment),
       (Icons.undo, 'Changes and cancellations', cancellation),
     ];
     return Padding(
@@ -936,67 +944,6 @@ class _ReviewRail extends StatelessWidget {
   }
 }
 
-class _ContactActions extends StatelessWidget {
-  const _ContactActions({required this.resort});
-  final Map<String, dynamic> resort;
-
-  @override
-  Widget build(BuildContext context) {
-    final address = resort['address']?.toString() ?? AppConfig.location;
-    final phone = resort['phone']?.toString() ?? '';
-    final email = resort['email']?.toString() ?? '';
-    final map = Uri.parse('https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent('${resort['name'] ?? AppConfig.resortName}, $address')}');
-    Widget action(IconData icon, String label, VoidCallback? onTap) => Expanded(
-          child: Material(
-            color: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFFE8EEF3))),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Column(
-                  children: [
-                    Icon(icon, color: onTap == null ? const Color(0xFFCBD5E1) : ResortTheme.azure),
-                    const SizedBox(height: 6),
-                    Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.navy)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              action(Icons.call, 'Call', phone.isEmpty ? null : () => launchUrl(Uri.parse('tel:${phone.replaceAll(RegExp(r'[^0-9+]'), '')}'))),
-              const SizedBox(width: 8),
-              action(Icons.email_outlined, 'Email', email.isEmpty ? null : () => launchUrl(Uri.parse('mailto:$email'))),
-              const SizedBox(width: 8),
-              action(Icons.directions_outlined, 'Directions', () => launchUrl(map, mode: LaunchMode.externalApplication)),
-              const SizedBox(width: 8),
-              action(Icons.smart_toy_outlined, 'Bobords', () => openBobordsChat(context)),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const Icon(Icons.place_outlined, size: 16, color: ResortTheme.soft),
-              const SizedBox(width: 6),
-              Expanded(child: Text(address, style: const TextStyle(fontSize: 12.5, color: ResortTheme.soft))),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The Account tab: the guest's profile, account pages, resort pages, and help.
 class AccountTab extends StatelessWidget {
   const AccountTab({super.key});
 
@@ -1083,7 +1030,6 @@ class AccountTab extends StatelessWidget {
           title: 'Help',
           children: [
             MenuTile(icon: Icons.smart_toy_outlined, label: 'Ask Bobords', subtitle: 'AI resort assistant for rates, stays, and questions', onTap: () => openBobordsChat(context)),
-            MenuTile(icon: Icons.call_outlined, label: 'Contact us', subtitle: [resort['phone'], resort['email']].whereType<Object>().join(' · '), onTap: () => go('contact')),
             MenuTile(icon: Icons.description_outlined, label: 'Terms & policies', onTap: () => go('terms')),
             MenuTile(icon: Icons.dns_outlined, label: 'Server address', subtitle: AppConfig.apiBase, last: true, onTap: () => editServerAddress(context)),
           ],
@@ -1211,12 +1157,16 @@ class _SmartSearchState extends State<SmartSearch> {
   Future<bool> _pickDates() async {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = today.add(const Duration(days: 1));
+    final maxDate = DateTime(today.year + 1, today.month, today.day);
     final range = await showDateRangePicker(
       context: context,
-      firstDate: today,
-      lastDate: today.add(const Duration(days: 365)),
-      initialDateRange: _checkIn != null && _checkOut != null ? DateTimeRange(start: _checkIn!, end: _checkOut!) : null,
-      helpText: 'Check-in and check-out',
+      firstDate: tomorrow,
+      lastDate: maxDate,
+      initialDateRange: _checkIn != null && _checkOut != null && !_checkIn!.isBefore(tomorrow)
+          ? DateTimeRange(start: _checkIn!, end: _checkOut!.isAfter(maxDate) ? maxDate : _checkOut!)
+          : null,
+      helpText: 'Check-in (from tomorrow) and check-out',
       saveText: 'Select',
     );
     if (range == null) return false;
@@ -1639,34 +1589,20 @@ class AboutPage extends StatelessWidget {
       ),
       builder: (context, site) {
         final about = _map(site['about']);
-        final resort = _map(site['resort']);
         final gallery = _maps(site['gallery']);
+        final paragraphs = about['story_paragraphs'] is List
+            ? (about['story_paragraphs'] as List).map((e) => e.toString()).where((e) => e.trim().isNotEmpty).toList()
+            : [if ((about['story']?.toString() ?? '').trim().isNotEmpty) about['story'].toString()];
         return [
           WebSection(
             children: [
               const SectionLabel('Our story'),
               const SectionTitle('A beach stay the way it should be'),
               const SizedBox(height: 14),
-              Text(about['story']?.toString() ?? '', style: copyStyle),
-              const SizedBox(height: 22),
-              Row(
-                children: [
-                  _Stat(value: '${site['tour_scenes'] ?? 0}', label: 'Tour scenes'),
-                  _Stat(value: resort['opens']?.toString() ?? '6:00 AM', label: 'Opens daily'),
-                  _Stat(value: '${site['review_count'] ?? 0}', label: 'Guest reviews'),
-                ],
-              ),
-              const SizedBox(height: 22),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  Pill(label: 'See the rooms', icon: Icons.meeting_room_outlined, tone: PillTone.navy, onTap: () => openSection(context, 'rooms')),
-                  Pill(label: 'See the cottages', icon: Icons.cottage_outlined, tone: PillTone.outline, onTap: () => openSection(context, 'cottages')),
-                ],
-              ),
-              const SizedBox(height: 26),
-              ClipRRect(borderRadius: BorderRadius.circular(26), child: const AspectRatio(aspectRatio: 4 / 3, child: BannerPhoto())),
+              for (var i = 0; i < paragraphs.length; i++) ...[
+                Text(paragraphs[i], style: copyStyle),
+                if (i < paragraphs.length - 1) const SizedBox(height: 12),
+              ],
             ],
           ),
           WebSection(
@@ -1700,30 +1636,6 @@ class AboutPage extends StatelessWidget {
           ),
         ];
       },
-    );
-  }
-}
-
-class _Stat extends StatelessWidget {
-  const _Stat({required this.value, required this.label});
-  final String value;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Container(
-        margin: const EdgeInsets.only(right: 8),
-        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
-        decoration: BoxDecoration(color: ResortTheme.paper, borderRadius: BorderRadius.circular(18), border: Border.all(color: ResortTheme.line)),
-        child: Column(
-          children: [
-            FittedBox(child: Text(value, style: ResortTheme.title(20, color: ResortTheme.navy))),
-            const SizedBox(height: 4),
-            Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11.5, color: ResortTheme.soft, fontWeight: FontWeight.w600)),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -1773,7 +1685,7 @@ class _GalleryTile extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      ClipRRect(borderRadius: BorderRadius.circular(18), child: Image.network(image, fit: BoxFit.contain)),
+                      Image.network(image, fit: BoxFit.contain),
                       if (title.isNotEmpty || (photo['caption'] ?? '').toString().isNotEmpty) ...[
                         const SizedBox(height: 10),
                         Text([title, photo['caption'] ?? ''].where((part) => part.toString().isNotEmpty).join(' · '),
@@ -1784,7 +1696,7 @@ class _GalleryTile extends StatelessWidget {
                 ),
               ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.zero,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -1803,6 +1715,189 @@ class _GalleryTile extends StatelessWidget {
                   child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12.5)),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeGalleryStrip extends StatefulWidget {
+  const _HomeGalleryStrip({required this.photos});
+  final List<Map<String, dynamic>> photos;
+
+  @override
+  State<_HomeGalleryStrip> createState() => _HomeGalleryStripState();
+}
+
+class _HomeGalleryStripState extends State<_HomeGalleryStrip> {
+  final _ctrl = ScrollController();
+  Timer? _timer;
+  bool _paused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 30), (_) {
+      if (_paused || !_ctrl.hasClients) return;
+      final max = _ctrl.position.maxScrollExtent;
+      if (max <= 0) return;
+      final next = _ctrl.offset + 0.9;
+      if (next >= max) {
+        _ctrl.jumpTo(0);
+      } else {
+        _ctrl.jumpTo(next);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openFull(BuildContext context, String imageUrl) async {
+    setState(() => _paused = true);
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.all(16),
+        child: Stack(
+          alignment: Alignment.topRight,
+          children: [
+            AspectRatio(
+              aspectRatio: 16 / 10,
+              child: Image.network(imageUrl, fit: BoxFit.cover),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: IconButton(
+                style: IconButton.styleFrom(backgroundColor: const Color(0xAA082F49), foregroundColor: Colors.white),
+                onPressed: () => Navigator.of(ctx).pop(),
+                icon: const Icon(Icons.close_rounded, size: 20),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted) setState(() => _paused = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final urls = widget.photos.map((p) => p['image']?.toString() ?? '').where((u) => u.isNotEmpty).toList();
+    if (urls.isEmpty) return const SizedBox.shrink();
+    final items = [...urls, ...urls];
+    return SizedBox(
+      height: 195,
+      child: ListView.builder(
+        controller: _ctrl,
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        itemBuilder: (context, idx) {
+          final url = items[idx];
+          return GestureDetector(
+            onTap: () => _openFull(context, url),
+            child: SizedBox(
+              width: 240,
+              height: 195,
+              child: Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const ColoredBox(color: ResortTheme.navyDeep),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _HowToGetHereCard extends StatelessWidget {
+  const _HowToGetHereCard({required this.resort});
+  final Map<String, dynamic> resort;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = resort['name']?.toString() ?? AppConfig.resortName;
+    final address = resort['address']?.toString() ?? AppConfig.location;
+    final mapUri = Uri.parse('https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent('$name, $address')}');
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: WebCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0F9FF),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFBAE6FD)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: ResortTheme.navy,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.map_outlined, color: Colors.white, size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: const TextStyle(fontWeight: FontWeight.w800, color: ResortTheme.navyDeep, fontSize: 14)),
+                        const SizedBox(height: 2),
+                        Text(address, style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'The resort is in $address. Tricycles and habal-habal from Baybay City proper know the way to Maslug beach.',
+              style: copyStyle,
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Pill(
+                    label: 'Open in Maps',
+                    icon: Icons.directions_outlined,
+                    tone: PillTone.navy,
+                    dense: true,
+                    expand: true,
+                    onTap: () => launchUrl(mapUri, mode: LaunchMode.externalApplication),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Pill(
+                    label: '360° Tour',
+                    icon: Icons.threesixty,
+                    tone: PillTone.outline,
+                    dense: true,
+                    expand: true,
+                    onTap: () => openSection(context, 'tour'),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

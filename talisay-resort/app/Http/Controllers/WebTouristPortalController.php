@@ -455,7 +455,11 @@ class WebTouristPortalController extends WebControllers
     {
         Gate::authorize('modify', $booking);
 
+        $paymentTiming = $request->input('payment_timing');
         $paymentMethod = $request->input('payment_method');
+        if ($paymentTiming === 'pay_later') {
+            $paymentMethod = 'cash';
+        }
 
         try {
             $plan = $this->buildModifyPlan($request, $booking);
@@ -464,14 +468,17 @@ class WebTouristPortalController extends WebControllers
         }
 
         // Amount due without a method: keep the guest on My Bookings / modal flow.
-        // When payment_method is sent from the in-modal payment cards, apply and continue to pay.
+        // When payment_method is sent from the in-modal payment cards (Pay Now or Pay Later), apply and continue.
         if ($plan['due'] > 0 && ! filled($paymentMethod)) {
-            return back()->with('error', 'Choose a payment method to confirm these changes.')->withInput();
+            return back()->with('error', 'Choose Pay Now (Card, GCash, or GoTyme) or Pay Later to confirm these changes.')->withInput();
         }
 
         if ($plan['due'] > 0 && filled($paymentMethod)) {
-            $rules = ['payment_method' => PaymentMethod::methodRule(true)];
-            if (PaymentMethod::needsProof($paymentMethod)) {
+            $rules = [
+                'payment_timing' => 'nullable|in:pay_now,pay_later',
+                'payment_method' => PaymentMethod::methodRule(true, true),
+            ];
+            if (! PaymentMethod::isCash($paymentMethod) && PaymentMethod::needsProof($paymentMethod)) {
                 $rules['reference_number'] = 'required|string|max:40';
                 $rules['proof_image'] = 'required|image|mimes:jpg,jpeg,png,webp|max:5120';
             }
@@ -951,6 +958,7 @@ class WebTouristPortalController extends WebControllers
             $isCash = PaymentMethod::isCash($paymentMethod);
             $meta = $payNext->metadata ?? [];
             $meta['chosen_at_checkout'] = now()->toDateTimeString();
+            $meta['payment_timing'] = $isCash ? 'pay_later' : 'pay_now';
             $cardLastFour = PaymentMethod::isCard($paymentMethod)
                 ? ($request?->input('card_last_four') ?: $payNext->card_last_four)
                 : null;
@@ -962,6 +970,12 @@ class WebTouristPortalController extends WebControllers
                 'metadata' => $meta,
             ]);
             $payNext = $payNext->fresh();
+
+            if ($isCash) {
+                $cashMsg = 'Changes confirmed for '.$booking->reference_no.'. '.implode(' ', $messages).' Pay Later selected — please settle the balance at the resort front desk upon arrival.';
+
+                return $this->redirectAfterStayChange($cashMsg, $payNext);
+            }
 
             $baseMsg = 'Payment started for '.$booking->reference_no.'. '.implode(' ', $messages);
 

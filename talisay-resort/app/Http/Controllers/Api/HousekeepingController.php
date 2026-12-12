@@ -100,6 +100,7 @@ class HousekeepingController extends Controller
         $this->assertHousekeepingAccess($request);
         abort_unless(
             $request->user()->isAdmin()
+            || $task->assigned_to === null
             || (int) $task->assigned_to === (int) $request->user()->id
             || $request->user()->hasPermission('housekeeping', 'manage_tasks'),
             403

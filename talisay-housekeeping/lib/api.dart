@@ -97,6 +97,20 @@ class HousekeepingApi {
     return await _get('/api/housekeeping/staff/dashboard');
   }
 
+  Future<List<String>> heroImages() async {
+    try {
+      final data = await _get('/api/mobile/site', auth: false);
+      final hero = data['hero'];
+      if (hero is Map && hero['images'] is List) {
+        return (hero['images'] as List)
+            .map((e) => e.toString())
+            .where((u) => u.startsWith('http://') || u.startsWith('https://'))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
   Future<Map<String, dynamic>> map({String? q, String? status}) async {
     final query = <String, String>{};
     if (q != null && q.trim().isNotEmpty) query['q'] = q.trim();

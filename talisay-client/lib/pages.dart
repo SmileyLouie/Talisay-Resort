@@ -643,6 +643,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
   List<Map<String, dynamic>> _fullResortDays = [];
   int _checkOutMinutes = 12 * 60;
   int _closingHour = 22;
+  int _minNights = 1;
   bool _showCalendar = false;
   bool _pickingCheckOut = false;
   late DateTime _calendarMonth = DateTime(DateTime.now().year, DateTime.now().month, 1);
@@ -656,6 +657,14 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
   String _gcashName = '';
   String _gcashNumber = '';
   bool _agreeTerms = false;
+
+  // Optional verified discount (Senior Citizen / PWD / Student / Promo)
+  List<Map<String, dynamic>> _discounts = [];
+  int? _selectedDiscountId;
+  final _promoCodeCtrl = TextEditingController();
+  final _discountIdNameCtrl = TextEditingController();
+  final _discountIdNumberCtrl = TextEditingController();
+  String? _discountIdProofPath;
 
   bool _checkingQuote = false;
   Map<String, dynamic>? _quote;
@@ -679,6 +688,9 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
   @override
   void dispose() {
     _notes.dispose();
+    _promoCodeCtrl.dispose();
+    _discountIdNameCtrl.dispose();
+    _discountIdNumberCtrl.dispose();
     _pay.dispose();
     super.dispose();
   }
@@ -700,6 +712,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
         _gcashNumber = info['gcash_number']?.toString() ?? '';
         _pay.applyInfo(info);
         _hourlyAllowed = info['hourly_stays_enabled'] != false;
+        _minNights = ((info['min_nights'] as num?)?.toInt() ?? 1).clamp(1, 365);
         if (!_hourlyAllowed && _stay == 'hour') _stay = 'night';
         final hours = info['hour_options'];
         if (hours is List) {
@@ -711,6 +724,8 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
         }
         final rows = info['activities'];
         _activities = rows is List ? rows.whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList() : [];
+        final discRows = info['discounts'];
+        _discounts = discRows is List ? discRows.whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList() : [];
         _activityUsage = info['activity_usage'] is Map ? Map<String, dynamic>.from(info['activity_usage'] as Map) : {};
         final busy = info['exclusive_busy'];
         _exclusiveBusy = busy is List ? busy.whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList() : [];
@@ -756,7 +771,55 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
   }
 
   double get _activityExtra => _activityChoice.total(_activities);
-  double get _grandTotal => (_quote?['available'] == true && _quote?['total_amount'] != null ? _number(_quote!['total_amount']) : _unitBaseCost) + _activityExtra;
+  Map<String, dynamic>? get _selectedDiscount {
+    if (_selectedDiscountId == null) return null;
+    for (final d in _discounts) {
+      if ((d['id'] as num?)?.toInt() == _selectedDiscountId) return d;
+    }
+    return null;
+  }
+
+  double get _rawSubtotal => (_quote?['available'] == true && _quote?['total_amount'] != null ? _number(_quote!['total_amount']) : _unitBaseCost) + _activityExtra;
+
+  double get _discountAmount {
+    final d = _selectedDiscount;
+    if (d == null) return 0;
+    final sub = _rawSubtotal;
+    final minAmt = _number(d['min_amount']);
+    if (minAmt > 0 && sub < minAmt) return 0;
+    final val = _number(d['value']);
+    if (d['type']?.toString() == 'percent') {
+      return (sub * (val / 100)).clamp(0, sub);
+    }
+    return val.clamp(0, sub);
+  }
+
+  String? get _discountProblem {
+    final d = _selectedDiscount;
+    if (d == null) return null;
+    final name = d['name']?.toString() ?? 'Selected discount';
+    if (d['is_promo'] == true) {
+      final expected = (d['code']?.toString() ?? '').trim().toUpperCase();
+      final typed = _promoCodeCtrl.text.trim().toUpperCase();
+      if (expected.isNotEmpty && typed != expected) {
+        return 'Enter the exact promo code for $name.';
+      }
+    }
+    if (d['requires_id_proof'] == true) {
+      if (_discountIdNameCtrl.text.trim().isEmpty) {
+        return 'Enter the ID holder full name for $name.';
+      }
+      if (_discountIdNumberCtrl.text.trim().isEmpty) {
+        return 'Enter the valid ID number for $name.';
+      }
+      if (_discountIdProofPath == null || _discountIdProofPath!.isEmpty) {
+        return 'Upload a clear photo of your valid ID for $name.';
+      }
+    }
+    return null;
+  }
+
+  double get _grandTotal => (_rawSubtotal - _discountAmount).clamp(0, double.infinity);
 
   int get _adultCap => _selectedUnit == null ? 10 : unitAdultLimit(_selectedUnit!);
   int get _childCap => _selectedUnit == null ? 10 : unitChildLimit(_selectedUnit!);
@@ -891,6 +954,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
     final start = _isoDate(checkInDate);
     final end = _isoDate(candidateOut);
     if (end.compareTo(start) <= 0) return true;
+    if (candidateOut.difference(checkInDate).inDays < _minNights) return true;
     if (_fullResortIn(start, end) != null) return true;
     if (_stay == 'exclusive') return _exclusiveClash(start, end);
     if (_selectedUnit != null) return _unitOverlaps(_selectedUnit!, start, end);
@@ -927,6 +991,10 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
         _activityChoice.fitTo(_activities, _activityUsage, date);
       } else if (_pickingCheckOut && _checkIn != null) {
         if (!date.isAfter(_checkIn!)) return;
+        if (date.difference(_checkIn!).inDays < _minNights) {
+          _calendarAlertText = 'Minimum overnight stay is $_minNights nights.';
+          return;
+        }
         _checkOut = date;
         _showCalendar = false;
       } else {
@@ -1077,6 +1145,11 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
         agreeTerms: _agreeTerms,
         activityIds: _activityChoice.ids,
         activityPeople: Map.of(_activityChoice.people),
+        discountId: _selectedDiscountId,
+        promoCode: _promoCodeCtrl.text.trim().isNotEmpty ? _promoCodeCtrl.text.trim() : null,
+        discountIdName: _discountIdNameCtrl.text.trim().isNotEmpty ? _discountIdNameCtrl.text.trim() : null,
+        discountIdNumber: _discountIdNumberCtrl.text.trim().isNotEmpty ? _discountIdNumberCtrl.text.trim() : null,
+        discountIdProofPath: _discountIdProofPath,
       );
       if (!mounted) return;
       final createdBooking = result['booking'] is Map ? Map<String, dynamic>.from(result['booking'] as Map) : null;
@@ -1587,8 +1660,12 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
   Widget _buildWebCalendarCard() {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final minMonth = DateTime(today.year, today.month, 1);
+    final tomorrow = today.add(const Duration(days: 1));
+    final maxDay = DateTime(today.year + 1, today.month, today.day);
+    final minMonth = DateTime(tomorrow.year, tomorrow.month, 1);
+    final maxMonth = DateTime(maxDay.year, maxDay.month, 1);
     final canPrev = _calendarMonth.isAfter(minMonth);
+    final canNext = _calendarMonth.isBefore(maxMonth);
     final monthTitle = DateFormat('MMMM yyyy').format(_calendarMonth);
     final firstWeekday = DateTime(_calendarMonth.year, _calendarMonth.month, 1).weekday % 7; // 0 = Sun
     final daysInMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 0).day;
@@ -1603,7 +1680,7 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
     for (var d = 1; d <= daysInMonth; d++) {
       final date = DateTime(_calendarMonth.year, _calendarMonth.month, d);
       final key = _isoDate(date);
-      final isPast = date.isBefore(today);
+      final isPast = date.isBefore(tomorrow) || date.isAfter(maxDay);
       final isLockedBeforeIn = !isPast && choosingOut && checkInIso != null && key.compareTo(checkInIso) <= 0;
       final resortRange = (isPast || isLockedBeforeIn)
           ? null
@@ -1779,10 +1856,20 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
               Text(monthTitle, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep)),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                onPressed: () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 1)),
+                onPressed: canNext
+                    ? () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 1))
+                    : null,
                 icon: const Icon(Icons.chevron_right_rounded),
               ),
             ],
+          ),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Online bookings open from tomorrow up to 1 year in advance.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: ResortTheme.muted, fontWeight: FontWeight.w600),
+            ),
           ),
           const SizedBox(height: 4),
           Row(
@@ -2548,6 +2635,22 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                     ],
                   ),
                 ],
+                if (_discountAmount > 0 && _selectedDiscount != null) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Discount (${_selectedDiscount!['name']})',
+                        style: const TextStyle(fontSize: 13, color: Color(0xFF047857), fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '-${_money.format(_discountAmount)}',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF047857)),
+                      ),
+                    ],
+                  ),
+                ],
                 ...() {
                   final pb = _quote?['price_breakdown'] is Map
                       ? Map<String, dynamic>.from(_quote!['price_breakdown'] as Map)
@@ -2564,13 +2667,12 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                   }
                   if (!chargesVat || taxAmt <= 0) return const <Widget>[];
                   final rateLabel = rate == rate.roundToDouble() ? rate.toInt().toString() : rate.toStringAsFixed(2);
-                  final divisorLabel = (1 + rate / 100).toStringAsFixed(2);
                   return [
                     const SizedBox(height: 6),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('VATable sales (${inclusive ? 'Total ÷ $divisorLabel' : 'Subtotal'})', style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                        const Text('VATable sales', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
                         Text(_money.format(taxableAmt), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.muted)),
                       ],
                     ),
@@ -2599,32 +2701,38 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                     Text(_money.format(totalCost), style: ResortTheme.title(19, color: ResortTheme.navyDeep)),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF0F9FF),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFBAE6FD)),
+                if (_pay.downPercent > 0) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0F9FF),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFBAE6FD)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${_pay.downPercent}% Downpayment Policy (Before You Pay)',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF0C4A6E)),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'A ${_pay.downPercent}% downpayment (${_money.format(totalCost * (_pay.downPercent / 100))}) is required to reserve. On the next step, choose either ${_pay.downPercent}% Downpayment (Pay Later for balance at resort) or Full Payment (${_money.format(totalCost)}).',
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF0369A1), height: 1.35),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '50% Downpayment Policy (Before You Pay)',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF0C4A6E)),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'A 50% downpayment (${_money.format(totalCost * 0.5)}) is required to reserve. On the next step, choose either 50% Downpayment (Pay Later for balance at resort) or Full Payment (${_money.format(totalCost)}).',
-                        style: const TextStyle(fontSize: 11.5, color: Color(0xFF0369A1), height: 1.35),
-                      ),
-                    ],
-                  ),
-                ),
+                ],
               ],
             ),
           ),
+          if (_discounts.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _buildDiscountCard(),
+          ],
           const SizedBox(height: 16),
           Text('Special Request', style: ResortTheme.title(15)),
           const SizedBox(height: 8),
@@ -2644,13 +2752,134 @@ class _MobileBookingWizardPageState extends State<MobileBookingWizardPage> {
                 flex: 3,
                 child: _wizardContinueButton(
                   label: 'PAYMENT',
-                  ready: _partyProblem == null && (_quote == null || _quote!['available'] != false),
+                  ready: _partyProblem == null && _discountProblem == null && (_quote == null || _quote!['available'] != false),
                   expand: true,
-                  onTap: () => _goToStep(4),
+                  onTap: () {
+                    if (_discountProblem != null) {
+                      _need(_discountProblem!);
+                      return;
+                    }
+                    _goToStep(4);
+                  },
                 ),
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDiscountCard() {
+    final selected = _selectedDiscount;
+    final needsId = selected?['requires_id_proof'] == true;
+    final needsPromo = selected?['is_promo'] == true;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FBFD),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: selected != null ? ResortTheme.azure : const Color(0xFFD7E6F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.local_offer_outlined, size: 17, color: ResortTheme.azure),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Apply Discount (Optional)', style: ResortTheme.title(14.5))),
+              if (selected != null)
+                TextButton(
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(44, 24), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  onPressed: () => setState(() {
+                    _selectedDiscountId = null;
+                    _promoCodeCtrl.clear();
+                    _discountIdNameCtrl.clear();
+                    _discountIdNumberCtrl.clear();
+                    _discountIdProofPath = null;
+                  }),
+                  child: const Text('Clear', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<int?>(
+            initialValue: _selectedDiscountId,
+            isExpanded: true,
+            decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+            items: [
+              const DropdownMenuItem<int?>(value: null, child: Text('No discount')),
+              for (final d in _discounts)
+                DropdownMenuItem<int?>(
+                  value: (d['id'] as num?)?.toInt(),
+                  child: Text(
+                    '${d['name']} (${d['summary'] ?? ''})${d['remaining_bookings'] != null ? ' · ${d['remaining_bookings']} left' : ''}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: (val) => setState(() {
+              _selectedDiscountId = val;
+              if (val == null) {
+                _promoCodeCtrl.clear();
+                _discountIdNameCtrl.clear();
+                _discountIdNumberCtrl.clear();
+                _discountIdProofPath = null;
+              }
+            }),
+          ),
+          if (needsPromo) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _promoCodeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Promo code', isDense: true),
+            ),
+          ],
+          if (needsId) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Text(
+                '${selected!['name']} requires a valid ID for verification by our resort staff.',
+                style: const TextStyle(fontSize: 11.5, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _discountIdNameCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'ID holder full name *', isDense: true),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _discountIdNumberCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Valid ID number *', isDense: true),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
+                if (picked != null && mounted) {
+                  setState(() => _discountIdProofPath = picked.path);
+                }
+              },
+              icon: Icon(_discountIdProofPath != null ? Icons.check_circle : Icons.upload_file_outlined, size: 18),
+              label: Text(_discountIdProofPath != null ? 'ID photo attached (tap to change)' : 'Upload valid ID photo *'),
+            ),
+          ],
+          if (_discountProblem != null) ...[
+            const SizedBox(height: 8),
+            Text(_discountProblem!, style: const TextStyle(fontSize: 12, color: Color(0xFFDC2626), fontWeight: FontWeight.w600)),
+          ],
         ],
       ),
     );
@@ -4134,11 +4363,16 @@ class _BookPageState extends State<BookPage> {
 
   Future<void> _pick(bool checkIn) async {
     final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    final maxDate = DateTime(now.year + 1, now.month, now.day);
+    final initial = checkIn
+        ? (_checkIn != null && !_checkIn!.isBefore(tomorrow) ? _checkIn! : tomorrow)
+        : (_checkOut != null && _checkOut!.isAfter(_checkIn ?? tomorrow) ? _checkOut! : (_checkIn ?? tomorrow).add(const Duration(days: 1)));
     final picked = await showDatePicker(
       context: context,
-      firstDate: DateTime(now.year, now.month, now.day),
-      lastDate: now.add(const Duration(days: 365)),
-      initialDate: checkIn ? (_checkIn ?? now) : (_checkOut ?? (_checkIn ?? now).add(const Duration(days: 1))),
+      firstDate: tomorrow,
+      lastDate: maxDate,
+      initialDate: initial.isAfter(maxDate) ? maxDate : initial,
     );
     if (picked == null) return;
     setState(() {
@@ -4545,7 +4779,14 @@ class SpecialResortPage extends StatefulWidget {
 }
 
 class _SpecialResortPageState extends State<SpecialResortPage> {
-  late DateTime _checkIn = widget.initialCheckIn ?? DateTime.now();
+  static DateTime _tomorrow() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+  }
+
+  late DateTime _checkIn = (widget.initialCheckIn != null && !widget.initialCheckIn!.isBefore(_tomorrow()))
+      ? widget.initialCheckIn!
+      : _tomorrow();
   late DateTime _checkOut = widget.initialCheckOut != null && widget.initialCheckOut!.isAfter(_checkIn) ? widget.initialCheckOut! : _checkIn.add(const Duration(days: 1));
   late int _guests = widget.initialGuests ?? 30;
   final _notes = TextEditingController();
@@ -4649,8 +4890,8 @@ class _SpecialResortPageState extends State<SpecialResortPage> {
 
   Future<void> _pick(bool checkIn) async {
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final minMonth = DateTime(today.year, today.month, 1);
+    final tomorrow = DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    final minMonth = DateTime(tomorrow.year, tomorrow.month, 1);
     final target = checkIn ? _checkIn : _checkOut;
     final month = DateTime(target.year, target.month, 1);
     setState(() {
@@ -4664,8 +4905,12 @@ class _SpecialResortPageState extends State<SpecialResortPage> {
   Widget _buildExclusiveCalendar() {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final minMonth = DateTime(today.year, today.month, 1);
+    final tomorrow = today.add(const Duration(days: 1));
+    final maxDay = DateTime(today.year + 1, today.month, today.day);
+    final minMonth = DateTime(tomorrow.year, tomorrow.month, 1);
+    final maxMonth = DateTime(maxDay.year, maxDay.month, 1);
     final canPrev = _calendarMonth.isAfter(minMonth);
+    final canNext = _calendarMonth.isBefore(maxMonth);
     final monthTitle = DateFormat('MMMM yyyy').format(_calendarMonth);
     final firstWeekday = DateTime(_calendarMonth.year, _calendarMonth.month, 1).weekday % 7;
     final daysInMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 0).day;
@@ -4678,7 +4923,7 @@ class _SpecialResortPageState extends State<SpecialResortPage> {
     }
     for (var d = 1; d <= daysInMonth; d++) {
       final date = DateTime(_calendarMonth.year, _calendarMonth.month, d);
-      final isPast = date.isBefore(today);
+      final isPast = date.isBefore(tomorrow) || date.isAfter(maxDay);
       final isLockedBeforeIn = !isPast && _pickingCheckOut && !date.isAfter(inDay);
       final isBooked = !isPast && !isLockedBeforeIn && (_pickingCheckOut ? _rangeTaken(inDay, date) : _isBooked(date));
       final isStart = date == inDay;
@@ -4808,10 +5053,20 @@ class _SpecialResortPageState extends State<SpecialResortPage> {
               Text(monthTitle, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: ResortTheme.navyDeep)),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                onPressed: () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 1)),
+                onPressed: canNext
+                    ? () => setState(() => _calendarMonth = DateTime(_calendarMonth.year, _calendarMonth.month + 1, 1))
+                    : null,
                 icon: const Icon(Icons.chevron_right_rounded),
               ),
             ],
+          ),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Online bookings open from tomorrow up to 1 year in advance.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: ResortTheme.muted, fontWeight: FontWeight.w600),
+            ),
           ),
           const SizedBox(height: 4),
           Row(
@@ -5190,6 +5445,7 @@ class _TripsPageState extends State<TripsPage> {
       return;
     }
     int selected = (choices.first['id'] as num).toInt();
+    String paymentTiming = 'pay_now';
     final notes = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -5198,6 +5454,7 @@ class _TripsPageState extends State<TripsPage> {
         content: StatefulBuilder(
           builder: (context, setLocal) => Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               DropdownButtonFormField<int>(
                 initialValue: selected,
@@ -5206,6 +5463,35 @@ class _TripsPageState extends State<TripsPage> {
                 ],
                 onChanged: (value) => setLocal(() => selected = value ?? selected),
               ),
+              const SizedBox(height: 12),
+              const Text('Payment option (if balance is due)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ResortTheme.navy)),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text('Pay Now'),
+                      selected: paymentTiming == 'pay_now',
+                      onSelected: (_) => setLocal(() => paymentTiming = 'pay_now'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text('Pay Later'),
+                      selected: paymentTiming == 'pay_later',
+                      onSelected: (_) => setLocal(() => paymentTiming = 'pay_later'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                paymentTiming == 'pay_later'
+                    ? 'Confirm changes now and settle any balance at the resort front desk.'
+                    : 'Pay any additional balance online via Card, GCash, or GoTyme.',
+                style: const TextStyle(fontSize: 11.5, color: ResortTheme.muted),
+              ),
               const SizedBox(height: 8),
               TextField(controller: notes, decoration: const InputDecoration(labelText: 'Modification note (optional)')),
             ],
@@ -5213,7 +5499,7 @@ class _TripsPageState extends State<TripsPage> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Confirm Change')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(paymentTiming == 'pay_later' ? 'Confirm (Pay Later)' : 'Confirm Change')),
         ],
       ),
     );
@@ -5222,10 +5508,21 @@ class _TripsPageState extends State<TripsPage> {
       return;
     }
     try {
-      await widget.repository.modifyBooking(bookingId: (trip['id'] as num).toInt(), unitId: selected, notes: notes.text);
+      final result = await widget.repository.modifyBooking(
+        bookingId: (trip['id'] as num).toInt(),
+        unitId: selected,
+        notes: notes.text,
+        paymentTiming: paymentTiming,
+      );
       notes.dispose();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Room or cottage updated.')));
+        final msg = result['message']?.toString() ?? 'Room or cottage updated.';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        final diff = _number(result['price_diff']);
+        final updatedBooking = result['booking'];
+        if (paymentTiming == 'pay_now' && diff > 0 && updatedBooking is Map) {
+          await openTripPayment(context, widget.repository, Map<String, dynamic>.from(updatedBooking));
+        }
         _reload();
       }
     } on ApiException catch (error) {
@@ -5341,7 +5638,7 @@ class _TripsPageState extends State<TripsPage> {
           top: 12,
           bottom: 44,
           children: [
-            Text('Pay, change a room, extend a stay, or request housekeeping — same bookings the desk sees.', style: copyStyle),
+            Text('Pay, change a room, or extend a stay — same bookings the desk sees.', style: copyStyle),
             const SizedBox(height: 14),
             Wrap(
               spacing: 10,
@@ -5623,35 +5920,7 @@ class _ReservationCard extends StatelessWidget {
   }
 }
 
-bool _canRequestHousekeeping(Map<String, dynamic> trip) {
-  if (trip['eligible_housekeeping'] == true) return true;
-  final exclusive = trip['booking_type'] == 'special_resort';
-  final hasUnit = trip['accommodation_unit'] != null || trip['accommodation_unit_id'] != null;
-  if (exclusive || !hasUnit) return false;
-
-  final status = trip['status']?.toString() ?? '';
-  if (status == 'checked_in' || status == 'check_in') return true;
-
-  if (status == 'paid') {
-    final rawIn = (trip['check_in_date'] ?? trip['booking_date'])?.toString();
-    final rawOut = trip['check_out_date']?.toString();
-    final checkIn = rawIn != null ? DateTime.tryParse(rawIn) : null;
-    if (checkIn == null) return false;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final inDay = DateTime(checkIn.year, checkIn.month, checkIn.day);
-    if (inDay.isAfter(today)) return false;
-
-    final checkOut = rawOut != null ? DateTime.tryParse(rawOut) : null;
-    if (checkOut != null) {
-      final outDay = DateTime(checkOut.year, checkOut.month, checkOut.day);
-      return today.isBefore(outDay);
-    }
-    return inDay == today;
-  }
-
-  return false;
-}
+bool _canRequestHousekeeping(Map<String, dynamic> trip) => false;
 
 /// Pay now opens Xendit first; every other payment step goes to the confirm screen.
 Future<bool> openTripPayment(BuildContext context, ResortRepository repository, Map<String, dynamic> trip) async {
@@ -5810,6 +6079,7 @@ class _TripPageState extends State<TripPage> {
       return;
     }
     int selected = (choices.first['id'] as num).toInt();
+    String paymentTiming = 'pay_now';
     final notes = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -5818,6 +6088,7 @@ class _TripPageState extends State<TripPage> {
         content: StatefulBuilder(
           builder: (context, setLocal) => Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               DropdownButtonFormField<int>(
                 initialValue: selected,
@@ -5826,6 +6097,35 @@ class _TripPageState extends State<TripPage> {
                 ],
                 onChanged: (value) => setLocal(() => selected = value ?? selected),
               ),
+              const SizedBox(height: 12),
+              const Text('Payment option (if balance is due)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ResortTheme.navy)),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text('Pay Now'),
+                      selected: paymentTiming == 'pay_now',
+                      onSelected: (_) => setLocal(() => paymentTiming = 'pay_now'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text('Pay Later'),
+                      selected: paymentTiming == 'pay_later',
+                      onSelected: (_) => setLocal(() => paymentTiming = 'pay_later'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                paymentTiming == 'pay_later'
+                    ? 'Confirm changes now and settle any balance at the resort front desk.'
+                    : 'Pay any additional balance online via Card, GCash, or GoTyme.',
+                style: const TextStyle(fontSize: 11.5, color: ResortTheme.muted),
+              ),
               const SizedBox(height: 8),
               TextField(controller: notes, decoration: const InputDecoration(labelText: 'Modification note (optional)')),
             ],
@@ -5833,7 +6133,7 @@ class _TripPageState extends State<TripPage> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Confirm Change')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(paymentTiming == 'pay_later' ? 'Confirm (Pay Later)' : 'Confirm Change')),
         ],
       ),
     );
@@ -5843,8 +6143,18 @@ class _TripPageState extends State<TripPage> {
     }
     setState(() => _busy = true);
     try {
-      await widget.repository.modifyBooking(bookingId: (_trip['id'] as num).toInt(), unitId: selected, notes: notes.text);
+      final result = await widget.repository.modifyBooking(
+        bookingId: (_trip['id'] as num).toInt(),
+        unitId: selected,
+        notes: notes.text,
+        paymentTiming: paymentTiming,
+      );
       notes.dispose();
+      final diff = _number(result['price_diff']);
+      final updatedBooking = result['booking'];
+      if (mounted && paymentTiming == 'pay_now' && diff > 0 && updatedBooking is Map) {
+        await openTripPayment(context, widget.repository, Map<String, dynamic>.from(updatedBooking));
+      }
       if (mounted) Navigator.pop(context, true);
     } on ApiException catch (error) {
       notes.dispose();
@@ -6024,12 +6334,11 @@ class _TripPageState extends State<TripPage> {
                     }
                     if (totalVal <= 0 || taxAmt <= 0) return const <Widget>[];
                     final rateLabel = taxRate == taxRate.roundToDouble() ? taxRate.toInt().toString() : taxRate.toStringAsFixed(2);
-                    final divisorLabel = (1 + taxRate / 100).toStringAsFixed(2);
                     return [
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text('VATable sales (${taxInclusive ? 'Total ÷ $divisorLabel' : 'Subtotal'})', style: const TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
+                          const Text('VATable sales', style: TextStyle(fontSize: 12.5, color: ResortTheme.muted)),
                           Text(_money.format(taxableAmt), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ResortTheme.muted)),
                         ],
                       ),

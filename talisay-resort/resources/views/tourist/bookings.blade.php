@@ -253,7 +253,7 @@
                     </div>
                     @endif
 
-                    @if($booking->housekeepingRequests->isNotEmpty())
+                    @if(false && $booking->housekeepingRequests->isNotEmpty())
                     <div class="stay-request-panel space-y-1.5">
                         <span class="stay-request-label">Housekeeping requests</span>
                         @foreach($booking->housekeepingRequests->sortByDesc('id')->take(5) as $hkReq)
@@ -386,7 +386,7 @@
                                 && ! $booking->stayHasEnded())
                         );
                     @endphp
-                    @if($canRequestHk)
+                    @if(false && $canRequestHk)
                     <button type="button"
                             onclick="openHousekeepingModal({{ Js::from([
                                 'id' => $booking->id,
@@ -577,6 +577,13 @@
         -webkit-overflow-scrolling: touch;
     }
     #modifyBookingModal .modify-actions { flex-shrink: 0; }
+    #modifySubmitBtn.is-pay-locked {
+        opacity: 0.45 !important;
+        filter: blur(0.65px);
+        cursor: not-allowed !important;
+        pointer-events: none;
+        box-shadow: none !important;
+    }
     #modifyBookingModal .modify-pick-row {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1243,8 +1250,8 @@
                 <div class="modify-stay-card is-on" style="flex-direction:row; align-items:center; gap:0.75rem; cursor:default;">
                     <span class="stay-ico mb-0"><i class="bi bi-wallet2"></i></span>
                     <span>
-                        <strong class="block">Pay to confirm changes</strong>
-                        <em>Choose a method below. Changes apply only after you continue — online pay needs receipt verification.</em>
+                        <strong class="block">Choose how to pay for these changes</strong>
+                        <em>Pay online now (Card, GCash, or GoTyme) or choose Pay Later to settle the balance at the resort front desk.</em>
                     </span>
                 </div>
                 <div class="modify-price-box is-due space-y-2">
@@ -1254,16 +1261,40 @@
                             <span class="text-xl font-black text-slate-900" id="modifyPayDueTotal">₱0.00</span>
                         </div>
                         <div class="text-right">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Pay now</span>
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 block" id="modifyPayDueLabel">Pay now</span>
                             <span class="text-xl font-black text-amber-600" id="modifyPayDueNow">+₱0.00</span>
                         </div>
                     </div>
                     <ul class="mb-0 ps-0 list-none text-[11px] text-slate-600 space-y-0.5 border-t border-black/5 pt-2" id="modifyPayFeeLines"></ul>
                 </div>
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-2">Payment method</label>
+                    <label class="block text-xs font-bold text-slate-700 mb-2">Payment option</label>
+                    <input type="hidden" name="payment_timing" id="modifyPaymentTiming" value="pay_now" disabled>
                     <input type="hidden" name="payment_method" id="modifyPaymentMethod" value="" disabled>
-                    <div class="modify-stay-grid" style="grid-template-columns: 1fr;">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-3">
+                        <button type="button" class="modify-stay-card modify-pay-option text-left w-full is-on" id="modifyPayNowChoice" data-modify-timing="pay_now">
+                            <span class="stay-ico"><i class="bi bi-lightning-charge-fill"></i></span>
+                            <strong>Pay Now</strong>
+                            <em>Pay online via Card, GCash, or GoTyme</em>
+                        </button>
+                        <button type="button" class="modify-stay-card modify-pay-option text-left w-full" id="modifyPayLaterChoice" data-modify-timing="pay_later">
+                            <span class="stay-ico"><i class="bi bi-building-check"></i></span>
+                            <strong>Pay Later</strong>
+                            <em>Settle at the resort front desk upon arrival</em>
+                        </button>
+                    </div>
+                        <div id="modifyPayValidationMsg" class="hidden mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 flex items-start gap-2">
+                        <i class="bi bi-exclamation-circle-fill mt-0.5 shrink-0"></i>
+                        <span id="modifyPayValidationText"></span>
+                    </div>
+                <div id="modifyPayLaterPanel" class="hidden rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-900 space-y-1">
+                        <div class="flex items-center gap-2 font-extrabold text-emerald-800">
+                            <i class="bi bi-check-circle-fill"></i>
+                            <span>Pay Later at Resort Selected</span>
+                        </div>
+                        <p class="mb-0 leading-relaxed">Your booking changes (including any added room or cottage) will be confirmed immediately. Please settle <strong id="modifyPayLaterDue">₱0.00</strong> at the resort front desk upon check-in or arrival.</p>
+                    </div>
+                    <div id="modifyOnlineMethodWrap" class="modify-stay-grid" style="grid-template-columns: 1fr;">
                         <div class="modify-dd" data-modify-dd="pay-online">
                             <button type="button" class="modify-stay-card modify-pay-option text-left w-full" id="modifyPayOnlineBtn" data-pay-mode="online" aria-expanded="false" aria-haspopup="listbox">
                                 <span class="stay-ico"><i class="bi bi-phone-fill"></i></span>
@@ -2045,6 +2076,107 @@ function setModifyPayFieldState(enabledIds, disabledIds) {
     });
 }
 
+function syncModifyPaySubmitState() {
+    const btn = document.getElementById('modifySubmitBtn');
+    const msgBox = document.getElementById('modifyPayValidationMsg');
+    const msgText = document.getElementById('modifyPayValidationText');
+    if (!btn) return;
+
+    if (!modifyPayStepOpen) {
+        btn.disabled = false;
+        btn.classList.remove('is-pay-locked');
+        msgBox?.classList.add('hidden');
+        return;
+    }
+
+    const timing = document.getElementById('modifyPaymentTiming')?.value || 'pay_now';
+    if (timing === 'pay_later') {
+        btn.disabled = false;
+        btn.classList.remove('is-pay-locked');
+        btn.textContent = 'Confirm (Pay Later)';
+        msgBox?.classList.add('hidden');
+        return;
+    }
+
+    const method = document.getElementById('modifyPaymentMethod')?.value || '';
+    let ready = false;
+    let reason = 'Select Card, GCash, or GoTyme and complete your payment details to enable Pay & confirm.';
+
+    if (method === 'card') {
+        ready = modifyCardReady();
+        reason = ready
+            ? 'Card details complete — click Pay & confirm to process payment.'
+            : 'Enter a valid card number (12–19 digits), expiry (MM/YY), and CVC to enable Pay & confirm.';
+    } else if (method === 'gcash') {
+        ready = modifyProofReady('gcash');
+        reason = ready
+            ? 'GCash reference and receipt uploaded — click Pay & confirm to submit.'
+            : 'Enter your 13-digit GCash reference number and upload your receipt screenshot to enable Pay & confirm.';
+    } else if (method === 'gotyme') {
+        ready = modifyProofReady('gotyme');
+        reason = ready
+            ? 'GoTyme reference and receipt uploaded — click Pay & confirm to submit.'
+            : 'Enter your GoTyme reference number and upload your receipt screenshot to enable Pay & confirm.';
+    }
+
+    btn.textContent = 'Pay & confirm';
+    btn.disabled = !ready;
+    btn.classList.toggle('is-pay-locked', !ready);
+
+    if (msgBox && msgText) {
+        msgBox.classList.remove('hidden');
+        msgText.textContent = reason;
+        const icon = msgBox.querySelector('i');
+        if (ready) {
+            msgBox.className = 'mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 flex items-start gap-2';
+            if (icon) icon.className = 'bi bi-check-circle-fill mt-0.5 shrink-0';
+        } else {
+            msgBox.className = 'mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 flex items-start gap-2';
+            if (icon) icon.className = 'bi bi-exclamation-circle-fill mt-0.5 shrink-0';
+        }
+    }
+}
+
+function setModifyPaymentTiming(timing) {
+    const isLater = timing === 'pay_later';
+    const timingField = document.getElementById('modifyPaymentTiming');
+    const nowBtn = document.getElementById('modifyPayNowChoice');
+    const laterBtn = document.getElementById('modifyPayLaterChoice');
+    const laterPanel = document.getElementById('modifyPayLaterPanel');
+    const onlineWrap = document.getElementById('modifyOnlineMethodWrap');
+    const dueLabel = document.getElementById('modifyPayDueLabel');
+    const dueNow = document.getElementById('modifyPayDueNow');
+    const laterDue = document.getElementById('modifyPayLaterDue');
+    const submitBtn = document.getElementById('modifySubmitBtn');
+    const due = modifyPayDueAmount();
+
+    if (timingField) {
+        timingField.value = isLater ? 'pay_later' : 'pay_now';
+        timingField.disabled = false;
+    }
+    nowBtn?.classList.toggle('is-on', !isLater);
+    laterBtn?.classList.toggle('is-on', isLater);
+    laterPanel?.classList.toggle('hidden', !isLater);
+    onlineWrap?.classList.toggle('hidden', isLater);
+    if (laterDue) laterDue.textContent = peso(due);
+    if (dueLabel) dueLabel.textContent = isLater ? 'Pay later (at resort)' : 'Pay now';
+    if (dueNow) {
+        dueNow.textContent = '+' + peso(due);
+        dueNow.classList.toggle('text-emerald-600', isLater);
+        dueNow.classList.toggle('text-amber-600', !isLater);
+    }
+    if (submitBtn && modifyPayStepOpen) {
+        submitBtn.textContent = isLater ? 'Confirm (Pay Later)' : 'Pay & confirm';
+    }
+    closeAllModifyDropdowns();
+    if (isLater) {
+        setModifyPaymentMethod('cash');
+    } else {
+        const cur = document.getElementById('modifyPaymentMethod')?.value || '';
+        setModifyPaymentMethod(cur === 'cash' ? '' : cur);
+    }
+}
+
 function setModifyPaymentMethod(method) {
     const field = document.getElementById('modifyPaymentMethod');
     const onlineBtn = document.getElementById('modifyPayOnlineBtn');
@@ -2156,6 +2288,7 @@ function setModifyPaymentMethod(method) {
         const lastFour = document.getElementById('modifyCardLastFour');
         if (lastFour) lastFour.value = '';
     }
+    syncModifyPaySubmitState();
 }
 
 function showModifyEditStep() {
@@ -2165,6 +2298,8 @@ function showModifyEditStep() {
     document.getElementById('modifyPriceDiffBox')?.classList.remove('hidden');
     document.getElementById('modifyBackBtn')?.classList.add('hidden');
     closeAllModifyDropdowns();
+    const tf = document.getElementById('modifyPaymentTiming');
+    if (tf) { tf.value = 'pay_now'; tf.disabled = true; }
     setModifyPaymentMethod('');
     clearModifySubmitLock();
     const btn = document.getElementById('modifySubmitBtn');
@@ -2183,13 +2318,16 @@ function showModifyPayStep() {
     document.getElementById('modifyPriceDiffBox')?.classList.add('hidden');
     document.getElementById('modifyBackBtn')?.classList.remove('hidden');
     closeAllModifyDropdowns();
-    setModifyPaymentMethod('');
+    setModifyPaymentTiming('pay_now');
     clearModifySubmitLock();
     const btn = document.getElementById('modifySubmitBtn');
     if (btn) btn.textContent = 'Pay & confirm';
+    syncModifyPaySubmitState();
 }
 
 function handleModifyConfirmClick() {
+    const submitBtn = document.getElementById('modifySubmitBtn');
+    if (submitBtn && (submitBtn.disabled || submitBtn.classList.contains('is-pay-locked'))) return;
     clearModifySubmitLock();
     const form = document.getElementById('modifyBookingForm');
     if (!form) return;
@@ -2769,11 +2907,16 @@ function submitModifyBooking(event) {
             return false;
         }
     } else {
-        const method = document.getElementById('modifyPaymentMethod')?.value;
+        const timing = document.getElementById('modifyPaymentTiming')?.value || 'pay_now';
+        const method = timing === 'pay_later' ? 'cash' : (document.getElementById('modifyPaymentMethod')?.value || '');
         if (!method) {
             event.preventDefault();
-            alert('Choose Card, GCash, or GoTyme to continue.');
+            alert('Choose Card, GCash, or GoTyme — or select Pay Later to pay at the resort.');
             return false;
+        }
+        if (timing === 'pay_later') {
+            const mf = document.getElementById('modifyPaymentMethod');
+            if (mf) { mf.value = 'cash'; mf.disabled = false; }
         }
         if (['card', 'gcash', 'gotyme'].includes(method)) {
             if (method === 'card') {
@@ -2823,9 +2966,23 @@ document.addEventListener('input', (event) => {
         if (digits.length >= 3) digits = digits.slice(0, 2) + '/' + digits.slice(2);
         event.target.value = digits;
     }
+    if (['modifyCardNumber', 'modifyCardExpiry', 'modifyCardCvc', 'modifyPayReference'].includes(event.target.id)) {
+        syncModifyPaySubmitState();
+    }
+});
+document.addEventListener('change', (event) => {
+    if (['modifyPayProof', 'modifyPayReference'].includes(event.target.id)) {
+        syncModifyPaySubmitState();
+    }
 });
 
 document.addEventListener('click', (event) => {
+    const timingBtn = event.target.closest('[data-modify-timing]');
+    if (timingBtn) {
+        setModifyPaymentTiming(timingBtn.getAttribute('data-modify-timing'));
+        return;
+    }
+
     const onlineBtn = event.target.closest('#modifyPayOnlineBtn');
     if (onlineBtn) {
         const menu = document.getElementById('modifyPayOnlineMenu');

@@ -19,6 +19,13 @@ class PortalSites
     {
         $request ??= request();
         $host = strtolower($request->getHost());
+        $port = (int) $request->getPort();
+
+        // Local split: 8001 = staff/admin, 8000 = guest site.
+        // Check local ports first so 127.0.0.1:8000 never matches STAFF_URL=http://127.0.0.1:8001 by host alone.
+        if (in_array($port, [8000, 8001], true)) {
+            return $port === 8001 ? 'staff' : 'client';
+        }
 
         // A public tunnel arrives on port 443, so the address itself decides the site.
         if ($host !== '' && $host === self::configuredHost('STAFF_URL')) {
@@ -28,14 +35,7 @@ class PortalSites
             return 'client';
         }
 
-        // Local split: 8001 = staff/admin, 8000 = guest site.
-        // Do NOT treat HTTPS/443 as "client" by default — APP_URL may be a
-        // Cloudflare tunnel for the staff site, and that would reject staff logins.
-        return match ((int) $request->getPort()) {
-            8001 => 'staff',
-            8000 => 'client',
-            default => null,
-        };
+        return null;
     }
 
     public static function clientBase(): string

@@ -150,7 +150,7 @@ class SystemSetting extends Model
             'settings.expiration_grace_minutes'=> 'nullable|integer|min:0|max:120',
             'settings.noshow_grace_minutes'    => 'nullable|integer|min:0|max:1440',
             'settings.hourly_stays_enabled'    => $flag,
-            'settings.min_nights'              => 'nullable|integer|min:1|max:30',
+            'settings.min_nights'              => 'nullable|integer|min:1|max:365',
             'settings.down_payment_required'   => $flag,
             'settings.down_payment_percent'    => 'nullable|numeric|min:0|max:100',
             'settings.down_payment_policy_title' => 'nullable|string|max:120',

@@ -431,6 +431,7 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                             </button>
                             <ul class="dropdown-menu manual-kind-menu staff-preset-menu">
                                 @foreach($presets as $key => $preset)
+                                    @continue($key === 'housekeeping')
                                     @php $holder = $takenPresets[$key] ?? null; @endphp
                                     <li>
                                         <button type="button" class="dropdown-item add-preset-btn {{ $addPreset === $key ? 'active' : '' }}" data-preset="{{ $key }}" @disabled($holder)>
@@ -443,9 +444,9 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                         </div>
                         <span class="manual-hint" id="add-preset-hint">
                             @if($openJobs === 0)
-                                Every one-person job already has a staff member. Housekeeping can still be added with no staff limit.
+                                Every job already has an assigned staff member.
                             @else
-                                Sets their position, department, and access. One-person jobs that already have someone can't be picked. Housekeeping has no staff limit.
+                                Sets their position, department, and access. Jobs that already have someone can't be picked.
                             @endif
                         </span>
                     </div>
@@ -495,7 +496,7 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                             <strong>Access</strong>
                             <span id="add-access-hint">{{ $addPreset ? 'These pages come with the selected job. You can fine-tune the actions below.' : 'Select a job first. Access unlocks with only the pages for that job.' }}</span>
                         </div>
-                        <em id="add-access-count">0 of {{ count($modules) }} pages</em>
+                        <em id="add-access-count">0 of {{ count(array_diff_key($modules, ['housekeeping' => true])) }} pages</em>
                     </div>
                     <div class="staff-module-grid" id="add-modules-grid">
                         @foreach($modules as $key => $mod)
@@ -504,7 +505,7 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                                 $checkedActions = $addOld ? (array) ($addOldModules[$key]['actions'] ?? []) : $mod['default'];
                                 $showForPreset = ! $addPreset || array_key_exists($key, ($presets[$addPreset]['modules'] ?? []));
                             @endphp
-                            <div class="staff-module {{ $moduleOn ? 'is-on' : '' }}" id="add-card-{{ $key }}" data-module-card="{{ $key }}" @if(! $showForPreset) hidden @endif>
+                            <div class="staff-module {{ $moduleOn ? 'is-on' : '' }}" id="add-card-{{ $key }}" data-module-card="{{ $key }}" @if($key === 'housekeeping') data-always-hidden="1" style="display:none !important" @endif @if(! $showForPreset || $key === 'housekeeping') hidden @endif>
                                 <label class="staff-module-head">
                                     <input type="checkbox" name="modules[{{ $key }}][enabled]" value="1" class="add-mod-cb" data-module="{{ $key }}" @checked($moduleOn) @disabled(! $addPreset)>
                                     <span>
@@ -564,6 +565,7 @@ html[data-theme="dark"] .staff-tab-pill.active .unit-filter-count {
                             </button>
                             <ul class="dropdown-menu manual-kind-menu staff-preset-menu">
                                 @foreach($presets as $key => $preset)
+                                    @continue($key === 'housekeeping')
                                     @php $holder = $takenPresets[$key] ?? null; @endphp
                                     <li>
                                         <button type="button" class="dropdown-item perm-preset-btn" data-preset="{{ $key }}"
@@ -840,9 +842,9 @@ function closeAddStaffModal() {
 function updateAddAccessCount() {
     const count = document.getElementById('add-access-count');
     if (!count) return;
-    const visible = Array.from(document.querySelectorAll('#add-staff-modal [data-module-card]')).filter((card) => !card.hidden);
+    const visible = Array.from(document.querySelectorAll('#add-staff-modal [data-module-card]')).filter((card) => !card.hidden && card.dataset.alwaysHidden !== '1');
     const on = visible.filter((card) => card.querySelector('.add-mod-cb')?.checked).length;
-    const total = visible.length || MODULE_KEYS.length;
+    const total = visible.length || MODULE_KEYS.filter((k) => k !== 'housekeeping').length;
     count.textContent = on + ' of ' + total + ' pages';
 }
 function setAddAccessLocked(locked, presetKey = '') {
@@ -861,7 +863,7 @@ function setAddAccessLocked(locked, presetKey = '') {
         const cb = document.querySelector('#add-staff-modal .add-mod-cb[data-module="' + m + '"]');
         if (!card || !cb) return;
         const inJob = !presetMods || Object.prototype.hasOwnProperty.call(presetMods, m);
-        card.hidden = !locked && !inJob;
+        card.hidden = (card.dataset.alwaysHidden === '1') || (!locked && !inJob);
         cb.disabled = locked || !inJob;
         if (locked || !inJob) {
             cb.checked = false;
@@ -885,7 +887,7 @@ function applyAddJobAccess(presetKey) {
         if (!cb || !card) return;
         const actions = presetMods[m];
         const isEnabled = Array.isArray(actions);
-        card.hidden = !isEnabled;
+        card.hidden = (card.dataset.alwaysHidden === '1') || !isEnabled;
         cb.disabled = !isEnabled;
         cb.checked = isEnabled;
         toggleAddModule(m, isEnabled);
@@ -1005,7 +1007,7 @@ function setPermAccessLocked(locked, presetKey = '') {
         const cb = document.querySelector('#perm-modal .perm-mod-cb[data-module="' + m + '"]');
         if (!card || !cb) return;
         const inJob = !presetMods || Object.prototype.hasOwnProperty.call(presetMods, m);
-        card.hidden = !locked && !inJob;
+        card.hidden = (card.dataset.alwaysHidden === '1') || (!locked && !inJob);
         cb.disabled = locked || !inJob;
         if (locked || !inJob) {
             cb.checked = false;

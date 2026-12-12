@@ -1066,8 +1066,6 @@ class StayRequestSections extends StatelessWidget {
       return null;
     }
 
-    final housekeeping = _maps(trip['housekeeping_requests']);
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1139,22 +1137,6 @@ class StayRequestSections extends StatelessWidget {
                         ),
                       ],
                     ],
-                  ),
-                ),
-            ],
-          ),
-        if (housekeeping.isNotEmpty)
-          StayRequestPanel(
-            label: 'Housekeeping requests',
-            children: [
-              for (final req in housekeeping.take(5))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    '${req['service_label'] ?? (req['service_type'] ?? '').toString().replaceAll('_', ' ')}'
-                    ' · ${(req['priority'] ?? 'normal').toString()}'
-                    ' (${(req['status'] ?? 'pending').toString().replaceAll('_', ' ')})',
-                    style: const TextStyle(fontSize: 12, color: ResortTheme.muted, height: 1.35),
                   ),
                 ),
             ],

@@ -1,4 +1,4 @@
-﻿# Puts Talisay Beach Resort online for free from this PC.
+# Puts Talisay Beach Resort online for free from this PC.
 # Starts the guest site (port 8000) and the admin/staff site (port 8001) if they are not running,
 # opens a free Cloudflare tunnel for each, and saves the new public addresses in .env and PUBLIC-ADDRESSES.txt.
 # Free tunnel addresses change every time this script runs.
@@ -31,24 +31,43 @@ $sites = @(
 
 foreach ($site in $sites) {
     $site.Log = Join-Path $logDir "tunnel-$($site.Name).log"
-    Remove-Item -LiteralPath $site.Log -ErrorAction SilentlyContinue
-    Start-Process -FilePath $cloudflared -WindowStyle Hidden -ArgumentList @(
-        'tunnel', '--url', "http://127.0.0.1:$($site.Port)", '--no-autoupdate', '--logfile', "`"$($site.Log)`""
-    )
-}
-
-$deadline = (Get-Date).AddSeconds(90)
-foreach ($site in $sites) {
-    while (-not $site.Url) {
-        if ((Get-Date) -gt $deadline) {
-            throw "The $($site.Name) tunnel did not get an address. Check your internet connection and run this again."
+    $site.OutLog = Join-Path $logDir "tunnel-$($site.Name).out.log"
+    $attempt = 0
+    while (-not $site.Url -and $attempt -lt 6) {
+        $attempt++
+        Remove-Item -LiteralPath $site.Log -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $site.OutLog -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $cloudflared -PassThru -WindowStyle Hidden -RedirectStandardError $site.Log -RedirectStandardOutput $site.OutLog -ArgumentList @(
+            'tunnel', '--url', "http://127.0.0.1:$($site.Port)", '--protocol', 'http2', '--no-autoupdate'
+        )
+        $tryDeadline = (Get-Date).AddSeconds(30)
+        while (-not $site.Url -and (Get-Date) -lt $tryDeadline) {
+            Start-Sleep -Seconds 2
+            if (Test-Path -LiteralPath $site.Log) {
+                $fs = [IO.File]::Open($site.Log, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                try {
+                    $sr = New-Object IO.StreamReader($fs)
+                    $raw = $sr.ReadToEnd()
+                } finally {
+                    $fs.Dispose()
+                }
+                $m = [regex]::Match($raw, 'https://[a-z0-9-]+\.trycloudflare\.com')
+                if ($m.Success) { $site.Url = $m.Value; break }
+                if ($raw -match '429|Tunnelstore request failed') {
+                    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+                    Start-Sleep -Seconds (10 * $attempt)
+                    break
+                }
+            }
         }
-        Start-Sleep -Seconds 2
-        if (Test-Path -LiteralPath $site.Log) {
-            $match = Select-String -LiteralPath $site.Log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' | Select-Object -First 1
-            if ($match) { $site.Url = $match.Matches[0].Value }
+        if (-not $site.Url -and -not $proc.HasExited) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
         }
     }
+    if (-not $site.Url) {
+        throw "The $($site.Name) tunnel did not get an address. Check your internet connection and run this again."
+    }
+    Start-Sleep -Seconds 12
 }
 
 $envFile = Join-Path $root '.env'

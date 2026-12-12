@@ -65,18 +65,18 @@ class WebControllers extends Controller
 
         // Today: who comes in, who leaves, who is here, what came in.
         $recentStays = Booking::query()
-            ->where('status', '!=', Booking::STATUS_CANCELLED)
-            ->whereRaw("$stayDate between ? and ?", [now()->subDays(60)->toDateString(), $today])
+            ->whereNotIn('status', [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED])
+            ->whereRaw("$stayDate between ? and ?", [now()->subDays(365)->toDateString(), $today])
             ->get();
         $arrivals = $recentStays->filter(fn (Booking $b) => $b->arrivalAt()->isToday());
         $departures = $recentStays->filter(fn (Booking $b) => $b->departureAt()->isToday());
         $todayStats = [
             'arrivals' => $arrivals->count(),
-            'arrived' => $arrivals->filter(fn (Booking $b) => in_array($b->status, [Booking::STATUS_CHECKED_IN, ...$done], true))->count(),
+            'arrived' => $arrivals->filter(fn (Booking $b) => in_array($b->listStage(), ['check_in', 'check_out'], true))->count(),
             'departures' => $departures->count(),
-            'departed' => $departures->filter(fn (Booking $b) => in_array($b->status, $done, true))->count(),
+            'departed' => $departures->filter(fn (Booking $b) => $b->listStage() === 'check_out' || $b->stayHasEnded())->count(),
         ];
-        $inHouse = Booking::query()->where('status', Booking::STATUS_CHECKED_IN)->get(['id', 'guests_count']);
+        $inHouse = $recentStays->filter(fn (Booking $b) => $b->listStage() === 'check_in');
         $todayStats['in_house'] = $inHouse->count();
         $todayStats['in_house_guests'] = (int) $inHouse->sum('guests_count');
         $todayStats['new'] = Booking::query()->whereDate('created_at', $today)->count();
@@ -1642,7 +1642,10 @@ class WebControllers extends Controller
         // Payments whose booking was deleted are left out everywhere on this page.
         $base = fn () => Payment::query()->whereHas('booking');
 
-        $query = $base()->with(['booking.user', 'booking.accommodationUnit']);
+        $query = $base()->with([
+            'booking.user' => fn ($q) => $q->withTrashed(),
+            'booking.accommodationUnit' => fn ($q) => $q->withTrashed(),
+        ]);
         $refundsDue = $base()->with('booking')
             ->whereIn('status', ['success', 'refunded'])
             ->whereHas('booking', fn ($bq) => $bq->where('status', Booking::STATUS_CANCELLED))
@@ -1663,7 +1666,8 @@ class WebControllers extends Controller
             $search = $request->search;
             $query->where(function ($q) use ($search) {
                 $q->where('transaction_id', 'like', "%{$search}%")
-                  ->orWhereHas('booking', fn($bq) => $bq->where('reference_no', 'like', "%{$search}%"));
+                  ->orWhereHas('booking', fn($bq) => $bq->where('reference_no', 'like', "%{$search}%")
+                      ->orWhereHas('user', fn($uq) => $uq->withTrashed()->where('name', 'like', "%{$search}%")));
             });
         }
 
@@ -3468,6 +3472,9 @@ class WebControllers extends Controller
                 'max_capacity' => \App\Models\CapacitySchedule::visitorCap(),
             ]);
         }
+
+        SystemSetting::clearMemo();
+        \App\Support\Realtime::bump('bookings', 'payments', 'capacity');
 
         AuditLog::log('settings_updated', null, $previous ?: null, $saved);
 

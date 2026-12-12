@@ -180,6 +180,11 @@ class BookingController extends Controller
             'activity_ids.*'        => 'bail|integer|exists:resort_activities,id',
             'activity_people'       => 'nullable|array|max:12',
             'activity_people.*'     => 'nullable|integer|min:1|max:500',
+            'discount_id'           => 'nullable|integer|exists:discounts,id',
+            'promo_code'            => 'nullable|string|max:40',
+            'discount_id_name'      => 'nullable|string|max:120',
+            'discount_id_number'    => 'nullable|string|max:80',
+            'discount_id_proof'     => 'nullable|image|mimes:jpg,jpeg,png,webp|max:8192',
             'payment_method'        => PaymentMethod::methodRule(false),
         ] + PaymentMethod::extraRules($request->input('payment_method'), false), [
             'booking_date.after'             => 'Online reservations must be booked at least 1 day in advance. The earliest available check-in date is tomorrow ('.now()->addDay()->format('m/d/Y').').',
@@ -200,26 +205,69 @@ class BookingController extends Controller
 
         $unit = AccommodationUnit::findOrFail($request->accommodation_unit_id);
 
+        // Validate optional discount (ID proof or promo code) identically to the web portal.
+        $discountId = null;
+        $discountIdName = null;
+        $discountIdNumber = null;
+        $discountIdProofPath = null;
+        $rawDiscountId = $request->input('discount_id');
+        $rawPromoCode = trim((string) $request->input('promo_code', ''));
+
+        if ($rawDiscountId || $rawPromoCode !== '') {
+            $discount = $rawDiscountId
+                ? \App\Models\Discount::query()->where('is_active', true)->find($rawDiscountId)
+                : \App\Models\Discount::query()->where('is_active', true)->whereRaw('UPPER(code) = ?', [strtoupper($rawPromoCode)])->first();
+
+            if (! $discount || ! $discount->isCurrentlyValid()) {
+                return response()->json([
+                    'message' => 'The selected discount or promo code is not active.',
+                    'errors' => ['discount_id' => ['The selected discount or promo code is not active.']],
+                ], 422);
+            }
+            if ($discount->code && strtoupper($rawPromoCode) !== strtoupper($discount->code)) {
+                return response()->json([
+                    'message' => 'Please enter the exact promo code for '.$discount->name.'.',
+                    'errors' => ['promo_code' => ['Please enter the exact promo code for '.$discount->name.'.']],
+                ], 422);
+            }
+            if ($discount->requires_id) {
+                $discountIdName = trim((string) $request->input('discount_id_name', ''));
+                $discountIdNumber = trim((string) $request->input('discount_id_number', ''));
+                if ($discountIdName === '' || $discountIdNumber === '' || ! $request->hasFile('discount_id_proof')) {
+                    return response()->json([
+                        'message' => $discount->name.' requires your ID holder name, ID number, and a clear photo of your valid ID.',
+                        'errors' => ['discount_id_proof' => [$discount->name.' requires your ID holder name, ID number, and a clear photo of your valid ID.']],
+                    ], 422);
+                }
+                $discountIdProofPath = $request->file('discount_id_proof')->store('discount-proofs', 'public');
+            }
+            $discountId = $discount->id;
+        }
+
         try {
             $booking = $this->bookings->createRegular([
-                'unit'             => $unit,
-                'check_in'         => $request->booking_date,
-                'check_out'        => $request->check_out_date,
-                'stay_type'        => $request->input('stay_type', 'night'),
-                'hours_count'      => $request->input('hours_count'),
-                'hour_start'       => $request->input('hour_start'),
-                'guests_count'     => $request->guests_count,
-                'adults'           => $request->input('adults'),
-                'children'         => $request->input('children'),
-                'user_id'          => $user->id,
-                'special_requests' => $request->special_requests,
-                'activity_ids'     => $request->input('activity_ids', []),
-                'activity_people'  => $request->input('activity_people', []),
-                'payment_method'   => $request->input('payment_method', 'gcash'),
-                'payment_plan'     => $request->input('payment_plan', 'full'),
-                'gcash_method'     => $request->input('gcash_method', 'receipt'),
-                'card_last_four'   => PaymentMethod::isCard($request->input('payment_method')) ? $request->input('card_last_four') : null,
-                'booking_source'   => 'online',
+                'unit'                    => $unit,
+                'check_in'                => $request->booking_date,
+                'check_out'               => $request->check_out_date,
+                'stay_type'               => $request->input('stay_type', 'night'),
+                'hours_count'             => $request->input('hours_count'),
+                'hour_start'              => $request->input('hour_start'),
+                'guests_count'            => $request->guests_count,
+                'adults'                  => $request->input('adults'),
+                'children'                => $request->input('children'),
+                'user_id'                 => $user->id,
+                'special_requests'        => $request->special_requests,
+                'activity_ids'            => $request->input('activity_ids', []),
+                'activity_people'         => $request->input('activity_people', []),
+                'discount_id'             => $discountId,
+                'discount_holder_name'    => $discountIdName,
+                'discount_id_number'      => $discountIdNumber,
+                'discount_proof_path'     => $discountIdProofPath,
+                'payment_method'          => $request->input('payment_method', 'gcash'),
+                'payment_plan'            => $request->input('payment_plan', 'full'),
+                'gcash_method'            => $request->input('gcash_method', 'receipt'),
+                'card_last_four'          => PaymentMethod::isCard($request->input('payment_method')) ? $request->input('card_last_four') : null,
+                'booking_source'          => 'online',
             ]);
         } catch (BookingConflictException $e) {
             return response()->json(['error' => $e->getMessage()], 409);
@@ -363,9 +411,11 @@ class BookingController extends Controller
                 },
             ],
             'modification_notes' => 'nullable|string|max:500',
+            'payment_timing' => 'nullable|in:pay_now,pay_later',
         ]);
 
         $newUnit = AccommodationUnit::findOrFail($request->new_accommodation_unit_id);
+        $paymentTiming = $request->input('payment_timing');
 
         try {
             $result = $this->bookings->changeUnit($booking, $newUnit, $request->modification_notes);
@@ -375,24 +425,44 @@ class BookingController extends Controller
             return response()->json(['error' => $e->getMessage()], 409);
         }
 
+        if ($priceDiff > 0 && $paymentTiming === 'pay_later') {
+            $pendingPayment = $booking->payment()->first();
+            if ($pendingPayment && $pendingPayment->status === 'pending') {
+                $meta = $pendingPayment->metadata ?? [];
+                $meta['payment_timing'] = 'pay_later';
+                $meta['chosen_at_checkout'] = now()->toDateTimeString();
+                $pendingPayment->update([
+                    'gateway' => 'cash',
+                    'payment_channel' => 'cash',
+                    'is_cash_on_arrival' => true,
+                    'metadata' => $meta,
+                ]);
+            }
+        }
+
         NotificationModel::notifyUser(
             $booking->user_id,
             'booking',
             'Reservation Modified',
-            "Your booking {$booking->reference_no} has been switched to {$newUnit->unit_number}.",
+            "Your booking {$booking->reference_no} has been switched to {$newUnit->unit_number}."
+                .($priceDiff > 0 && $paymentTiming === 'pay_later' ? ' Pay Later selected — settle the balance at the front desk upon arrival.' : ''),
             ['booking_id' => $booking->id]
         );
         NotificationModel::notifyAdminsAndStaff(
             'booking',
             'Booking Modified by Guest',
-            $request->user()->name . " switched booking {$booking->reference_no} to {$newUnit->unit_number}.",
+            $request->user()->name . " switched booking {$booking->reference_no} to {$newUnit->unit_number}."
+                .($priceDiff > 0 && $paymentTiming === 'pay_later' ? ' (Pay Later at resort)' : ''),
             ['booking_id' => $booking->id]
         );
 
         return response()->json([
             'booking' => $booking->load(['accommodationUnit', 'payment']),
             'price_diff' => $priceDiff,
-            'message' => "Booking changed to {$newUnit->unit_number}.",
+            'payment_timing' => $paymentTiming ?: ($priceDiff > 0 ? 'pay_now' : null),
+            'message' => $priceDiff > 0 && $paymentTiming === 'pay_later'
+                ? "Booking changed to {$newUnit->unit_number}. Pay Later selected — settle the balance at the resort front desk."
+                : "Booking changed to {$newUnit->unit_number}.",
         ]);
     }
 

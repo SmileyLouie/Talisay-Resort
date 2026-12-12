@@ -4,8 +4,9 @@ import 'package:talisay_housekeeping/theme.dart';
 import 'package:talisay_housekeeping/widgets.dart';
 
 class MapScreen extends StatefulWidget {
-  const MapScreen({super.key, required this.api});
+  const MapScreen({super.key, required this.api, this.refreshSignal});
   final HousekeepingApi api;
+  final ValueNotifier<int>? refreshSignal;
 
   @override
   State<MapScreen> createState() => _MapScreenState();
@@ -24,10 +25,18 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_load);
     _load();
   }
 
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_load);
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -37,11 +46,24 @@ class _MapScreenState extends State<MapScreen> {
         q: _query.isEmpty ? null : _query,
         status: _status.isEmpty ? null : _status,
       );
+      if (!mounted) return;
+      final units = (data['units'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final selectedId = _selected?['id'];
+      Map<String, dynamic>? nextSelected;
+      if (selectedId != null) {
+        for (final u in units) {
+          if (u['id'] == selectedId) {
+            nextSelected = u;
+            break;
+          }
+        }
+      }
       setState(() {
-        _units = (data['units'] as List? ?? [])
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+        _units = units;
+        _selected = nextSelected;
         _facilities = (data['facilities'] as List? ?? [])
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
@@ -52,11 +74,13 @@ class _MapScreenState extends State<MapScreen> {
         _loading = false;
       });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.message;
         _loading = false;
       });
     } catch (_) {
+      if (!mounted) return;
       setState(() {
         _error = 'Could not load map.';
         _loading = false;

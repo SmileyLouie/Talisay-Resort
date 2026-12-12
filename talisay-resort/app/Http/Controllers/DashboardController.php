@@ -51,7 +51,7 @@ class DashboardController extends WebControllers
             $data['bookingStats'] = [
                 'today_count'   => Booking::whereDate('booking_date', $today)->count(),
                 'pending_count' => Booking::where('status', 'pending')->count(),
-                'checked_in'    => Booking::where('status', 'checked_in')->count(),
+                'checked_in'    => Booking::listStage('check_in')->count(),
                 'total_guests'  => Booking::whereDate('booking_date', $today)->sum('guests_count'),
             ];
 
@@ -85,7 +85,7 @@ class DashboardController extends WebControllers
             $data['unitStats'] = [
                 'total'     => AccommodationUnit::count(),
                 'available' => AccommodationUnit::where('is_available', true)->count(),
-                'occupied'  => AccommodationUnit::whereHas('bookings', fn($q) => $q->where('status', 'checked_in'))->count(),
+                'occupied'  => AccommodationUnit::whereHas('bookings', fn($q) => $q->listStage('check_in'))->count(),
             ];
         }
 

@@ -4,10 +4,20 @@ import 'package:talisay_housekeeping/theme.dart';
 import 'package:talisay_housekeeping/widgets.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key, required this.api, required this.onOpenTasks});
+  const DashboardScreen({
+    super.key,
+    required this.api,
+    required this.onOpenTasks,
+    this.onOpenMap,
+    this.onOpenRequests,
+    this.refreshSignal,
+  });
 
   final HousekeepingApi api;
   final VoidCallback onOpenTasks;
+  final VoidCallback? onOpenMap;
+  final VoidCallback? onOpenRequests;
+  final ValueNotifier<int>? refreshSignal;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -21,26 +31,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_load);
     _load();
   }
 
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_load);
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final data = await widget.api.dashboard();
+      if (!mounted) return;
       setState(() {
         _stats = Map<String, dynamic>.from(data['stats'] as Map? ?? {});
         _loading = false;
       });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.message;
         _loading = false;
       });
     } catch (_) {
+      if (!mounted) return;
       setState(() {
         _error = 'Could not load dashboard.';
         _loading = false;
@@ -68,14 +89,66 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          Text(
-            'Welcome back, ${widget.api.displayName.split(' ').first}',
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: HkTheme.navyDeep),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            widget.api.position,
-            style: const TextStyle(color: HkTheme.muted, fontWeight: FontWeight.w600),
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [HkTheme.navyDeep, HkTheme.azure],
+              ),
+              boxShadow: const [BoxShadow(color: Color(0x22082F49), blurRadius: 18, offset: Offset(0, 8))],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Welcome back, ${widget.api.displayName.split(' ').first}',
+                  style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: Colors.white),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${widget.api.position}${widget.api.staffId.isNotEmpty ? ' · ${widget.api.staffId}' : ''}',
+                  style: const TextStyle(color: Color(0xFFBAE6FD), fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: HkTheme.navyDeep),
+                        onPressed: widget.onOpenTasks,
+                        icon: const Icon(Icons.checklist_rounded, size: 18),
+                        label: const Text('Tasks', style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                    if (widget.onOpenMap != null) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Color(0x66FFFFFF))),
+                          onPressed: widget.onOpenMap,
+                          icon: const Icon(Icons.map_outlined, size: 18),
+                          label: const Text('Map'),
+                        ),
+                      ),
+                    ],
+                    if (widget.onOpenRequests != null) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Color(0x66FFFFFF))),
+                          onPressed: widget.onOpenRequests,
+                          icon: const Icon(Icons.notifications_none_rounded, size: 18),
+                          label: const Text('Requests'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 18),
           const SectionLabel('Floor status'),

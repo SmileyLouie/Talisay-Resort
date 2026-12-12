@@ -678,7 +678,6 @@
                     <thead>
                         <tr>
                             <th>{{ __('Discount') }}</th>
-                            <th>{{ __('Code') }}</th>
                             <th>{{ __('Rate / Amount') }}</th>
                             <th>{{ __('Applies to') }}</th>
                             <th>{{ __('Validity') }}</th>
@@ -698,11 +697,13 @@
                                         <div class="text-[11px] text-slate-500">{{ \Illuminate\Support\Str::limit($row->description, 70) }}</div>
                                     @endif
                                 </td>
-                                <td>{!! $row->code ? '<code class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-bold">'.e($row->code).'</code>' : '<span class="text-slate-400">—</span>' !!}</td>
                                 <td>
                                     <strong class="text-emerald-700">{{ $row->formattedValue() }}</strong>
-                                    @if((float) $row->min_amount > 0)
-                                        <div class="text-[11px] text-slate-500">{{ __('Min') }} ₱{{ number_format((float) $row->min_amount, 2) }}</div>
+                                    @if($row->max_bookings && (int) $row->max_bookings > 0)
+                                        @php $usedDiscCount = $row->usedBookingsCount(); @endphp
+                                        <div class="text-[11px] {{ $usedDiscCount >= (int) $row->max_bookings ? 'text-rose-600 font-semibold' : 'text-slate-500' }}">
+                                            {{ $usedDiscCount }} / {{ (int) $row->max_bookings }} {{ __('bookings') }}
+                                        </div>
                                     @endif
                                 </td>
                                 <td>{{ $row->appliesToLabel() }}</td>
@@ -726,7 +727,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="7" class="text-slate-400">{{ __('Nothing saved here yet. Use Add discount to create one.') }}</td>
+                                <td colspan="6" class="text-slate-400">{{ __('Nothing saved here yet. Use Add discount to create one.') }}</td>
                             </tr>
                         @endforelse
                     </tbody>

@@ -55,7 +55,10 @@ class HousekeepingService
                 ->whereIn('status', ['completed', 'inspection_required', 'approved'])->count(),
             'urgent_requests' => (clone $requests)->where('priority', 'urgent')->whereNotIn('status', ['completed', 'cancelled'])->count(),
             'my_open_tasks' => $viewer
-                ? HousekeepingTask::where('assigned_to', $viewer->id)->whereNotIn('status', ['approved', 'rejected'])->count()
+                ? HousekeepingTask::query()
+                    ->when(! $viewer->isAdmin(), fn ($q) => $q->where(fn ($sub) => $sub->where('assigned_to', $viewer->id)->orWhereNull('assigned_to')))
+                    ->whereNotIn('status', ['completed', 'inspection_required', 'approved', 'rejected'])
+                    ->count()
                 : 0,
             'daily_activity' => HousekeepingTaskHistory::whereDate('created_at', today())->count(),
         ];
@@ -427,6 +430,9 @@ class HousekeepingService
 
         return DB::transaction(function () use ($task, $status, $actor, $notes, $photos, $from) {
             $attrs = ['status' => $status];
+            if (! $task->assigned_to && in_array($status, ['accepted', 'in_progress', 'completed'], true)) {
+                $attrs['assigned_to'] = $actor->id;
+            }
             if ($status === 'accepted') {
                 $attrs['accepted_at'] = now();
             }

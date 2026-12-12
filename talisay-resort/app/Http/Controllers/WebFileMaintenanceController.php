@@ -467,32 +467,35 @@ class WebFileMaintenanceController extends Controller
 
         if ($section === 'discounts') {
             $codeInput = strtoupper(trim((string) $request->input('code', '')));
+            $rawName = trim((string) $request->input('name', ''));
+            if ($rawName === '__custom__') {
+                $rawName = trim((string) $request->input('custom_name', ''));
+            }
             $request->merge([
-                'name' => trim((string) $request->input('name')),
+                'name' => $rawName,
                 'code' => $codeInput !== '' ? $codeInput : null,
             ]);
             $codeRule = Rule::unique('discounts', 'code');
             if ($row) {
                 $codeRule->ignore($row->id);
             }
-            $allowedNames = Discount::standardNames();
-            if ($row && ! in_array($row->name, $allowedNames, true)) {
-                $allowedNames[] = $row->name;
-            }
             $data = $request->validate([
-                'name'        => ['required', 'string', Rule::in($allowedNames)],
+                'name'        => ['required', 'string', 'min:2', 'max:120'],
                 'code'        => ['nullable', 'string', 'max:40', 'alpha_dash', $codeRule],
                 'type'        => 'required|in:percent,fixed',
                 'value'       => ['required', 'numeric', 'min:0.01', $request->input('type') === 'percent' ? 'max:100' : 'max:1000000'],
-                'applies_to'  => 'required|in:all,room,cottage,activity',
-                'min_amount'  => 'nullable|numeric|min:0|max:10000000',
-                'valid_from'  => 'nullable|date',
-                'valid_until' => 'nullable|date|after_or_equal:valid_from',
-                'requires_id' => 'nullable|boolean',
-                'description' => 'nullable|string|max:500',
-                'is_active'   => 'nullable|boolean',
+                'applies_to'   => 'required|in:all,room,cottage,activity',
+                'min_amount'   => 'nullable|numeric|min:0|max:10000000',
+                'max_bookings' => 'nullable|integer|min:0|max:100000',
+                'valid_from'   => 'nullable|date',
+                'valid_until'  => 'nullable|date|after_or_equal:valid_from',
+                'requires_id'  => 'nullable|boolean',
+                'description'  => 'nullable|string|max:500',
+                'is_active'    => 'nullable|boolean',
             ]);
             $data['min_amount'] = (float) ($data['min_amount'] ?? 0);
+            $maxBookingsRaw = $data['max_bookings'] ?? null;
+            $data['max_bookings'] = ($maxBookingsRaw !== null && (int) $maxBookingsRaw > 0) ? (int) $maxBookingsRaw : null;
             $data['requires_id'] = $request->boolean('requires_id');
             $data['is_active'] = $request->boolean('is_active', true);
 
