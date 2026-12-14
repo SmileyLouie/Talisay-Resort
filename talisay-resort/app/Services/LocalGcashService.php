@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AuditLog;
 use App\Models\Booking;
 use App\Models\NotificationModel;
 use App\Models\Payment;
@@ -176,7 +177,7 @@ class LocalGcashService
 
         $meta = $payer->metadata ?? [];
         unset($meta['proof_rejected_reason'], $meta['proof_rejected_at']);
-        $meta['proof_status'] = 'approved';
+        $meta['proof_status'] = 'submitted';
         $meta['proof_submitted_at'] = $paidAt->toIso8601String();
         $meta['amount_sent'] = round($amount, 2);
         $meta['gcash_qr'] = [
@@ -188,7 +189,7 @@ class LocalGcashService
             'merchant_name' => $account['name'] ?: PaymentMethod::DEFAULT_GCASH_NAME,
             'merchant_number' => $account['number'] ?: PaymentMethod::DEFAULT_GCASH_NUMBER,
             'paid_at' => $paidAt->toIso8601String(),
-            'auto_verified' => true,
+            'auto_verified' => false,
         ];
 
         $updates = [
@@ -203,31 +204,34 @@ class LocalGcashService
         }
         $payer->update($updates);
 
-        $approved = app(BookingService::class)->approvePayment($payer->fresh());
-        $approved->loadMissing('booking.accommodationUnit', 'booking.user');
+        $submitted = $payer->fresh(['booking.accommodationUnit', 'booking.user']);
+        AuditLog::log('gcash_qr_submitted_for_approval', $submitted, null, [
+            'reference_no' => $reference,
+            'amount' => round($amount, 2),
+        ]);
 
-        $refList = implode(', ', $approved->metadata['group_refs'] ?? [$approved->booking->reference_no]);
-        if ($approved->booking?->user_id) {
+        $refList = implode(', ', $submitted->metadata['group_refs'] ?? [$submitted->booking->reference_no]);
+        if ($submitted->booking?->user_id) {
             NotificationModel::notifyUser(
-                $approved->booking->user_id,
+                $submitted->booking->user_id,
                 'payment',
-                'GCash Payment Confirmed',
-                "Your GCash payment of ₱".number_format($amount, 2)." (Ref. No. {$reference}) for {$refList} is confirmed.",
-                ['booking_id' => $approved->booking_id, 'payment_id' => $approved->id, 'reference_no' => $reference]
+                'GCash Payment Submitted',
+                "Your GCash payment of ₱".number_format($amount, 2)." (Ref. No. {$reference}) for {$refList} has been submitted and is waiting for Admin/Staff approval.",
+                ['booking_id' => $submitted->booking_id, 'payment_id' => $submitted->id, 'reference_no' => $reference]
             );
         }
 
         NotificationModel::notifyAdminsAndStaff(
             'payment',
-            'GCash QR Payment Received',
-            "{$guestName} paid ₱".number_format($amount, 2)." via GCash QR (Ref. No. {$reference}) for {$refList}.",
-            ['booking_id' => $approved->booking_id, 'payment_id' => $approved->id, 'reference_no' => $reference]
+            'GCash QR Payment Needs Approval',
+            "{$guestName} submitted ₱".number_format($amount, 2)." via GCash QR (Ref. No. {$reference}) for {$refList}. Waiting for your approval.",
+            ['booking_id' => $submitted->booking_id, 'payment_id' => $submitted->id, 'reference_no' => $reference]
         );
 
         Realtime::bumpPayments();
         Realtime::bumpBookings();
 
-        return $approved;
+        return $submitted;
     }
 
     /**

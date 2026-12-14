@@ -699,8 +699,8 @@ class WebTouristPortalController extends WebControllers
             if ($booking->booking_type === 'special_resort') {
                 throw new InvalidBookingTransitionException('Extra rooms cannot be added to a full-resort exclusive booking.');
             }
-            if (! in_array($booking->status, [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
-                throw new InvalidBookingTransitionException('Pay for this reservation first, then you can add another room.');
+            if (! in_array($booking->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
+                throw new InvalidBookingTransitionException('This reservation can no longer add extra rooms.');
             }
             $addUnits = AccommodationUnit::whereIn('id', $addUnitIds)->get()->keyBy('id');
             if ($addUnits->count() !== count($addUnitIds)) {

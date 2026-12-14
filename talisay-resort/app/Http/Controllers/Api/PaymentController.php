@@ -167,11 +167,15 @@ class PaymentController extends Controller
         $payment = $intent ? Payment::where('transaction_id', $intent->id)->first() : null;
 
         if ($payment && $event->type === 'payment_intent.succeeded') {
-            $payment->update(['status' => 'success']);
-            if ($payment->booking && $payment->booking->status === Booking::STATUS_PENDING) {
-                $payment->booking->update(['status' => Booking::STATUS_PAID]);
-            }
-            AuditLog::log('payment_completed', $payment);
+            $meta = $payment->metadata ?? [];
+            $meta['proof_status'] = 'submitted';
+            $meta['proof_submitted_at'] = now()->toIso8601String();
+            $meta['stripe_succeeded'] = true;
+            $payment->update([
+                'status' => 'pending',
+                'metadata' => $meta,
+            ]);
+            AuditLog::log('payment_submitted_for_approval', $payment);
             broadcast(new PaymentReceived($payment));
         } elseif ($payment && $event->type === 'payment_intent.payment_failed') {
             $payment->update(['status' => 'failed']);

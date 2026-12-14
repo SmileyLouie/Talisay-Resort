@@ -120,9 +120,9 @@ $summary = @(
     "Admin / staff site:   $($sites[1].Url)",
     "Mobile API (guest):   $($sites[0].Url)",
     "Mobile LAN fallback:  http://${lanIp}:8000",
-    "Database:             SQLite (same as website — rooms, bookings, users, payments)",
+    "Database:             SQLite (same as website - rooms, bookings, users, payments)",
     '',
-    'Phone apps: Account/Settings → Server address → paste the Mobile API URL if needed.',
+    'Phone apps: Account/Settings -> Server address -> paste the Mobile API URL if needed.',
     '',
     "Started $(Get-Date -Format 'MMM d, yyyy h:mm tt'). These free addresses change when the PC restarts",
     'or when start-public.ps1 runs again. Keep this PC on and connected for the sites to stay up.'

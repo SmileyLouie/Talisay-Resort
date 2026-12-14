@@ -51,18 +51,12 @@ class BookingExtensionService
             throw new InvalidBookingTransitionException('This booking has no assigned room or cottage to extend.');
         }
 
-        $allowed = [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN];
-        if (BookingRules::extensionAllowPendingPayment()) {
-            $allowed[] = Booking::STATUS_PENDING;
-        }
+        $allowed = [Booking::STATUS_PENDING, Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN];
         if (! in_array($booking->status, $allowed, true)) {
-            throw new InvalidBookingTransitionException('Only confirmed active stays can be extended.');
+            throw new InvalidBookingTransitionException('Only active or pending stays can be extended.');
         }
 
         $payment = $booking->payment;
-        if ($payment && $payment->status === 'pending' && ! BookingRules::extensionAllowPendingPayment()) {
-            throw new InvalidBookingTransitionException('Finish the original payment before requesting an extension.');
-        }
         if ($payment && in_array($payment->status, ['success', 'refunded'], true)
             && $booking->balanceDue() > 0
             && ! BookingRules::extensionAllowPartial()) {

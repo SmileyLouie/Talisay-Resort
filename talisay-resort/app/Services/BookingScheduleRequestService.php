@@ -50,12 +50,9 @@ class BookingScheduleRequestService
             throw new InvalidBookingTransitionException('This booking has no assigned room or cottage.');
         }
 
-        $allowed = [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN];
-        if (BookingRules::scheduleAllowPendingPayment()) {
-            $allowed[] = Booking::STATUS_PENDING;
-        }
+        $allowed = [Booking::STATUS_PENDING, Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN];
         if (! in_array($booking->status, $allowed, true)) {
-            throw new InvalidBookingTransitionException('Only confirmed active stays can request schedule changes.');
+            throw new InvalidBookingTransitionException('Only active or pending stays can request schedule changes.');
         }
 
         if ($type === BookingScheduleRequest::TYPE_EARLY_CHECK_IN) {

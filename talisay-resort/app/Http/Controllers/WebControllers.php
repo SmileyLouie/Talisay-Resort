@@ -120,7 +120,7 @@ class WebControllers extends Controller
         $balanceDueCount = $owing->count();
         $balanceDueTotal = round($owing->sum(fn (Booking $b) => $b->balanceDue()), 2);
 
-        $recentBookings = Booking::with(['user', 'accommodationUnit', 'payment'])
+        $recentBookings = Booking::with(['user', 'accommodationUnit', 'payment', 'activities'])
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->take(5)
@@ -129,6 +129,139 @@ class WebControllers extends Controller
         $paymentMethodIcons = PaymentMethod::ready()
             ? PaymentMethod::query()->pluck('icon', 'code')
             : collect();
+
+        $payStatusLabels = [
+            'pending'  => __('Pending'),
+            'success'  => __('Paid'),
+            'failed'   => __('Failed'),
+            'refunded' => __('Refunded'),
+        ];
+
+        $dashboardBookingDetails = [];
+        foreach ($recentBookings as $b) {
+            $hourIn = $hourOut = null;
+            if ($b->isHourly() && $b->hour_start) {
+                [$hourIn, $hourOut] = $b->stayWindow();
+            }
+            $pay = $b->payment;
+            $balanceDue = round((float) $b->balanceDue(), 2);
+            $amountReceived = round((float) $b->amountReceived(), 2);
+            $payStateLabel = '—';
+            $payStateClass = 'pending';
+            if ($pay) {
+                if ($pay->refundState() === 'due') {
+                    $payStateLabel = __('Refund due');
+                    $payStateClass = 'pending';
+                } elseif ($pay->status === 'success' && $balanceDue > 0) {
+                    $payStateLabel = __('Partially paid');
+                    $payStateClass = 'partial';
+                } elseif ($pay->status === 'pending' && $pay->is_cash_on_arrival && $b->status !== Booking::STATUS_CANCELLED) {
+                    $payStateLabel = __('Pay at arrival');
+                    $payStateClass = 'pending';
+                } else {
+                    $payStateLabel = $payStatusLabels[$pay->status] ?? ucfirst((string) $pay->status);
+                    $payStateClass = (string) $pay->status;
+                }
+            }
+            $payMeta = is_array($pay?->metadata) ? $pay->metadata : [];
+            $durationLabel = $b->isHourly()
+                ? ((int) ($b->hours_count ?: 1) . ' ' . ((int) ($b->hours_count ?: 1) === 1 ? 'hour' : 'hours'))
+                : ((int) ($b->nights_count ?: 1) . ' ' . ((int) ($b->nights_count ?: 1) === 1 ? 'night' : 'nights'));
+
+            $dashboardBookingDetails[(string) $b->id] = [
+                'id'               => $b->id,
+                'ref'              => (string) $b->reference_no,
+                'status_stage'     => (string) $b->listStage(),
+                'status_label'     => (string) __($b->listStageLabel()),
+                'stay_type'        => $b->isSpecialResort() ? __('Exclusive') : ($b->isHourly() ? __('Hourly') : __('Nightly')),
+                'booking_source'   => ucfirst((string) ($b->booking_source ?: 'online')),
+                'created_at'       => ph_date($b->created_at, 'm/d/Y g:i A'),
+                'check_in'         => ph_date($hourIn ?? $b->checkInDate(), 'm/d/Y'),
+                'check_out'        => ph_date($hourOut ?? $b->checkOutDate(), 'm/d/Y'),
+                'time_range'       => ($hourIn && $hourOut) ? (ph_date($hourIn, 'g:i A') . ' - ' . ph_date($hourOut, 'g:i A')) : null,
+                'duration_label'   => $durationLabel,
+                'is_special'       => $b->isSpecialResort(),
+                'unit_id'          => $b->accommodation_unit_id ? (string) $b->accommodation_unit_id : null,
+                'unit_name'        => $b->isSpecialResort() ? __('Full resort') : (string) ($b->accommodationUnit->unit_number ?? '—'),
+                'unit_variant'     => $b->isSpecialResort() ? __('Exclusive full resort') : (string) ($b->accommodationUnit->variant_label ?? '—'),
+                'guest_name'       => (string) ($b->guest_name ?: ($b->user->name ?? '—')),
+                'guest_email'      => (string) ($b->user->email ?? '—'),
+                'guest_contact'    => (string) ($b->guest_contact ?: ($b->user->phone ?? '—')),
+                'guests_count'     => (int) ($b->guests_count ?? 1),
+                'adults'           => (int) ($b->adults ?? 0),
+                'children'         => (int) ($b->children ?? 0),
+                'special_requests' => (string) ($b->special_requests ?? ''),
+                'activities'       => $b->activities->map(fn ($act) => [
+                    'title'  => (string) ($act->title ?? $act->activity_name ?? 'Activity'),
+                    'amount' => round((float) ($act->total_price ?? $act->price ?? 0), 2),
+                ])->values()->all(),
+                'total_amount'     => round((float) $b->total_amount, 2),
+                'discount_name'    => (string) ($b->discount_name ?? ''),
+                'discount_amount'  => round((float) ($b->discount_amount ?? 0), 2),
+                'tax_amount'       => round((float) ($b->tax_amount ?? 0), 2),
+                'amount_paid'      => $amountReceived,
+                'balance_due'      => $balanceDue,
+                'payment_exists'   => (bool) $pay,
+                'payment_method'   => $pay ? (string) ($paymentMethodNames[$pay->gateway] ?? \Illuminate\Support\Str::headline((string) $pay->gateway)) : '—',
+                'payment_status'   => $payStateLabel,
+                'payment_class'    => $payStateClass,
+                'payment_plan'     => ! empty($payMeta['is_downpayment']) ? __('Downpayment') : __('Full payment'),
+                'payment_ref'      => (string) ($pay?->guestReference() ?: ($pay?->transaction_id ?? '')),
+                'payment_proof'    => $pay?->proofUrl(),
+                'payment_url'      => $pay ? route('payments.show', $pay) : route('payments.index'),
+                'booking_url'      => route('bookings.index', ['search' => $b->reference_no]),
+            ];
+        }
+
+        $recentUnitIds = $recentBookings->pluck('accommodation_unit_id')->filter()->unique()->values();
+        $dashboardUnitDetails = [];
+        if ($recentUnitIds->isNotEmpty()) {
+            $unitsById = AccommodationUnit::query()->whereIn('id', $recentUnitIds)->get()->keyBy('id');
+            $unitBookingsMap = Booking::query()
+                ->whereIn('accommodation_unit_id', $recentUnitIds)
+                ->whereNotIn('status', [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED])
+                ->orderBy('check_in_date')
+                ->orderBy('id')
+                ->get()
+                ->groupBy('accommodation_unit_id');
+
+            foreach ($unitsById as $unitId => $unit) {
+                $unitBookings = ($unitBookingsMap[$unitId] ?? collect())->map(function (Booking $ub) {
+                    $hIn = $hOut = null;
+                    if ($ub->isHourly() && $ub->hour_start) {
+                        [$hIn, $hOut] = $ub->stayWindow();
+                    }
+
+                    return [
+                        'ref'          => (string) $ub->reference_no,
+                        'guest_name'   => (string) ($ub->guest_name ?: '—'),
+                        'check_in'     => ph_date($hIn ?? $ub->checkInDate(), 'm/d/Y'),
+                        'check_out'    => ph_date($hOut ?? $ub->checkOutDate(), 'm/d/Y'),
+                        'time_range'   => ($hIn && $hOut) ? (ph_date($hIn, 'g:i A') . ' - ' . ph_date($hOut, 'g:i A')) : null,
+                        'stay_type'    => $ub->isHourly() ? __('Hourly') : __('Nightly'),
+                        'guests_count' => (int) ($ub->guests_count ?? 1),
+                        'status_stage' => (string) $ub->listStage(),
+                        'status_label' => (string) __($ub->listStageLabel()),
+                        'total_amount' => round((float) $ub->total_amount, 2),
+                        'booking_url'  => route('bookings.index', ['search' => $ub->reference_no]),
+                    ];
+                })->values()->all();
+
+                $dashboardUnitDetails[(string) $unitId] = [
+                    'id'              => $unit->id,
+                    'unit_number'     => (string) $unit->unit_number,
+                    'unit_type'       => $unit->unit_type === 'cottage' ? __('Cottage') : __('Room'),
+                    'variant_label'   => (string) ($unit->variant_label ?: '—'),
+                    'status_label'    => (string) $unit->statusLabel(),
+                    'price_per_night' => round((float) $unit->price_per_night, 2),
+                    'hourly_rate'     => $unit->allowsHourly() ? round((float) $unit->hourlyRate(), 2) : null,
+                    'max_occupancy'   => (int) ($unit->max_occupancy ?? 0),
+                    'amenities'       => is_array($unit->amenities) ? array_values($unit->amenities) : [],
+                    'manage_url'      => route($unit->unit_type === 'cottage' ? 'accommodations.cottages' : 'accommodations.index', ['unit' => $unit->id]),
+                    'bookings'        => $unitBookings,
+                ];
+            }
+        }
 
         $occupancyData = collect(range(0, 6))->map(function (int $ahead) use ($totalUnits) {
             $day = now()->addDays($ahead);
@@ -184,6 +317,7 @@ class WebControllers extends Controller
             'monthlyRevenue', 'lastMonthRevenue', 'toVerifyCount', 'toVerifyTotal',
             'balanceDueCount', 'balanceDueTotal',
             'recentBookings', 'paymentMethodNames', 'paymentMethodIcons',
+            'dashboardBookingDetails', 'dashboardUnitDetails',
             'occupancyData', 'revenueTrends', 'unitChart', 'sentimentData',
             'reviewCount'
         ));

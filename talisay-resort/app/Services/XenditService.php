@@ -555,26 +555,47 @@ class XenditService
         $paidAmount = round((float) ($xendit['paid_amount'] ?? $payment->amount), 2);
         $channel = (string) ($xendit['channel'] ?? '');
 
-        try {
-            $payment = $this->bookings->approvePayment($payment);
-        } catch (InvalidBookingTransitionException $e) {
-            Log::warning('Xendit payment '.$payment->id.' was paid but could not be approved: '.$e->getMessage());
+        $meta = $payment->metadata ?? [];
+        $meta['proof_status'] = 'submitted';
+        $meta['proof_submitted_at'] = now()->toIso8601String();
+        $meta['amount_sent'] = $paidAmount;
+        $meta['xendit'] = array_merge($xendit, ['awaiting_staff_approval' => true]);
 
-            return $payment->fresh();
-        }
+        $payment->update([
+            'status' => 'pending',
+            'metadata' => $meta,
+        ]);
 
         $this->debitPracticeWallet($payment, $paidAmount);
 
-        AuditLog::log('xendit_payment_confirmed', $payment, null, [
+        AuditLog::log('xendit_payment_submitted_for_approval', $payment, null, [
             'session_id' => $xendit['session_id'] ?? $xendit['payment_request_id'] ?? null,
             'payment_id' => $payment->transaction_id,
             'channel' => $channel ?: null,
             'amount' => $paidAmount,
             'guest_reference' => $payment->metadata['guest_proof']['reference'] ?? null,
         ]);
-        $this->tellPaid($payment, $paidAmount, $channel);
 
-        return $payment;
+        $fresh = $payment->fresh(['booking.accommodationUnit', 'booking.user']);
+        if ($fresh->booking?->user_id) {
+            NotificationModel::notifyUser(
+                $fresh->booking->user_id,
+                'payment',
+                'Payment Submitted',
+                'Your online payment of ₱'.number_format($paidAmount, 2)." for {$fresh->booking->reference_no} was received and is waiting for Admin/Staff approval.",
+                ['booking_id' => $fresh->booking_id, 'payment_id' => $fresh->id]
+            );
+        }
+        if ($fresh->booking) {
+            NotificationModel::notifyAdminsAndStaff(
+                'payment',
+                'Online Payment Needs Approval',
+                "Online payment of ₱".number_format($paidAmount, 2)." for {$fresh->booking->reference_no} is waiting for your approval.",
+                ['booking_id' => $fresh->booking_id, 'payment_id' => $fresh->id]
+            );
+        }
+
+        return $fresh;
     }
 
     /** Deduct a practice GCash wallet once after a test-mode payment is confirmed. */

@@ -1354,8 +1354,8 @@ class BookingService
         if ($booking->isHourly()) {
             throw new InvalidBookingTransitionException('Hourly stays cannot be rescheduled. Book a new time slot instead.');
         }
-        if (! in_array($booking->status, [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
-            throw new InvalidBookingTransitionException('You can reschedule only after payment is confirmed.');
+        if (! in_array($booking->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
+            throw new InvalidBookingTransitionException('This booking can no longer be rescheduled.');
         }
         if ($booking->status === Booking::STATUS_CHECKED_IN) {
             throw new InvalidBookingTransitionException('This stay has already started. Use Extend stay to add nights, or ask the front desk.');
@@ -1452,9 +1452,9 @@ class BookingService
             throw new InvalidBookingTransitionException('Exclusive full-resort bookings cannot be modified this way.');
         }
 
-        // Guests may change room/cottage only after payment is confirmed (or while checked in).
-        if (! in_array($booking->status, [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
-            throw new InvalidBookingTransitionException('You can modify a booking only after payment is confirmed.');
+        // Guests may change room/cottage while pending, paid, or checked in.
+        if (! in_array($booking->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN], true)) {
+            throw new InvalidBookingTransitionException('This booking can no longer be modified.');
         }
 
         $unitChanged = (int) $newUnit->id !== (int) $booking->accommodation_unit_id;
@@ -2087,7 +2087,7 @@ class BookingService
         );
 
         $meta = $payer->metadata ?? [];
-        $meta['proof_status'] = 'approved';
+        $meta['proof_status'] = 'submitted';
         $meta['proof_submitted_at'] = now()->toIso8601String();
         $meta['amount_sent'] = round($amount, 2);
         $meta['card_last_four'] = $lastFour;
@@ -2098,47 +2098,50 @@ class BookingService
             'admin_card_number' => $adminCardNumber,
             'amount' => round($amount, 2),
             'paid_at' => now()->toIso8601String(),
-            'auto_settled' => true,
+            'auto_settled' => false,
         ];
 
         $payer->update([
             'gateway' => 'card',
             'payment_channel' => 'card',
+            'status' => 'pending',
             'card_last_four' => $lastFour,
             'transaction_id' => $reference,
             'proof_path' => $receiptPath ?: $payer->proof_path,
             'metadata' => $meta,
         ]);
 
-        $approved = $this->approvePayment($payer->fresh());
-        $booking = $approved->booking;
+        $submitted = $payer->fresh(['booking.accommodationUnit', 'booking.user']);
+        $booking = $submitted->booking;
+        AuditLog::log('card_payment_submitted_for_approval', $submitted, null, [
+            'reference' => $reference,
+            'amount' => round($amount, 2),
+        ]);
 
         if ($booking) {
             if ($booking->user_id) {
-                $msg = $booking->isSpecialResort() && $booking->admin_approval_status !== 'approved'
-                    ? "Your Card payment of ₱".number_format($amount, 2)." (Ref: {$reference}) was credited to Admin Card {$adminCardName} ({$adminCardNumber}). Your exclusive resort dates are now waiting for admin confirmation."
-                    : "Your Card payment of ₱".number_format($amount, 2)." (Ref: {$reference}) was automatically processed to Admin Card {$adminCardName} ({$adminCardNumber}). Booking {$booking->reference_no} is confirmed.";
+                $msg = "Your Card payment of ₱".number_format($amount, 2)." (Ref: {$reference}) for booking {$booking->reference_no} has been submitted and is waiting for Admin/Staff approval.";
                 NotificationModel::notifyUser(
                     $booking->user_id,
                     'payment',
-                    'Card Payment Confirmed',
+                    'Card Payment Submitted',
                     $msg,
-                    ['booking_id' => $booking->id, 'payment_id' => $approved->id]
+                    ['booking_id' => $booking->id, 'payment_id' => $submitted->id]
                 );
             }
 
             NotificationModel::notifyAdminsAndStaff(
                 'payment',
-                'Card Payment Received',
-                "Automatic Card payment of ₱".number_format($amount, 2)." from card ending {$lastFour} credited to Admin Card {$adminCardName} ({$adminCardNumber}) for {$booking->reference_no} (Ref: {$reference}).",
-                ['booking_id' => $booking->id, 'payment_id' => $approved->id]
+                'Card Payment Needs Approval',
+                "Card payment of ₱".number_format($amount, 2)." from card ending {$lastFour} for {$booking->reference_no} (Ref: {$reference}) is waiting for your approval.",
+                ['booking_id' => $booking->id, 'payment_id' => $submitted->id]
             );
         }
 
         \App\Support\Realtime::bumpPayments();
         \App\Support\Realtime::bumpBookings();
 
-        return $approved;
+        return $submitted;
     }
 
     /**

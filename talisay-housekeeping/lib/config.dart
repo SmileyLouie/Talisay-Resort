@@ -6,11 +6,11 @@ import 'package:flutter/foundation.dart';
 /// Keep URLs in sync via `talisay-resort/start-public.ps1`.
 class AppConfig {
   /// Current PC Wi-Fi LAN IP.
-  static const lanHost = '192.168.137.209';
+  static const lanHost = '192.168.254.106';
 
   static const publicGuestUrl = String.fromEnvironment(
     'PUBLIC_GUEST_URL',
-    defaultValue: 'https://pretty-basic-three-computation.trycloudflare.com',
+    defaultValue: 'https://laws-elect-sustained-floyd.trycloudflare.com',
   );
 
   static const apiBaseOverride = String.fromEnvironment('API_BASE', defaultValue: '');

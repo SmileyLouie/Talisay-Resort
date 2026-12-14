@@ -345,7 +345,7 @@
 
                 <div class="flex flex-wrap items-center gap-2">
                     @php
-                        $canChangeUnit = in_array($booking->status, ['paid', 'checked_in'], true) && $booking->booking_type !== 'special_resort';
+                        $canChangeUnit = in_array($booking->status, ['pending', 'paid', 'checked_in'], true) && $booking->booking_type !== 'special_resort';
                         $canExtendStay = ($extensionService ?? null) && $extensionService->isEligible($booking);
                         $canAddRoom = $canChangeUnit;
                     @endphp
