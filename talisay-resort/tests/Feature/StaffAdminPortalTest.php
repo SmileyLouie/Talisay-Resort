@@ -269,7 +269,7 @@ class StaffAdminPortalTest extends TestCase
         return [$guest, $booking, $payment];
     }
 
-    public function test_declined_payment_the_guest_sent_can_be_refunded_once(): void
+    public function test_declined_unverified_payment_with_receipt_cannot_be_refunded(): void
     {
         $this->actingAs($this->makeStaff());
         [$guest, $booking, $payment] = $this->makePaidStay(5, 'pending', 'TBR-DECLINED');
@@ -279,7 +279,8 @@ class StaffAdminPortalTest extends TestCase
             ->assertSessionHas('success', 'Payment declined. Booking TBR-DECLINED was cancelled and its room or cottage is free again.');
         $this->assertSame('cancelled', $booking->fresh()->status);
         $this->assertSame('failed', $payment->fresh()->status);
-        $this->assertSame('available', $payment->fresh()->refundState());
+        $this->assertNull($payment->fresh()->refundState());
+        $this->assertSame(0.0, $payment->fresh()->amountCollected());
         $this->assertDatabaseHas('notifications_table', ['user_id' => $guest->id, 'title' => 'Booking rejected / payment declined']);
 
         $this->actingAs($guest)
@@ -292,17 +293,11 @@ class StaffAdminPortalTest extends TestCase
         $this->actingAs($this->makeStaff());
 
         $this->post("/payments/{$payment->id}/refund", ['refund_amount' => 1500, 'refund_reference' => 'GC-REF-1', 'refund_note' => 'Room unavailable'])
-            ->assertSessionHasNoErrors()
-            ->assertSessionHas('success', 'Refund of ₱1,500.00 recorded for TBR-DECLINED.');
+            ->assertSessionHasErrors(['refund_amount' => \App\Services\RefundEligibilityService::MSG_NO_COLLECTION]);
 
         $payment->refresh();
-        $this->assertSame('refunded', $payment->status);
-        $this->assertSame('sent', $payment->refundState());
-        $this->assertSame('GC-REF-1', $payment->refundSent()['reference']);
-        $this->assertDatabaseHas('notifications_table', ['user_id' => $guest->id, 'title' => 'Refund Sent']);
-
-        $this->post("/payments/{$payment->id}/refund", ['refund_amount' => 100])
-            ->assertSessionHasErrors(['refund_amount' => 'A refund was already recorded for this payment.']);
+        $this->assertSame('failed', $payment->status);
+        $this->assertNull($payment->refundSent());
     }
 
     public function test_payment_stat_cards_match_the_payments_on_record(): void
@@ -312,9 +307,10 @@ class StaffAdminPortalTest extends TestCase
         $this->makePaidStay(11, 'pending', 'TBR-STATREVIEW');
         [, , $noReceipt] = $this->makePaidStay(12, 'pending', 'TBR-STATNORCPT');
         $noReceipt->update(['proof_path' => null, 'transaction_id' => null]);
-        [, , $declined] = $this->makePaidStay(13, 'pending', 'TBR-STATREFUND');
-        $this->post("/payments/{$declined->id}/reject");
-        $this->post("/payments/{$declined->id}/refund", ['refund_amount' => 1500]);
+        [, $cancelledBooking, $refundable] = $this->makePaidStay(13, 'success', 'TBR-STATREFUND');
+        app(\App\Services\BookingService::class)->cancel($cancelledBooking, 'Cancelled for refund');
+        $this->post("/payments/{$refundable->id}/refund", ['refund_amount' => 1500])
+            ->assertSessionHasNoErrors();
         [, $deletedBooking] = $this->makePaidStay(14, 'success', 'TBR-STATGONE');
         $deletedBooking->delete();
 

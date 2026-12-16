@@ -13,6 +13,7 @@ class RefundRequest extends Model
 {
     public const STATUS_PENDING = 'pending';
     public const STATUS_APPROVED = 'approved';
+    public const STATUS_PROCESSING = 'processing';
     public const STATUS_REFUNDED = 'refunded';
     public const STATUS_REJECTED = 'rejected';
 
@@ -57,6 +58,8 @@ class RefundRequest extends Model
     {
         return [
             'paid_amount' => 'decimal:2',
+            'approved_amount' => 'decimal:2',
+            'completed_at' => 'datetime',
             'policy_percent' => 'integer',
             'processing_fee' => 'decimal:2',
             'refund_amount' => 'decimal:2',

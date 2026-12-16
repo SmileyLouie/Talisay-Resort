@@ -3,14 +3,18 @@
 namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
-use App\Models\Booking;
 use App\Models\CashFlowEntry;
 use App\Models\NotificationModel;
+use App\Models\Payment;
 use App\Models\RefundRequest;
 use App\Support\ResortPolicy;
+use Brick\Math\BigInteger;
+use Brick\Math\RoundingMode;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 
 class WebRefundController extends Controller
 {
@@ -56,11 +60,11 @@ class WebRefundController extends Controller
 
         $stats = [
             'pending_amount'  => (float) RefundRequest::where('status', RefundRequest::STATUS_PENDING)->sum('refund_amount'),
-            'approved_amount' => (float) RefundRequest::where('status', RefundRequest::STATUS_APPROVED)->sum('refund_amount'),
+            'approved_amount' => (float) RefundRequest::where('status', RefundRequest::STATUS_APPROVED)->sum(DB::raw('COALESCE(approved_amount, refund_amount)')),
             'refunded_month'  => (float) RefundRequest::where('status', RefundRequest::STATUS_REFUNDED)
                 ->whereMonth('refunded_at', now()->month)
                 ->whereYear('refunded_at', now()->year)
-                ->sum('refund_amount'),
+                ->sum(DB::raw('COALESCE(approved_amount, refund_amount)')),
             'retained_total'  => (float) RefundRequest::whereIn('status', [RefundRequest::STATUS_APPROVED, RefundRequest::STATUS_REFUNDED])->sum('kept_amount'),
         ];
 
@@ -77,12 +81,9 @@ class WebRefundController extends Controller
 
     public function approve(Request $request, RefundRequest $refundRequest)
     {
-        if (! in_array($refundRequest->status, [RefundRequest::STATUS_PENDING, RefundRequest::STATUS_REJECTED], true)) {
-            return back()->with('error', 'Only pending or rejected refund requests can be approved.');
-        }
-
         $data = $request->validate([
             'force_majeure_override' => 'nullable|boolean',
+            'approved_amount_centavos' => 'nullable|integer|min:1',
             'admin_notes'            => 'nullable|string|max:500',
         ]);
 
@@ -92,7 +93,22 @@ class WebRefundController extends Controller
         }
 
         DB::transaction(function () use ($refundRequest, $forceMajeure, $data, $request) {
+            $payments = $this->lockPayments($refundRequest);
+            $refundRequest = RefundRequest::query()->lockForUpdate()->findOrFail($refundRequest->id);
+            if ($refundRequest->status !== RefundRequest::STATUS_PENDING) {
+                throw ValidationException::withMessages(['refund' => 'Only pending refund requests can be approved.']);
+            }
+
+            $available = $this->availableCentavos($payments, $refundRequest);
+            $quoted = self::centavos($forceMajeure ? $refundRequest->paid_amount : $refundRequest->refund_amount);
+            $eligible = min($available, $quoted);
+            $approved = (int) ($data['approved_amount_centavos'] ?? $quoted);
+            if ($approved <= 0 || $approved > $eligible) {
+                throw ValidationException::withMessages(['approved_amount_centavos' => 'The approved amount must be within the eligible refund balance.']);
+            }
+
             $updates = [
+                'approved_amount' => $approved / 100,
                 'status'       => RefundRequest::STATUS_APPROVED,
                 'processed_by' => $request->user()?->id,
                 'approved_at'  => now(),
@@ -100,20 +116,19 @@ class WebRefundController extends Controller
             ];
 
             if ($forceMajeure) {
-                $paid = round((float) $refundRequest->paid_amount, 2);
                 $updates['is_force_majeure_override'] = true;
                 $updates['trigger_type'] = RefundRequest::TRIGGER_FORCE_MAJEURE;
                 $updates['policy_percent'] = 100;
                 $updates['processing_fee'] = 0.0;
-                $updates['refund_amount'] = $paid;
-                $updates['kept_amount'] = 0.0;
+                $updates['refund_amount'] = $eligible / 100;
+                $updates['kept_amount'] = max(0, self::centavos($refundRequest->paid_amount) - $eligible) / 100;
             }
 
             $refundRequest->update($updates);
 
             AuditLog::log('refund_request_approved', $refundRequest->booking, null, [
                 'refund_request_id' => $refundRequest->id,
-                'refund_amount'     => (float) $refundRequest->fresh()->refund_amount,
+                'approved_amount'   => (float) $refundRequest->approved_amount,
                 'force_majeure'     => $forceMajeure,
                 'notes'             => $updates['admin_notes'],
                 'by'                => $request->user()?->name,
@@ -126,7 +141,7 @@ class WebRefundController extends Controller
                 $fresh->user_id,
                 'payment',
                 'Refund Request Approved',
-                'Your refund of ₱' . number_format((float) $fresh->refund_amount, 2)
+                'Your refund of ₱' . number_format((float) $fresh->approved_amount, 2)
                     . ' for booking ' . ($fresh->booking?->displayReference() ?? '#' . $fresh->booking_id)
                     . ' has been approved and is queued for payout via ' . $fresh->methodLabel()
                     . ' (' . ResortPolicy::refundProcessingDays() . ').',
@@ -134,15 +149,11 @@ class WebRefundController extends Controller
             );
         }
 
-        return back()->with('success', 'Refund #' . $fresh->id . ' approved for ₱' . number_format((float) $fresh->refund_amount, 2) . '.');
+        return back()->with('success', 'Refund #' . $fresh->id . ' approved for ₱' . number_format((float) $fresh->approved_amount, 2) . '.');
     }
 
     public function markRefunded(Request $request, RefundRequest $refundRequest)
     {
-        if ($refundRequest->status === RefundRequest::STATUS_REFUNDED) {
-            return back()->with('error', 'This refund has already been marked as sent.');
-        }
-
         $data = $request->validate([
             'payout_reference'   => 'required|string|min:2|max:120',
             'payout_proof_image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
@@ -151,78 +162,78 @@ class WebRefundController extends Controller
             'payout_reference.required' => 'Enter the payout transaction reference number or receipt code.',
         ]);
 
-        $proofPath = $refundRequest->payout_proof_path;
-        if ($request->hasFile('payout_proof_image')) {
-            $proofPath = $request->file('payout_proof_image')->store('refund-proofs', 'public');
-        }
+        $recorded = DB::transaction(function () use ($refundRequest, $data, $request) {
+            $payments = $this->lockPayments($refundRequest);
+            $refundRequest = RefundRequest::query()->lockForUpdate()->findOrFail($refundRequest->id);
+            $reference = trim($data['payout_reference']);
+            if ($refundRequest->status === RefundRequest::STATUS_REFUNDED && $refundRequest->payout_reference === $reference) {
+                return false;
+            }
 
-        DB::transaction(function () use ($refundRequest, $data, $proofPath, $request) {
-            $refundAmount = round((float) $refundRequest->refund_amount, 2);
-            $paid = round((float) $refundRequest->paid_amount, 2);
+            if (! in_array($refundRequest->status, [RefundRequest::STATUS_APPROVED, RefundRequest::STATUS_PROCESSING], true)) {
+                throw ValidationException::withMessages(['refund' => 'Approve the refund before recording its completion.']);
+            }
 
+            $amount = self::centavos($refundRequest->approved_amount ?? $refundRequest->refund_amount);
+            if ($amount <= 0 || $amount > $this->availableCentavos($payments, $refundRequest)) {
+                throw ValidationException::withMessages(['refund' => 'The approved amount exceeds the remaining refundable payment.']);
+            }
+
+            $usedReference = RefundRequest::query()
+                ->where('refund_method', $refundRequest->refund_method)
+                ->where('payout_reference', $reference)
+                ->whereKeyNot($refundRequest->id)
+                ->exists();
+            if ($usedReference) {
+                throw ValidationException::withMessages(['payout_reference' => 'This payout reference has already been recorded.']);
+            }
+
+            $proofPath = $request->file('payout_proof_image')?->store('refund-proofs', 'public')
+                ?? $refundRequest->payout_proof_path;
+            $refundAmount = $amount / 100;
             $refundRequest->update([
-                'status'            => RefundRequest::STATUS_REFUNDED,
-                'payout_reference'  => trim($data['payout_reference']),
+                'status' => RefundRequest::STATUS_REFUNDED,
+                'approved_amount' => $refundAmount,
+                'payout_reference' => $reference,
                 'payout_proof_path' => $proofPath,
-                'admin_notes'       => trim((string) ($data['admin_notes'] ?? '')) ?: $refundRequest->admin_notes,
-                'processed_by'      => $request->user()?->id,
-                'approved_at'       => $refundRequest->approved_at ?? now(),
-                'refunded_at'       => now(),
+                'admin_notes' => trim((string) ($data['admin_notes'] ?? '')) ?: $refundRequest->admin_notes,
+                'processed_by' => $request->user()?->id,
+                'refunded_at' => now(),
+                'completed_at' => now(),
             ]);
 
-            if ($payment = $refundRequest->payment) {
-                $siblings = $payment->groupPayments();
-                $allPayments = $siblings->isNotEmpty()
-                    ? collect([$payment])->concat($siblings)
-                    : collect([$payment]);
-                $eligiblePayments = $allPayments->filter(fn ($p) => $p->amountCollected() > 0.009)->values();
-                if ($eligiblePayments->isEmpty()) {
-                    $eligiblePayments = collect([$payment]);
+            $allocations = $this->allocateCentavos($payments, $amount);
+            foreach ($payments as $payment) {
+                $paid = self::centavos($payment->amountCollected());
+                $previouslyRefunded = self::centavos($payment->amountRefunded());
+                $share = $allocations[$payment->id] ?? 0;
+                if ($share === 0) {
+                    continue;
                 }
-                $totalBase = round($eligiblePayments->sum(fn ($p) => $p->amountCollected()), 2);
-                $remainingToAlloc = $refundAmount;
 
-                foreach ($eligiblePayments as $idx => $gp) {
-                    $gpPaid = $gp->amountCollected();
-                    if ($idx === $eligiblePayments->count() - 1) {
-                        $share = round(min($gpPaid > 0 ? $gpPaid : $remainingToAlloc, max(0.0, $remainingToAlloc)), 2);
-                    } else {
-                        $share = $totalBase > 0 ? round($refundAmount * ($gpPaid / $totalBase), 2) : 0.0;
-                        $share = round(min($gpPaid, max(0.0, $share)), 2);
-                    }
-                    $remainingToAlloc = round($remainingToAlloc - $share, 2);
-
-                    $meta = is_array($gp->metadata) ? $gp->metadata : [];
-                    $meta['paid_amount'] = $gpPaid;
-                    $meta['amount_collected'] = $gpPaid;
-                    $meta['refund_amount'] = $share;
-                    $meta['refund_percent'] = (int) $refundRequest->policy_percent;
-                    $meta['kept_amount'] = round(max(0.0, $gpPaid - $share), 2);
-                    $meta['refunded_at'] = now()->toIso8601String();
-                    if ($proofPath) {
-                        $meta['refund_proof_path'] = $proofPath;
-                    }
-                    $meta['refund_sent'] = [
-                        'amount'     => $share,
-                        'method'     => $refundRequest->refund_method,
-                        'reference'  => trim($data['payout_reference']),
-                        'note'       => trim((string) ($data['admin_notes'] ?? '')) ?: null,
-                        'proof_path' => $proofPath,
-                        'by'         => $request->user()?->name,
-                        'by_id'      => $request->user()?->id,
-                        'at'         => now()->toIso8601String(),
-                    ];
-
-                    $payUpdates = ['metadata' => $meta];
-                    if ($gpPaid > 0 && $share >= $gpPaid - 0.01) {
-                        $payUpdates['status'] = 'refunded';
-                        $payUpdates['amount'] = $gpPaid;
-                    } elseif ($share > 0 && $gpPaid > $share) {
-                        $payUpdates['status'] = 'success';
-                        $payUpdates['amount'] = round($gpPaid - $share, 2);
-                    }
-                    $gp->update($payUpdates);
-                }
+                $meta = $payment->metadata ?? [];
+                $history = $payment->refundHistory();
+                $event = [
+                    'amount' => $share / 100,
+                    'refund_request_id' => $refundRequest->id,
+                    'method' => $refundRequest->refund_method,
+                    'reference' => $reference,
+                    'note' => trim((string) ($data['admin_notes'] ?? '')) ?: null,
+                    'proof_path' => $proofPath,
+                    'by' => $request->user()?->name,
+                    'by_id' => $request->user()?->id,
+                    'at' => now()->toIso8601String(),
+                ];
+                $history[] = $event;
+                $meta['paid_amount'] = $paid / 100;
+                $meta['amount_collected'] = $paid / 100;
+                $meta['refund_sent'] = $event;
+                $meta['refund_history'] = $history;
+                $meta['refunded_at'] = $event['at'];
+                $payment->update([
+                    'status' => $previouslyRefunded + $share === $paid ? 'refunded' : 'success',
+                    'metadata' => $meta,
+                ]);
             }
 
             // Record negative cash flow outflow so financial reports stay accurate
@@ -249,15 +260,24 @@ class WebRefundController extends Controller
                 'payout_reference'  => trim($data['payout_reference']),
                 'by'                => $request->user()?->name,
             ]);
+
+            return true;
         });
 
+        if (! $recorded) {
+            return back()->with('success', 'This refund has already been recorded.');
+        }
+
         $fresh = $refundRequest->fresh(['booking', 'user']);
+        foreach ($fresh->booking?->groupSiblings() ?? [] as $booking) {
+            $booking->syncDerivedStatuses(true);
+        }
         if ($fresh->user_id) {
             NotificationModel::notifyUser(
                 $fresh->user_id,
                 'payment',
                 'Refund Sent',
-                'Your refund of ₱' . number_format((float) $fresh->refund_amount, 2)
+                'Your refund of ₱' . number_format((float) $fresh->approved_amount, 2)
                     . ' for booking ' . ($fresh->booking?->displayReference() ?? '#' . $fresh->booking_id)
                     . ' has been sent via ' . $fresh->methodLabel()
                     . ' (Ref: ' . $fresh->payout_reference . ').',
@@ -268,32 +288,35 @@ class WebRefundController extends Controller
         \App\Support\Realtime::bumpPayments();
         \App\Support\Realtime::bumpBookings();
 
-        return back()->with('success', 'Refund #' . $fresh->id . ' marked as Refunded (₱' . number_format((float) $fresh->refund_amount, 2) . ') and recorded in Cash Flow.');
+        return back()->with('success', 'Refund #' . $fresh->id . ' marked as Refunded (₱' . number_format((float) $fresh->approved_amount, 2) . ') and recorded in Cash Flow.');
     }
 
     public function reject(Request $request, RefundRequest $refundRequest)
     {
-        if ($refundRequest->status === RefundRequest::STATUS_REFUNDED) {
-            return back()->with('error', 'A completed refund cannot be rejected.');
-        }
-
         $data = $request->validate([
             'admin_notes' => 'required|string|min:3|max:500',
         ], [
             'admin_notes.required' => 'Please enter a reason for rejecting this refund request.',
         ]);
 
-        $refundRequest->update([
-            'status'       => RefundRequest::STATUS_REJECTED,
-            'admin_notes'  => trim($data['admin_notes']),
-            'processed_by' => $request->user()?->id,
-        ]);
+        DB::transaction(function () use ($refundRequest, $data, $request) {
+            $refundRequest = RefundRequest::query()->lockForUpdate()->findOrFail($refundRequest->id);
+            if ($refundRequest->status !== RefundRequest::STATUS_PENDING) {
+                throw ValidationException::withMessages(['refund' => 'Only pending refund requests can be declined.']);
+            }
 
-        AuditLog::log('refund_request_rejected', $refundRequest->booking, null, [
-            'refund_request_id' => $refundRequest->id,
-            'reason'            => trim($data['admin_notes']),
-            'by'                => $request->user()?->name,
-        ]);
+            $refundRequest->update([
+                'status' => RefundRequest::STATUS_REJECTED,
+                'admin_notes' => trim($data['admin_notes']),
+                'processed_by' => $request->user()?->id,
+            ]);
+
+            AuditLog::log('refund_request_rejected', $refundRequest->booking, null, [
+                'refund_request_id' => $refundRequest->id,
+                'reason' => trim($data['admin_notes']),
+                'by' => $request->user()?->name,
+            ]);
+        });
 
         $fresh = $refundRequest->fresh(['booking', 'user']);
         if ($fresh->user_id) {
@@ -308,5 +331,101 @@ class WebRefundController extends Controller
         }
 
         return back()->with('success', 'Refund #' . $fresh->id . ' rejected.');
+    }
+
+    public function reopen(Request $request, RefundRequest $refundRequest)
+    {
+        $data = $request->validate(['admin_notes' => 'required|string|min:3|max:500']);
+
+        DB::transaction(function () use ($refundRequest, $data, $request) {
+            $refundRequest = RefundRequest::query()->lockForUpdate()->findOrFail($refundRequest->id);
+            if ($refundRequest->status !== RefundRequest::STATUS_REJECTED) {
+                throw ValidationException::withMessages(['refund' => 'Only declined refund requests can be reopened.']);
+            }
+
+            AuditLog::log('refund_request_reopened', $refundRequest, [
+                'status' => $refundRequest->status,
+                'admin_notes' => $refundRequest->admin_notes,
+            ], [
+                'status' => RefundRequest::STATUS_PENDING,
+                'reason' => trim($data['admin_notes']),
+                'by' => $request->user()?->id,
+            ]);
+
+            $refundRequest->update([
+                'status' => RefundRequest::STATUS_PENDING,
+                'admin_notes' => trim($data['admin_notes']),
+            ]);
+        });
+
+        return back()->with('success', 'The refund request is back under review.');
+    }
+
+    /** Lock the payer first so decisions on the same checkout are serialized. */
+    private function lockPayments(RefundRequest $refund): Collection
+    {
+        $target = $refund->payment ?? $refund->booking?->payment;
+        if (! $target) {
+            return collect();
+        }
+        $payer = $target->leadPayment() ?? $target;
+        $payer = Payment::query()->lockForUpdate()->findOrFail($payer->id);
+        $ids = $payer->groupPayments()->pluck('id')->push($payer->id);
+
+        return Payment::query()->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
+    }
+
+    private function availableCentavos(Collection $payments, RefundRequest $refund): int
+    {
+        $collected = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountCollected()));
+        $completed = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountRefunded()));
+        $reserved = RefundRequest::query()
+            ->whereIn('payment_id', $payments->pluck('id'))
+            ->whereKeyNot($refund->id)
+            ->whereIn('status', [RefundRequest::STATUS_APPROVED, RefundRequest::STATUS_PROCESSING])
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['approved_amount', 'refund_amount'])
+            ->sum(fn (RefundRequest $other) => self::centavos($other->approved_amount ?? $other->refund_amount));
+
+        return max(0, $collected - $completed - $reserved);
+    }
+
+    /** Split a payout in proportion to the verified amount each payment can still refund. */
+    private function allocateCentavos(Collection $payments, int $amount): array
+    {
+        $balances = $payments->mapWithKeys(fn (Payment $payment) => [
+            $payment->id => max(0, self::centavos($payment->amountCollected()) - self::centavos($payment->amountRefunded())),
+        ])->filter();
+        $total = $balances->sum();
+        $remaining = $amount;
+        $allocations = [];
+        $weightedAmount = BigInteger::of($amount);
+        $lastId = $balances->keys()->last();
+
+        foreach ($balances as $id => $balance) {
+            $proportional = $id === $lastId
+                ? $remaining
+                : $weightedAmount->multipliedBy($balance)->dividedBy($total, RoundingMode::HalfUp)->toInt();
+            $allocations[$id] = min($remaining, $balance, $proportional);
+            $remaining -= $allocations[$id];
+        }
+
+        // If rounding leaves a remainder, assign it to payments with available headroom.
+        foreach ($balances as $id => $balance) {
+            if ($remaining === 0) {
+                break;
+            }
+            $topUp = min($remaining, $balance - $allocations[$id]);
+            $allocations[$id] += $topUp;
+            $remaining -= $topUp;
+        }
+
+        return $allocations;
+    }
+
+    private static function centavos(string|int|float|null $pesos): int
+    {
+        return (int) round((float) $pesos * 100);
     }
 }

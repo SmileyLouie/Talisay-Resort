@@ -3425,15 +3425,18 @@ class BookingService
             && $payment->booking?->status === Booking::STATUS_PENDING;
 
         DB::transaction(function () use ($payment, $askAgain, $reason) {
-            $changes = ['status' => 'failed'];
+            $payment = Payment::query()->lockForUpdate()->findOrFail($payment->id);
+            $meta = $payment->metadata ?? [];
+            $collected = $payment->amountCollected();
+            if ($collected > 0) {
+                $meta['amount_collected'] = $collected;
+            }
             if ($askAgain) {
-                $meta = $payment->metadata ?? [];
                 $meta['proof_status'] = 'rejected';
                 $meta['proof_rejected_reason'] = $reason ?: null;
                 $meta['proof_rejected_at'] = now()->toIso8601String();
-                $changes['metadata'] = $meta;
             }
-            $payment->update($changes);
+            $payment->update(['status' => 'failed', 'metadata' => $meta]);
             AuditLog::log('payment_rejected', $payment);
 
             $booking = $payment->booking;

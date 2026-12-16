@@ -167,6 +167,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/refunds/{refundRequest}/approve', [\App\Http\Controllers\WebRefundController::class, 'approve'])->middleware('permission:payments,refund')->name('refunds.approve');
         Route::post('/refunds/{refundRequest}/mark-refunded', [\App\Http\Controllers\WebRefundController::class, 'markRefunded'])->middleware('permission:payments,refund')->name('refunds.mark-refunded');
         Route::post('/refunds/{refundRequest}/reject', [\App\Http\Controllers\WebRefundController::class, 'reject'])->middleware('permission:payments,refund')->name('refunds.reject');
+        Route::post('/refunds/{refundRequest}/reopen', [\App\Http\Controllers\WebRefundController::class, 'reopen'])->middleware('permission:payments,refund')->name('refunds.reopen');
         Route::post('/payments/{payment}/xendit-sync', [XenditController::class, 'sync'])->middleware(['permission:payments,view', 'throttle:30,1'])->name('payments.xendit-sync');
 
         // Reviews & Feedback Moderation

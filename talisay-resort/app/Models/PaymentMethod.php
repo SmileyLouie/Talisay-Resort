@@ -537,8 +537,8 @@ class PaymentMethod extends Model
     public static function referenceError(string $method, string $raw): ?string
     {
         $raw = trim($raw);
-        if ($method === 'gcash' && ! preg_match('/^\d{13}$/', (string) preg_replace('/\D+/', '', $raw))) {
-            return 'Enter the 13-digit GCash transaction reference number.';
+        if ($method === 'gcash' && ! preg_match('/\A[0-9]{13}\z/', $raw)) {
+            return 'Please enter exactly 13 digits.';
         }
         if ($method !== 'gcash' && ! preg_match('/^[A-Za-z0-9][A-Za-z0-9 \-]{4,38}[A-Za-z0-9]$/', $raw)) {
             return 'Enter the transaction reference from your receipt (letters and numbers, at least 6).';
@@ -547,11 +547,11 @@ class PaymentMethod extends Model
         return null;
     }
 
-    /** The reference as it is stored: digits only for GCash, otherwise without spaces. */
+    /** Normalize a reference after validating it for its payment method. */
     public static function normaliseReference(string $method, string $raw): string
     {
         return $method === 'gcash'
-            ? (string) preg_replace('/\D+/', '', $raw)
+            ? trim($raw)
             : strtoupper((string) preg_replace('/\s+/', '', trim($raw)));
     }
 

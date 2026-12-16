@@ -123,13 +123,26 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSee('09174829164')
             ->assertSee('950.00');
 
-        // Admin approves then marks as refunded with payout reference
+        $this->actingAs($admin)
+            ->post(route('refunds.mark-refunded', $refundReq), ['payout_reference' => 'GCASH-REF-7788'])
+            ->assertSessionHasErrors('refund');
+        $this->assertSame(RefundRequest::STATUS_PENDING, $refundReq->fresh()->status);
+        $this->assertSame(0.0, $payment->fresh()->amountRefunded());
+
+        $this->post(route('refunds.approve', $refundReq), ['approved_amount_centavos' => 95001])
+            ->assertSessionHasErrors('approved_amount_centavos');
+        $this->assertSame(RefundRequest::STATUS_PENDING, $refundReq->fresh()->status);
+
+        // Admin approves then records the verified payout.
         $this->actingAs($admin)
             ->post(route('refunds.approve', $refundReq))
             ->assertSessionHasNoErrors()
             ->assertRedirect();
 
         $this->assertSame(RefundRequest::STATUS_APPROVED, $refundReq->fresh()->status);
+        $this->assertEquals(950.0, $refundReq->fresh()->approved_amount);
+        $this->assertSame(0.0, $payment->fresh()->amountRefunded());
+        $originalPaymentAmount = $payment->fresh()->amount;
 
         $this->actingAs($admin)
             ->post(route('refunds.mark-refunded', $refundReq), [
@@ -142,6 +155,15 @@ class RefundPolicyAndQueueFlowTest extends TestCase
         $refundReq->refresh();
         $this->assertSame(RefundRequest::STATUS_REFUNDED, $refundReq->status);
         $this->assertSame('GCASH-REF-7788', $refundReq->payout_reference);
+        $this->assertSame(1000.0, $payment->fresh()->amountCollected());
+        $this->assertSame(950.0, $payment->fresh()->amountRefunded());
+        $this->assertSame($originalPaymentAmount, $payment->fresh()->amount);
+
+        $this->post(route('refunds.mark-refunded', $refundReq), ['payout_reference' => 'GCASH-REF-7788'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(1, CashFlowEntry::where('source_type', RefundRequest::class)
+            ->where('source_id', $refundReq->id)->count());
+        $this->assertSame(950.0, $payment->fresh()->amountRefunded());
 
         // CashFlowEntry outflow recorded for ₱950
         $this->assertTrue(
@@ -241,5 +263,10 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertRedirect();
 
         $this->assertSame(RefundRequest::STATUS_REJECTED, $rejectReq->fresh()->status);
+        $originalReservationStatus = $booking->fresh()->status;
+        $this->post(route('refunds.reopen', $rejectReq), ['admin_notes' => 'New evidence supplied'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(RefundRequest::STATUS_PENDING, $rejectReq->fresh()->status);
+        $this->assertSame($originalReservationStatus, $booking->fresh()->status);
     }
 }
