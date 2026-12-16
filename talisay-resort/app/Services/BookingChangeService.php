@@ -239,7 +239,7 @@ class BookingChangeService
                 && $duration === ($booking->isHourly() ? (int) $item->hours_count : (int) $item->nights_count)
                 && ($index !== 0 || $selection['activity_ids'] === null);
             $extras = $index === 0 ? $activities : ($item?->activities->toArray() ?? []);
-            $price = $unchangedCharge ? null : $this->pricing->price($item, $unit, $duration, $booking->isHourly(), $extras);
+            $price = $unchangedCharge ? null : $this->pricing->price($item, $unit, $duration, $booking->isHourly(), $extras, $booking);
             $charge = $price ? BookingFinancials::centavos($price->grandTotal) : BookingFinancials::centavos($item->total_amount);
             $priorFees = $price && $item ? (int) ($item->policy_snapshot['reschedule_fee_centavos'] ?? 0)
                 + (int) ($item->policy_snapshot['modification_fee_centavos'] ?? 0) : 0;
@@ -421,7 +421,7 @@ class BookingChangeService
             }
             if ($row['recheck_claims']) {
                 $item->discountClaims()->where('status', BookingDiscountClaim::STATUS_APPROVED)
-                    ->update(['status' => BookingDiscountClaim::STATUS_PENDING, 'computed_amount' => 0]);
+                    ->update(['status' => BookingDiscountClaim::STATUS_PENDING, 'computed_amount' => 0, 'verification_basis' => null]);
             }
             $dates = [...$dates, ...$item->occupiedDates()];
         }

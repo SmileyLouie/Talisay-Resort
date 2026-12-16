@@ -26,6 +26,7 @@ class BookingDiscountClaim extends Model
         'id_number',
         'proof_path',
         'computed_amount',
+        'verification_basis',
         'status',
         'verified_by',
         'verified_at',
@@ -38,6 +39,7 @@ class BookingDiscountClaim extends Model
             'discount_value' => 'decimal:2',
             'max_discount_amount' => 'decimal:2',
             'computed_amount' => 'decimal:2',
+            'verification_basis' => 'array',
             'verified_at' => 'datetime',
         ];
     }

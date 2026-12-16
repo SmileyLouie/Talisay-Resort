@@ -509,12 +509,22 @@ class DiscountIdVerificationFlowTest extends TestCase
         // Guest pays 50% downpayment (₱1,000)
         $payment->update(['status' => 'success']);
 
+        $this->actingAs($admin)
+            ->postJson(route('bookings.discount-claim-verify', [$booking, $claims[0]]), ['decision' => 'approved'])
+            ->assertUnprocessable()->assertJsonValidationErrors('qualifying_amount_centavos');
+        $this->assertSame('pending', $claims[0]->fresh()->status);
+
+        $unit->update(['price_per_night' => 8000]);
         // Admin approves Grandma (-₱100) and Student Juan (-₱50), rejects Student Ana (₱0)
         $this->actingAs($admin)
-            ->post(route('bookings.discount-claim-verify', [$booking, $claims[0]]), ['decision' => 'approved'])
+            ->post(route('bookings.discount-claim-verify', [$booking, $claims[0]]), [
+                'decision' => 'approved', 'qualifying_amount_centavos' => 50000, 'note' => 'Documented eligible room charge.',
+            ])
             ->assertRedirect();
         $this->actingAs($admin)
-            ->post(route('bookings.discount-claim-verify', [$booking, $claims[1]]), ['decision' => 'approved'])
+            ->post(route('bookings.discount-claim-verify', [$booking, $claims[1]]), [
+                'decision' => 'approved', 'qualifying_amount_centavos' => 50000, 'note' => 'Same eligible room charge.',
+            ])
             ->assertRedirect();
         $this->actingAs($admin)
             ->post(route('bookings.discount-claim-verify', [$booking, $claims[2]]), [
@@ -528,10 +538,11 @@ class DiscountIdVerificationFlowTest extends TestCase
 
         $this->assertSame('approved', $booking->discount_verification_status);
         $this->assertFalse($booking->needsDiscountApproval());
-        // Grandma: ₱500 * 20% = ₱100; Juan: ₱500 * 10% = ₱50; Ana: ₱0 => Total discount = ₱150
-        $this->assertEquals(150.0, (float) $booking->discount_amount);
-        $this->assertEquals(1850.0, (float) $booking->total_amount);
-        $this->assertEquals(850.0, (float) ($payment->metadata['balance'] ?? 0));
+        // Both claims cover the same charge. Apply the greater documented deduction once.
+        $this->assertEquals(100.0, (float) $booking->discount_amount);
+        $this->assertEquals(1900.0, (float) $booking->total_amount);
+        $this->assertEquals(900.0, (float) ($payment->metadata['balance'] ?? 0));
+        $this->assertEquals(0, (float) $claims[1]->fresh()->computed_amount);
     }
 
     public function test_mixed_grandma_and_students_across_four_rooms_applies_one_id_per_room(): void

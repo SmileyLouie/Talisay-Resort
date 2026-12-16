@@ -1473,6 +1473,7 @@ class WebControllers extends Controller
         $data = $request->validate([
             'decision' => 'required|in:approved,rejected',
             'note' => 'nullable|string|max:300',
+            'qualifying_amount_centavos' => 'nullable|integer|min:1',
         ]);
 
         if ($data['decision'] === 'rejected' && trim((string) ($data['note'] ?? '')) === '') {
@@ -1484,10 +1485,17 @@ class WebControllers extends Controller
                 $claim,
                 $data['decision'],
                 $data['note'] ?? null,
-                $request->user()
+                $request->user(),
+                isset($data['qualifying_amount_centavos']) ? (int) $data['qualifying_amount_centavos'] : null
             );
         } catch (InvalidBookingTransitionException | BookingConflictException $e) {
-            return back()->with('error', $e->getMessage());
+            return $request->expectsJson()
+                ? response()->json(['message' => $e->getMessage(), 'errors' => ['qualifying_amount_centavos' => [$e->getMessage()]]], 422)
+                : back()->with('error', $e->getMessage());
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json($fresh->financialSummary());
         }
 
         $msg = $data['decision'] === 'approved'
