@@ -285,7 +285,8 @@ class ExpirationService
     {
         return DB::transaction(function () use ($booking) {
             $booking = Booking::whereKey($booking->id)->lockForUpdate()->firstOrFail();
-            if ($booking->status !== Booking::STATUS_PENDING) {
+            if ($booking->status !== Booking::STATUS_PENDING
+                || $booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
                 return $booking;
             }
 

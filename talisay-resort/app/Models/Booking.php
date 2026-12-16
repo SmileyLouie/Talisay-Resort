@@ -547,6 +547,18 @@ class Booking extends Model
         return $requiresId;
     }
 
+    public function latestCancellationRequest()
+    {
+        return $this->hasOne(CancellationRequest::class)->latestOfMany();
+    }
+
+    public function cancellationRequest(): ?CancellationRequest
+    {
+        $lead = $this->isGroupLead() ? $this : $this->groupSiblings()->first();
+
+        return $lead->latestCancellationRequest()->first();
+    }
+
     public function financialSummary(bool $group = true): array
     {
         return app(\App\Services\Pricing\BookingFinancials::class)->forBooking($this, $group);

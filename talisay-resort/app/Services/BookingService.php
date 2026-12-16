@@ -1130,22 +1130,15 @@ class BookingService
     public function previewCancellation(Booking $booking, bool $groupScope = true): array
     {
         $payment = $booking->payment()->first();
-        // Policy refunds only apply to verified successful collections — not declined / pending invoices.
-        if ($groupScope && $payment && $booking->isGroupLead() && $payment->groupPayments()->isNotEmpty()) {
-            $paid = 0.0;
-            foreach (collect([$payment])->concat($payment->groupPayments()) as $gp) {
-                if (in_array($gp->status, ['success', 'refunded'], true)) {
-                    $paid += $gp->amountCollected();
-                }
-            }
-            $paid = round($paid, 2);
-        } else {
-            $paid = ($payment && in_array($payment->status, ['success', 'refunded'], true))
-                ? $payment->amountCollected()
-                : 0.0;
+        $payments = $payment ? collect([$payment]) : collect();
+        if ($groupScope && $payment && $booking->isGroupLead()) {
+            $payments = $payments->concat($payment->groupPayments()->filter(
+                fn (Payment $other) => $other->booking?->status !== Booking::STATUS_CANCELLED
+            ));
         }
-        $start = $booking->stayWindow()[0];
-        $hoursUntil = ($start->getTimestamp() - now()->getTimestamp()) / 3600;
+        $paid = round($payments->sum(fn (Payment $item) => $item->amountCollected()), 2);
+        $completed = round($payments->sum(fn (Payment $item) => $item->amountRefunded()), 2);
+        $net = max(0, round($paid - $completed, 2));
 
         if (! $payment || $paid <= 0) {
             return [
@@ -1163,7 +1156,7 @@ class BookingService
                 'paid' => $paid,
                 'percent' => 0,
                 'refund' => 0.0,
-                'kept' => $paid,
+                'kept' => $net,
                 'rule' => 'none',
                 'processing_fee' => 0.0,
                 'message' => 'Previously rescheduled bookings are non-refundable under resort policy. The ₱' . number_format($paid, 2) . ' payment is retained by the resort.',
@@ -1177,8 +1170,8 @@ class BookingService
         $grossRefund = round($paid * $percent / 100, 2);
         $feePct = ResortPolicy::refundAdminFeePercent();
         $processingFee = ($grossRefund > 0 && $feePct > 0) ? round($grossRefund * ($feePct / 100), 2) : 0.0;
-        $refund = max(0.0, round($grossRefund - $processingFee, 2));
-        $kept = round($paid - $refund, 2);
+        $refund = max(0.0, round($grossRefund - $processingFee - $completed, 2));
+        $kept = round(max(0, $net - $refund), 2);
 
         if ($percent >= 100) {
             $message = $processingFee > 0
@@ -1233,37 +1226,11 @@ class BookingService
         $metadata['refund_amount'] = $preview['refund'];
         $metadata['kept_amount'] = $preview['kept'];
         $metadata['refund_rule'] = $preview['rule'];
-        $metadata['refunded_at'] = now()->toIso8601String();
-
-        $declinedWithProof = $payment->status === 'failed'
-            && ($payment->proof_path || $payment->guestReference());
-
-        if ($preview['rule'] === 'unpaid') {
-            // Never invent collection from the invoice. Declined online proofs keep their
-            // claimed amount so staff can still record a discretionary refund if money arrived.
-            if ($declinedWithProof) {
-                $metadata['paid_amount'] = round((float) $payment->amount, 2);
-            } else {
-                $metadata['paid_amount'] = 0;
-                $metadata['amount_collected'] = 0;
-            }
-        } else {
-            // Never invent a paid amount from the invoice total when nothing was collected.
-            $metadata['paid_amount'] = round((float) $preview['paid'], 2);
-            $metadata['amount_collected'] = round((float) $preview['paid'], 2);
-        }
+        $metadata['amount_collected'] = $preview['paid'];
 
         $changes = ['metadata' => $metadata];
-
-        if ($preview['rule'] === 'unpaid') {
-            if (in_array($payment->status, ['pending', 'success'], true) && $preview['paid'] <= 0) {
-                $changes['status'] = 'failed';
-            }
-        } elseif ($preview['percent'] >= 100 && $preview['refund'] > 0) {
-            $changes['status'] = 'refunded';
-            $changes['amount'] = $preview['paid'];
-        } elseif ($preview['refund'] > 0) {
-            $changes['amount'] = $preview['kept'];
+        if ($preview['rule'] === 'unpaid' && $payment->status === 'pending') {
+            $changes['status'] = 'failed';
         }
 
         $payment->update($changes);
@@ -1278,7 +1245,6 @@ class BookingService
             return;
         }
 
-        $paid = $metadata['paid_amount'] ?? $payment->amount;
         unset(
             $metadata['payment_status_before_cancel'],
             $metadata['paid_amount'],
@@ -1291,7 +1257,6 @@ class BookingService
 
         $payment->update([
             'status' => $previous,
-            'amount' => $paid,
             'metadata' => $metadata,
         ]);
     }
@@ -1694,6 +1659,11 @@ class BookingService
         $needsRecalc = $datesChanged || $unitChanged || $timeChanged || $activitiesChanged;
 
         DB::transaction(function () use ($booking, $oldUnit, $unit, $guests, $hasParty, $adults, $children, $checkIn, $checkOut, $nights, $datesChanged, $unitChanged, $timeChanged, $activitiesChanged, $syncActivities, $activityIds, $activityQtys, $keepCustomIds, $newCustomTitle, $newCustomPrice, $newCustomQty, $extraHours, $effOut, $hourStart, $hourlyHours, $needsRecalc, $oldDates, $data) {
+            $locked = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if ($locked->status !== $booking->status || $locked->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation has a pending cancellation or is no longer available to change.');
+            }
+
             if ($datesChanged || $unitChanged || ($booking->isHourly() && $timeChanged)) {
                 AccommodationUnit::whereKey($unit->id)->lockForUpdate()->first();
                 $this->assertUnitAvailable(
@@ -2104,6 +2074,11 @@ class BookingService
         $oldDates = $booking->occupiedDates();
 
         DB::transaction(function () use ($booking, $unit, $newIn, $newOut, $newNights, $newSubtotal, $newTaxable, $newTax, $newAmount, $priceDiff, $notes, $oldDates) {
+            $locked = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if ($locked->status !== $booking->status || $locked->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation has a pending cancellation or is no longer available to change.');
+            }
+
             AccommodationUnit::whereKey($unit->id)->lockForUpdate()->first();
             $this->assertUnitAvailable($unit, $newIn, $newOut, $booking->id);
             $this->assertDailyCapacity($newIn, $newOut, (int) $booking->guests_count, $booking->id);
@@ -2278,6 +2253,11 @@ class BookingService
 
         $downgradeRefund = 0.0;
         DB::transaction(function () use ($booking, $newUnit, $newAmount, $priceDiff, $notes, $unitChanged, $replaceActivities, $addons, $isMidStayUpgrade, &$downgradeRefund) {
+            $locked = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if ($locked->status !== $booking->status || $locked->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation has a pending cancellation or is no longer available to change.');
+            }
+
             if ($unitChanged) {
                 AccommodationUnit::whereKey($newUnit->id)->lockForUpdate()->first();
                 $this->assertUnitAvailable($newUnit, $booking->checkInDate(), $booking->checkOutDate(), $booking->id);

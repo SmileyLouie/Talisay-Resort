@@ -89,6 +89,13 @@ class BookingFinancials
             }
         }
 
+        $decision = $group && $booking->status === Booking::STATUS_CANCELLED ? $booking->cancellationRequest() : null;
+        if ($decision?->settlement_centavos !== null) {
+            $total = $decision->settlement_centavos;
+            $summary['cancellation_settlement_centavos'] = $total;
+            $summary['lines'] = [$this->line($booking, 'cancellation_settlement', 'Cancellation settlement', 1, $total, $total)];
+        }
+
         $summary += $this->balances($total, $verified, $refunded, $deposit);
         $summary['refund_due_centavos'] = $requests->isNotEmpty() || $summary['cancellation_settlement_centavos'] > 0
             ? $summary['overpayment_centavos']

@@ -139,6 +139,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings/{booking}/guests/{guest}/toggle-checkin', [WebBookingController::class, 'toggleGuestCheckIn'])->middleware('permission:bookings,check_in_out')->name('bookings.guests.toggle-checkin');
         Route::post('/bookings/{booking}/check-out', [WebBookingController::class, 'checkOut'])->middleware('permission:bookings,check_in_out')->name('bookings.check-out');
         Route::post('/bookings/{booking}/cancel', [WebBookingController::class, 'cancel'])->middleware('permission:bookings,cancel')->name('bookings.cancel');
+        Route::post('/bookings/{booking}/cancellation-requests/{cancellationRequest}/approve', [\App\Http\Controllers\WebCancellationRequestController::class, 'approve'])->middleware('permission:bookings,cancel')->name('bookings.cancellation-requests.approve');
+        Route::post('/bookings/{booking}/cancellation-requests/{cancellationRequest}/decline', [\App\Http\Controllers\WebCancellationRequestController::class, 'decline'])->middleware('permission:bookings,cancel')->name('bookings.cancellation-requests.decline');
         Route::post('/bookings/{booking}/discount-verify', [WebBookingController::class, 'verifyDiscount'])->middleware('permission:bookings,confirm')->name('bookings.discount-verify');
         Route::post('/bookings/{booking}/discount-claims/{claim}/verify', [WebBookingController::class, 'verifyDiscountClaim'])->middleware('permission:bookings,confirm')->name('bookings.discount-claim-verify');
         Route::post('/bookings/{booking}/discount-claims/approve-all', [WebBookingController::class, 'approveAllDiscountClaims'])->middleware('permission:bookings,confirm')->name('bookings.discount-claims-approve-all');

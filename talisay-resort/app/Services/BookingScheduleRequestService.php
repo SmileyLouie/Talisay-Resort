@@ -34,6 +34,10 @@ class BookingScheduleRequestService
      */
     public function assertEligible(Booking $booking, string $type): void
     {
+        if ($booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+            throw new InvalidBookingTransitionException('This reservation has a pending cancellation request.');
+        }
+
         if (! BookingRules::scheduleRequestsEnabled()) {
             throw new InvalidBookingTransitionException('Early check-in and late check-out requests are currently turned off.');
         }

@@ -1161,56 +1161,32 @@ class WebTouristPortalController extends WebControllers
             ->with('success', 'Complete payment, then submit your reference and receipt to confirm.');
     }
 
-    public function cancelBooking(Request $request, Booking $booking)
+    public function cancelBooking(Request $request, Booking $booking, \App\Services\CancellationRequestService $cancellations)
     {
         Gate::authorize('cancel', $booking);
 
-        $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
-        if (! $check['allowed']) {
-            return back()->with('error', $check['reason'] ?? 'This reservation can no longer be cancelled.');
-        }
-
-        $payoutData = $request->validate([
-            'refund_method'         => 'nullable|in:gcash,gotyme,bank,cash,resort_credit',
-            'recipient_name'        => 'nullable|string|max:120',
-            'recipient_account'     => 'nullable|string|max:120',
+        $data = $request->validate([
+            'cancellation_reason' => 'nullable|string|max:500',
+            'refund_method' => 'nullable|in:gcash,gotyme,bank,cash,resort_credit',
+            'recipient_name' => 'nullable|string|max:120',
+            'recipient_account' => 'nullable|string|max:120',
             'request_force_majeure' => 'nullable|boolean',
         ]);
 
         try {
-            $booking = $this->bookings->cancel(
-                $booking,
-                $request->input('cancellation_reason'),
-                'booking_cancelled_by_tourist',
-                [
-                    'refund_method'         => $payoutData['refund_method'] ?? null,
-                    'recipient_name'        => $payoutData['recipient_name'] ?? null,
-                    'recipient_account'     => $payoutData['recipient_account'] ?? null,
-                    'request_force_majeure' => $request->boolean('request_force_majeure'),
-                ]
-            );
+            $cancellation = $cancellations->submit($booking, $request->user(), $data['cancellation_reason'] ?? null,
+                \Illuminate\Support\Arr::except($data, ['cancellation_reason']));
         } catch (InvalidBookingTransitionException $e) {
-            return back()->with('error', $e->getMessage());
+            return $request->expectsJson()
+                ? response()->json(['code' => 'action_unavailable', 'message' => $e->getMessage()], 409)
+                : back()->with('error', $e->getMessage());
         }
 
-        $refundNote = $this->bookings->describeCancellation($booking);
+        $message = 'Your cancellation request has been submitted. Your reservation remains active until the request is approved.';
 
-        NotificationModel::notifyUser(
-            $booking->user_id,
-            'booking',
-            'Reservation Cancelled',
-            "Your reservation {$booking->reference_no} has been cancelled. {$refundNote}",
-            ['booking_id' => $booking->id]
-        );
-        NotificationModel::notifyAdminsAndStaff(
-            'booking',
-            'Reservation Cancelled by Guest',
-            Auth::user()->name . " cancelled reservation {$booking->reference_no}. {$refundNote}",
-            ['booking_id' => $booking->id]
-        );
-
-        return redirect()->route('tourist.bookings')
-            ->with('success', "Reservation {$booking->reference_no} has been cancelled. {$refundNote}");
+        return $request->expectsJson()
+            ? response()->json(['message' => $message, 'cancellation_request' => $cancellation->payload()], 202)
+            : redirect()->route('tourist.bookings')->with('success', $message);
     }
 
     public function storeSpecialResortBooking(Request $request)

@@ -45,7 +45,7 @@ return new class extends Migration
             $table->string('status', 20)->default('active');
             $table->timestamps();
 
-            $table->index(['accommodation_unit_id', 'start_date', 'end_date']);
+            $table->index(['accommodation_unit_id', 'start_date', 'end_date'], 'booking_allocations_unit_dates_idx');
             $table->index(['booking_id', 'status']);
             $table->index('extension_id');
         });

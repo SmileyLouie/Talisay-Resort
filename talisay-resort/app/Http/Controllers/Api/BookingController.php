@@ -96,7 +96,8 @@ class BookingController extends Controller
             $booking->setAttribute('payment_state', app(PaymentProofService::class)->state($booking->payment));
         }
 
-        return $booking->setAttribute('legacy_payment_status', $booking->payment_status)
+        return $booking->setAttribute('cancellation_request', $booking->cancellationRequest()?->payload())
+            ->setAttribute('legacy_payment_status', $booking->payment_status)
             ->forceFill($booking->financialSummary($group));
     }
 
@@ -516,21 +517,30 @@ class BookingController extends Controller
         return response()->json($this->bookings->previewCancellation($booking));
     }
 
-    public function cancel(Request $request, Booking $booking)
+    public function cancel(Request $request, Booking $booking, \App\Services\CancellationRequestService $cancellations)
     {
         Gate::authorize('cancel', $booking);
 
-        $request->validate(['cancellation_reason' => 'nullable|string|max:255']);
+        $data = $request->validate([
+            'reason' => 'nullable|string|max:500',
+            'cancellation_reason' => 'nullable|string|max:500',
+            'refund_method' => 'nullable|in:gcash,gotyme,bank,cash,resort_credit',
+            'recipient_name' => 'nullable|string|max:120',
+            'recipient_account' => 'nullable|string|max:120',
+            'request_force_majeure' => 'nullable|boolean',
+        ]);
 
-        $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
-        if (! $check['allowed']) {
-            return response()->json(['error' => $check['reason'] ?? 'This reservation can no longer be cancelled.'], 422);
+        try {
+            $cancellation = $cancellations->submit($booking, $request->user(), $data['reason'] ?? $data['cancellation_reason'] ?? null,
+                \Illuminate\Support\Arr::except($data, ['reason', 'cancellation_reason']));
+        } catch (InvalidBookingTransitionException $e) {
+            return response()->json(['code' => 'action_unavailable', 'message' => $e->getMessage()], 409);
         }
 
-        $booking = $this->bookings->cancel($booking, $request->cancellation_reason, 'booking_cancelled_by_tourist');
-        $refundNote = $this->bookings->describeCancellation($booking);
-
-        return response()->json(['message' => 'Booking cancelled. ' . $refundNote, 'booking' => $booking]);
+        return response()->json([
+            'message' => 'Your cancellation request has been submitted. Your reservation remains active until the request is approved.',
+            'cancellation_request' => $cancellation->payload(),
+        ], 202);
     }
 
     public function previewExtension(Request $request, Booking $booking)

@@ -104,6 +104,33 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSessionHasNoErrors()
             ->assertRedirect(route('tourist.bookings'));
 
+        $cancellation = $booking->cancellationRequest();
+        $this->assertSame('pending_review', $cancellation->status);
+        $this->assertNotSame('cancelled', $booking->fresh()->status);
+        $this->assertDatabaseCount('refund_requests', 0);
+        $this->postJson(route('tourist.bookings.cancel', $booking))
+            ->assertAccepted()->assertJsonPath('cancellation_request.id', $cancellation->id);
+
+        $this->actingAs($admin)->postJson(route('bookings.cancellation-requests.decline', [$booking, $cancellation]), [
+            'reason' => 'Please verify booking changes first.',
+        ])->assertOk()->assertJsonPath('cancellation_request.status', 'declined');
+        $this->assertNotSame('cancelled', $booking->fresh()->status);
+        $this->actingAs($guest)->postJson(route('tourist.bookings.cancel', $booking), [
+            'cancellation_reason' => 'Family emergency',
+            'refund_method' => 'gcash',
+            'recipient_name' => 'Juan Dela Cruz',
+            'recipient_account' => '09174829164',
+        ])->assertAccepted();
+        $cancellation = $booking->cancellationRequest();
+        $this->assertNotNull(\App\Models\Booking::getConflictingBooking($unit->id, $checkIn, $checkOut));
+
+        $this->actingAs($admin)->postJson(route('bookings.cancellation-requests.approve', [$booking, $cancellation]))
+            ->assertOk()->assertJsonPath('cancellation_request.status', 'approved');
+        $this->assertSame('cancelled', $booking->fresh()->status);
+        $this->assertNull(\App\Models\Booking::getConflictingBooking($unit->id, $checkIn, $checkOut));
+        $this->assertSame(5000, $booking->fresh()->financialSummary()['financials']['cancellation_settlement_centavos']);
+        $this->assertSame(95000, $booking->fresh()->financialSummary()['financials']['refund_due_centavos']);
+
         $refundReq = RefundRequest::where('booking_id', $booking->id)->firstOrFail();
         $this->assertSame(RefundRequest::STATUS_PENDING, $refundReq->status);
         $this->assertEquals(1000.0, (float) $refundReq->paid_amount);
