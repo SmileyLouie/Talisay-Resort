@@ -35,7 +35,7 @@
                 @endforeach
             </ul>
 
-            <h2 id="payment">2. Payments &amp; Downpayment Policy</h2>
+            <h2 id="payment">2. Payments &amp; Down Payment Policy</h2>
             <ul>
                 @foreach(($paymentsRules ?? \App\Support\ResortPolicy::paymentsRules($paymentNames ?? [], $receiptUpload ?? true)) as $pRule)
                     <li>{{ $pRule }}</li>

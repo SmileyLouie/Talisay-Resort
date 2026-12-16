@@ -5448,13 +5448,20 @@ button.lp-gallery-item {
 
 .lp-room-row.is-unavailable {
     position: relative;
-    pointer-events: none;
-    user-select: none;
+    background: #f8fafc;
+    border-radius: 16px;
+    padding: 16px;
+    margin: 6px 0;
 }
 
 .lp-room-row.is-unavailable>*:not(.lp-unavailable-badge) {
-    filter: blur(2px);
-    opacity: .45;
+    opacity: .64;
+    filter: grayscale(.35);
+}
+
+.lp-room-row.is-unavailable .lp-room-actions button {
+    pointer-events: none;
+    cursor: not-allowed;
 }
 
 .lp-room-row.is-unavailable .lp-btn {

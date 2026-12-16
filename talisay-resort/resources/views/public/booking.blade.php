@@ -244,7 +244,12 @@
                         <button type="button" onclick="this.parentElement.hidden=true"
                             style="background:none;border:0;color:#1e40af;font-weight:800;cursor:pointer;">&times;</button>
                     </div>
-                    <div id="roomList"></div>
+                        <div id="roomInlineAlert" role="alert" hidden
+                            style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                            <span><i class="bi bi-exclamation-octagon-fill me-1"></i><span id="roomInlineAlertText"></span></span>
+                            <button type="button" onclick="this.parentElement.hidden=true" style="background:none;border:0;color:#9f1239;font-weight:800;cursor:pointer;">&times;</button>
+                        </div>
+                        <div id="roomList"></div>
 
                     <div id="activityBlock">
                         <h3 class="lp-guest-head">Add activities <small>Optional</small></h3>
@@ -1007,18 +1012,20 @@
                 if (state.stay === 'hour') {
                     state.inn = key; state.out = null;
                     paint(); closeDates();
+                    refreshLiveAvailability();
                     return;
                 }
                 if (choosingOut()) {
                     if (key <= state.inn || nightsBetween(state.inn, key) < MIN_NIGHTS) return;
                     state.out = key;
                     paint(); closeDates();
+                    refreshLiveAvailability();
                     return;
                 }
                 state.inn = key;
                 if (state.out && (state.out <= key || nightsBetween(key, state.out) < MIN_NIGHTS || (state.kind === 'exclusive' && exclusiveClash(key, state.out)))) state.out = null;
                 paint();
-                if (state.out) closeDates(); else openDates('out');
+                if (state.out) { closeDates(); refreshLiveAvailability(); } else openDates('out');
             }
             function choosingOut() {
                 return dateTarget === 'out' && state.stay === 'night' && !!state.inn && !$('datePop').hidden;
@@ -1054,6 +1061,29 @@
             function needDates() {
                 openDates(state.inn ? 'out' : 'in');
             }
+            let BACKEND_AVAILABILITY = {};
+            function buildAvailabilityUrl() {
+                if (!AVAILABILITY_URL) return '';
+                const url = new URL(AVAILABILITY_URL, window.location.origin);
+                if (state.inn) {
+                    url.searchParams.set('check_in', state.inn);
+                    if (state.stay === 'hour') {
+                        url.searchParams.set('hour_start', $('hourStart')?.value || '14:00');
+                        url.searchParams.set('hours_count', String(hoursChosen()));
+                    } else if (state.out && state.out > state.inn) {
+                        url.searchParams.set('check_out', state.out);
+                    }
+                }
+                return url.toString();
+            }
+            function showRoomInlineAlert(msg) {
+                const box = $('roomInlineAlert');
+                const txt = $('roomInlineAlertText');
+                if (box && txt) {
+                    txt.textContent = msg || '';
+                    box.hidden = !msg;
+                }
+            }
             function catalogUnits() {
                 const hours = Math.max(1, Math.min(12, Number($('hourCount').value || 1)));
                 let start = null;
@@ -1067,10 +1097,25 @@
                 }
                 return UNITS.filter((unit) => state.stay !== 'hour' || unit.hourly !== false).map((unit) => {
                     const total = state.stay === 'hour' ? unit.hour * hours : (start && end ? unit.night * nightsBetween(start, end) : Number(unit.night || 0));
-                    const isBooked = !!(start && end) && (overlaps(unit, start, end) || (state.stay === 'hour' && morningTaken(unit, start)));
-                    const mgmtUnavailable = unit.isAvailable === false;
-                    const open = !!(start && end) && !mgmtUnavailable && !isBooked;
-                    return Object.assign({}, unit, { total, open, isBooked, mgmtUnavailable });
+                    const evalInfo = window.TalisayTourist && typeof window.TalisayTourist.evaluateUnitAvailability === 'function'
+                        ? window.TalisayTourist.evaluateUnitAvailability(unit, BACKEND_AVAILABILITY, {
+                            check_in: start,
+                            check_out: end,
+                            stay_type: state.stay,
+                            hour_start: $('hourStart')?.value || '14:00',
+                            hours_count: hours,
+                            check_out_time: CHECK_OUT_TIME,
+                        })
+                        : null;
+                    const mgmtUnavailable = evalInfo ? evalInfo.mgmtUnavailable : (unit.isAvailable === false);
+                    const isBooked = evalInfo
+                        ? (!evalInfo.available && !evalInfo.mgmtUnavailable && !!(start && end))
+                        : (!!(start && end) && (overlaps(unit, start, end) || (state.stay === 'hour' && morningTaken(unit, start))));
+                    const open = evalInfo ? (!!(start && end) && evalInfo.available) : (!!(start && end) && !mgmtUnavailable && !isBooked);
+                    const unavailableMessage = evalInfo && !evalInfo.available
+                        ? evalInfo.message
+                        : (unit.name + ' is unavailable for your selected dates. Please choose another room or change your dates.');
+                    return Object.assign({}, unit, { total, open, isBooked, mgmtUnavailable, unavailableMessage });
                 });
             }
             function availableUnits() {
@@ -1252,18 +1297,16 @@
                 shown.forEach((unit) => {
                     const row = document.createElement('article');
                     row.className = 'lp-room-row' + (unit.open ? '' : ' is-unavailable') + (unit.open && String(unit.id) === bestId ? ' is-best' : '');
-                    const reasonText = unit.mgmtUnavailable
-                        ? (unit.statusReason || 'Temporarily unavailable by management.')
-                        : 'Already occupied / booked for these dates';
+                    const reasonText = unit.unavailableMessage || (unit.mgmtUnavailable
+                        ? (unit.statusReason || 'This accommodation is currently unavailable.')
+                        : (unit.name + ' is unavailable for your selected dates. Please choose another room or change your dates.'));
                     if (!unit.open) {
                         row.setAttribute('aria-disabled', 'true');
                         row.title = reasonText;
                     }
                     const statusBadgeHtml = unit.open
                         ? '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#dcfce7;color:#166534;border:1px solid #bbf7d0;margin-bottom:4px;"><i class="bi bi-check-circle-fill"></i> Available</span>'
-                        : (unit.mgmtUnavailable
-                            ? '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;margin-bottom:4px;"><i class="bi bi-tools"></i> ' + text(unit.unitStatusLabel || 'Unavailable') + '</span>'
-                            : '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;margin-bottom:4px;"><i class="bi bi-lock-fill"></i> Occupied / Not Available</span>');
+                        : '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;margin-bottom:4px;"><i class="bi bi-lock-fill"></i> Unavailable</span>';
                     const reasonHtml = !unit.open
                         ? '<p style="margin:4px 0 0;font-size:12px;color:#9a3412;font-weight:600;"><i class="bi bi-info-circle-fill"></i> ' + text(reasonText) + (unit.nextAvailable && !unit.mgmtUnavailable ? ' · Next open: ' + pretty(unit.nextAvailable) : '') + '</p>'
                         : '';
@@ -1291,16 +1334,12 @@
                         paintButton();
                         button.addEventListener('click', () => { togglePick(unit.id); paintButton(); });
                     } else {
-                        button.innerHTML = unit.mgmtUnavailable
-                            ? '<i class="bi bi-tools"></i> ' + text(unit.unitStatusLabel || 'Unavailable')
-                            : '<i class="bi bi-lock"></i> Occupied';
+                        button.innerHTML = '<i class="bi bi-lock"></i> Unavailable';
                         button.disabled = true;
                         button.setAttribute('aria-disabled', 'true');
                         const badge = document.createElement('span');
                         badge.className = 'lp-unavailable-badge';
-                        badge.innerHTML = unit.mgmtUnavailable
-                            ? '<i class="bi bi-tools" aria-hidden="true"></i> ' + text(unit.unitStatusLabel || 'Unavailable')
-                            : '<i class="bi bi-lock-fill" aria-hidden="true"></i> Occupied';
+                        badge.innerHTML = '<i class="bi bi-lock-fill" aria-hidden="true"></i> Unavailable';
                         row.appendChild(badge);
                     }
                     const actions = document.createElement('div');
@@ -1468,10 +1507,11 @@
             function refreshLiveAvailability() {
                 if (liveAvailBusy || !AVAILABILITY_URL) return;
                 liveAvailBusy = true;
-                fetch(AVAILABILITY_URL, { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+                fetch(buildAvailabilityUrl(), { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
                     .then((res) => res.ok ? res.json() : null)
                     .then((data) => {
                         if (!data || !data.units) return;
+                        BACKEND_AVAILABILITY = (data.availability && typeof data.availability === 'object') ? data.availability : {};
                         const prevOpenIds = new Set(catalogUnits().filter((u) => u.open).map((u) => String(u.id)));
                         UNITS.forEach((unit) => {
                             const key = String(unit.id);
@@ -1497,13 +1537,19 @@
                             const toastText = $('liveSameDayToastText');
                             if (toast && toastText) {
                                 const names = newlyOccupied.map((u) => u.name).join(', ');
-                                toastText.textContent = 'Live update: ' + names + ' just became occupied for ' + pretty(state.inn) + '. Other available rooms/cottages can still be booked.';
+                                toastText.textContent = names + ' is unavailable for your selected dates. Please choose another room or change your dates.';
                                 toast.hidden = false;
                             }
                         }
-                        const before = state.picked.length;
+                        const removedPicked = state.picked.filter((id) => !catalog.some((u) => String(u.id) === String(id) && u.open));
                         state.picked = state.picked.filter((id) => catalog.some((u) => String(u.id) === String(id) && u.open));
-                        if (before !== state.picked.length && typeof paintBar === 'function') paintBar();
+                        if (removedPicked.length > 0) {
+                            const removedNames = removedPicked
+                                .map((id) => UNITS.find((u) => String(u.id) === String(id))?.name || 'Your selected accommodation')
+                                .join(', ');
+                            showRoomInlineAlert(removedNames + ' is unavailable for your selected dates. Please choose another room or change your dates.');
+                            paintPickBar();
+                        }
                         if (data.policy) applyLivePolicy(data.policy);
                         renderRooms();
                         paintActivities();
@@ -1554,7 +1600,7 @@
                     const dpNotice = pf.querySelector('[data-dp-notice]');
                     if (dpNotice && policy.down_payment_notice) dpNotice.textContent = policy.down_payment_notice;
                     const dpPctLabel = pf.querySelector('.js-dp-pct-label');
-                    if (dpPctLabel) dpPctLabel.textContent = pct + '% Downpayment';
+                    if (dpPctLabel) dpPctLabel.textContent = pct + '% Down Payment';
                     const dpRules = pf.querySelector('[data-dp-rules]');
                     if (dpRules && Array.isArray(policy.down_payment_rules)) {
                         dpRules.innerHTML = '';
@@ -1565,9 +1611,9 @@
                         });
                     }
                     const dpRadioTitle = pf.querySelector('[data-dp-radio-title]');
-                    if (dpRadioTitle) dpRadioTitle.textContent = pct + '% Downpayment';
+                    if (dpRadioTitle) dpRadioTitle.textContent = pct + '% Down Payment';
                     const dpRadioSub = pf.querySelector('[data-dp-radio-sub]');
-                    if (dpRadioSub) dpRadioSub.textContent = 'Pay ' + pct + '% now · Pay Later at resort';
+                    if (dpRadioSub) dpRadioSub.textContent = 'Pay ' + pct + '% now · Remaining balance at resort';
                     const downInput = pf.querySelector('input[name="payment_plan"][value="down"]');
                     const fullInput = pf.querySelector('input[name="payment_plan"][value="full"]');
                     if (downInput) {
@@ -1821,15 +1867,15 @@
                 if (discRow) {
                     discRow.hidden = discountAmt <= 0;
                     if ($('reviewDiscountLabel')) {
-                        const baseLbl = discOpt?.dataset.label ? ('Discount (' + discOpt.dataset.label + ')') : 'Discount';
+                        const baseLbl = discOpt?.dataset.label ? (discOpt.dataset.label) : 'Discount';
                         $('reviewDiscountLabel').textContent = isPendingIdDiscount
-                            ? (baseLbl + discScopeNote + ' · Applied after ID approval')
-                            : (baseLbl + discScopeNote);
+                            ? ('Pending Discount (' + baseLbl + discScopeNote + ') · Under review')
+                            : ('Applied Promotion (' + baseLbl + discScopeNote + ')');
                     }
                     if ($('reviewDiscount')) {
                         $('reviewDiscount').textContent = isPendingIdDiscount
-                            ? ('Est. -' + peso(discountAmt) + ' after approval')
-                            : ('-' + peso(discountAmt));
+                            ? ('Est. −' + peso(discountAmt) + ' upon approval')
+                            : ('−' + peso(discountAmt));
                     }
                 }
                 const appliedDiscountNow = isPendingIdDiscount ? 0 : discountAmt;
@@ -1952,12 +1998,12 @@
                 if (badge) {
                     badge.style.display = 'inline-block';
                     if (!error) {
-                        badge.textContent = reqId ? 'ID proof ready · Applied' : 'Applied';
-                        badge.style.background = '#ecfdf5';
-                        badge.style.color = '#047857';
-                        badge.style.border = '1px solid #a7f3d0';
+                        badge.textContent = reqId ? 'Pending Discount · Under Review' : 'Promotion Applied';
+                        badge.style.background = reqId ? '#fffbeb' : '#ecfdf5';
+                        badge.style.color = reqId ? '#b45309' : '#047857';
+                        badge.style.border = reqId ? '1px solid #fde68a' : '1px solid #a7f3d0';
                     } else {
-                        badge.textContent = reqId ? 'ID details required' : 'Code required';
+                        badge.textContent = reqId ? 'Supporting ID required' : 'Promo code required';
                         badge.style.background = '#fffbeb';
                         badge.style.color = '#b45309';
                         badge.style.border = '1px solid #fde68a';
@@ -1976,7 +2022,11 @@
                 const totalGuests = Math.max(1, Number($('payAdults')?.value || 1) + Number($('payChildren')?.value || 0));
                 const currentElig = Math.max(1, parseInt($('bookDiscountEligibleGuests')?.value || '1', 10) || 1);
                 if (currentElig + list.children.length >= totalGuests) {
-                    alert('You cannot add more discount IDs than the total number of guests (' + totalGuests + ').');
+                    const errEl = $('bookDiscountError');
+                    if (errEl) {
+                        errEl.textContent = 'You cannot add more discount claimants than the declared number of guests (' + totalGuests + ').';
+                        errEl.hidden = false;
+                    }
                     return;
                 }
                 const idOpts = Array.from(discSel.options)
@@ -2372,6 +2422,8 @@
                     + (units.length > 1 ? ' Each room or cottage needs at least one adult.' : '');
                 paintPayItems(units.map((unit) => [unit.name + ' · ' + stayLength(), peso(unit.total)])
                     .concat(acts.map((act) => [act.title + ' · ' + act.people + (act.people === 1 ? ' person' : ' people'), act.price > 0 ? peso(act.price * act.people) : 'Included'])));
+                window.__bookingPickedUnits = units;
+                window.dispatchEvent(new CustomEvent('booking:units-changed'));
                 refreshActivityTotal();
                 show(3, 'review');
             }
@@ -2422,10 +2474,16 @@
                 fillParty({ adults: VISITOR_CAP, children: 0 }, 1, guests);
                 $('partyHint').textContent = 'Up to ' + VISITOR_CAP + ' guests, the resort’s daily visitor cap.';
                 paintPayItems([[EXCLUSIVE_TITLE + ' · ' + label, peso(quote.total)], ['All activities', 'Free']]);
+                window.__bookingPickedUnits = units;
+                window.dispatchEvent(new CustomEvent('booking:units-changed'));
                 refreshActivityTotal();
                 show(3, 'review');
             }
             function openPayment() {
+                if (typeof window.__validateGuestManifestBeforePayment === 'function') {
+                    const gmRes = window.__validateGuestManifestBeforePayment();
+                    if (gmRes && !gmRes.valid) return;
+                }
                 const discSel = $('bookDiscountSelect');
                 const discOpt = discSel?.selectedOptions?.[0];
                 if (discOpt && discOpt.value) {
@@ -2472,9 +2530,10 @@
                 $('hourBox').hidden = state.stay !== 'hour';
                 $('labelOutWrap').hidden = state.stay === 'hour';
                 if (!$('datePop').hidden) openDates('in'); else paint();
+                if (state.inn) refreshLiveAvailability();
             });
-            $('hourStart').addEventListener('change', () => { fillHourEnd(); paint(); });
-            $('hourEnd').addEventListener('change', () => { $('hourCount').value = $('hourEnd').value; paint(); });
+            $('hourStart').addEventListener('change', () => { fillHourEnd(); paint(); if (state.inn) refreshLiveAvailability(); });
+            $('hourEnd').addEventListener('change', () => { $('hourCount').value = $('hourEnd').value; paint(); if (state.inn) refreshLiveAvailability(); });
             $('openIn').addEventListener('click', () => {
                 if (!$('datePop').hidden && dateTarget === 'in') closeDates(); else openDates('in');
             });
