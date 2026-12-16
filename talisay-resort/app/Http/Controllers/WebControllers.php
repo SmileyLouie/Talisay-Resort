@@ -3014,7 +3014,7 @@ class WebControllers extends Controller
             $query->where(function ($q) use ($term) {
                 $q->where('comment', 'like', $term)
                     ->orWhereHas('user', fn($u) => $u->where('name', 'like', $term))
-                    ->orWhereHas('booking', fn($b) => $b->where('reference_no', 'like', $term)->orWhere('guest_name', 'like', $term));
+                    ->orWhereHas('booking', fn ($b) => $b->where('reference_no', 'like', $term)->orWhere('guest_name_manual', 'like', $term));
             });
         }
 

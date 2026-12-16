@@ -1304,9 +1304,12 @@ class WebTouristPortalController extends WebControllers
         return redirect()->route('tourist.bookings')->with('success', $msg);
     }
 
-    public function bookingReceipt(Booking $booking)
+    public function bookingReceipt(Request $request, Booking $booking)
     {
         Gate::authorize('view', $booking);
+        if ($request->expectsJson()) {
+            return response()->json(['booking_id' => $booking->id, 'reference_no' => $booking->displayReference()] + $booking->financialSummary());
+        }
 
         $booking->load(['accommodationUnit', 'activities', 'payment', 'user']);
 
@@ -1384,7 +1387,7 @@ class WebTouristPortalController extends WebControllers
             'price_breakdown'  => $breakdown->toArray(),
             'tax_note'         => $breakdown->taxNote,
             'conflict_message' => $conflict ? ($hourly ? "{$unit->unit_number} is already booked for that time." : "{$unit->unit_number} is already booked on these dates.") : (! $unit->is_available ? "{$unit->unit_number} is marked unavailable." : null),
-            'booked_ranges'    => Booking::getBookedDateRangesForUnit($unit->id),
+            'booked_ranges'    => Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($unit->id), $excludeId),
         ]);
     }
 

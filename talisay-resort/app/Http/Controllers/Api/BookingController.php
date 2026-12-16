@@ -97,6 +97,7 @@ class BookingController extends Controller
         }
 
         return $booking->setAttribute('cancellation_request', $booking->cancellationRequest()?->payload())
+            ->setAttribute('refund_request', $booking->latestRefundRequest()->first()?->financialPayload())
             ->setAttribute('legacy_payment_status', $booking->payment_status)
             ->forceFill($booking->financialSummary($group));
     }

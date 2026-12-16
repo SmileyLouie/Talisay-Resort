@@ -579,7 +579,7 @@ class Booking extends Model
             return 0.0;
         }
 
-        return max(0.0, round((float) $this->total_amount - $this->amountReceived(), 2));
+        return $this->financialSummary(false)['financials']['remaining_balance_centavos'] / 100;
     }
 
     public function scopeListStage($query, string $stage)
@@ -1078,7 +1078,11 @@ class Booking extends Model
 
     public function groupBalanceDue(): float
     {
-        return round((float) $this->groupSiblings()->sum(fn (self $b) => $b->balanceDue()), 2);
+        if (! in_array($this->status, [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED], true)) {
+            return 0.0;
+        }
+
+        return $this->financialSummary()['financials']['remaining_balance_centavos'] / 100;
     }
 
     public static function generateReferenceNo(string $prefix = 'TBR'): string
@@ -1296,6 +1300,7 @@ class Booking extends Model
             ->orderBy('extension_start')
             ->get()
             ->map(fn (BookingExtension $ext) => [
+                'booking_id' => (int) $ext->booking_id,
                 'check_in'  => $ext->extension_start->format('Y-m-d'),
                 'check_out' => $ext->extension_end->format('Y-m-d'),
                 'ref'       => $ext->booking?->reference_no,
@@ -1331,6 +1336,13 @@ class Booking extends Model
      *
      * @return array<int, array{check_in: string, check_out: string}>
      */
+    public static function publicCalendarRanges(array $ranges, array $excludeIds = []): array
+    {
+        $ranges = array_filter($ranges, fn (array $range) => ! in_array($range['booking_id'] ?? null, $excludeIds, true));
+
+        return array_values(array_map(fn (array $range) => \Illuminate\Support\Arr::except($range, ['booking_id', 'ref', 'reference_no']), $ranges));
+    }
+
     public static function fullResortRanges(): array
     {
         return self::whereIn('status', self::ACTIVE_STATUSES)

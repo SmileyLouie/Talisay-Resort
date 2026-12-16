@@ -38,7 +38,9 @@ class BookingActionsController extends Controller
                 'request_cancellation' => $this->action(! $pending && $cancellable['allowed'], $cancellable['reason'] ?? $reason),
                 'submit_payment' => $this->action($active && ! $pending && $financials['remaining_balance_centavos'] > 0
                     && $state['payment_status'] !== 'pending_verification', 'A balance payment is unavailable at this time.'),
-                'request_refund' => $this->action($financials['refund_due_centavos'] > 0 && $booking->latestRefundRequest()->doesntExist(),
+                'request_refund' => $this->action(! $pending && $financials['overpayment_centavos'] > 0 && $booking->refundRequests()->whereIn('status', [
+                    \App\Models\RefundRequest::STATUS_PENDING, \App\Models\RefundRequest::STATUS_APPROVED, \App\Models\RefundRequest::STATUS_PROCESSING,
+                ])->doesntExist(),
                     'There is no unrequested refundable amount on this reservation.'),
             ],
             'cancellation_request' => $cancellation?->payload(),

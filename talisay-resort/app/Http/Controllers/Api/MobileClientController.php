@@ -193,8 +193,8 @@ class MobileClientController extends Controller
                 ->map(fn($label, $value) => ['value' => $value, 'label' => $label])
                 ->values(),
             'activity_usage' => (object) ResortActivity::upcomingUsage(),
-            'exclusive_busy' => Booking::exclusiveBlockedRanges(),
-            'full_resort_days' => Booking::fullResortRanges(),
+            'exclusive_busy' => Booking::publicCalendarRanges(Booking::exclusiveBlockedRanges()),
+            'full_resort_days' => Booking::publicCalendarRanges(Booking::fullResortRanges()),
             'check_in_time' => BookingRules::checkInTime(),
             'check_out_time' => BookingRules::checkOutTime(),
             'min_booking_date' => now()->addDay()->format('Y-m-d'),
@@ -422,7 +422,7 @@ class MobileClientController extends Controller
                 },
                 'images' => collect($unit->images ?? [])->map(fn($path) => url('storage/' . $path))->values(),
                 'tour_video_url' => $unit->tour_video_path ? url('storage/' . $unit->tour_video_path) : null,
-                'ranges' => Booking::getBookedDateRangesForUnit($unit->id),
+                'ranges' => Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($unit->id)),
             ]);
 
         return response()->json(['units' => $units]);
@@ -481,7 +481,7 @@ class MobileClientController extends Controller
             ['payment_method' => 'gcash', 'payment_plan' => 'full']
         );
 
-        $booked = collect(Booking::getBookedDateRangesForUnit($unit->id))
+        $booked = collect(Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($unit->id)))
             ->map(fn(array $range) => [
                 'check_in' => $range['check_in'],
                 'check_out' => $range['check_out'],

@@ -485,6 +485,7 @@ class BookingService
         $note = trim((string) ($data['special_requests'] ?? ''));
 
         $bookings = DB::transaction(function () use ($units, $parties, $data, $note, $adults, $children) {
+            AccommodationUnit::whereKey(collect($units)->pluck('id')->all())->orderBy('id')->lockForUpdate()->get();
             $perUnitOverrides = [];
             $perUnitDiscountMeta = [];
             $perUnitClaims = [];
@@ -3472,6 +3473,9 @@ class BookingService
         DB::transaction(function () use ($payment, $siblings, $amount, $reference, $note, $by, $proofPath) {
             $lead = Payment::whereKey($payment->id)->lockForUpdate()->first();
             app(RefundEligibilityService::class)->assertCanRefund($lead, $amount, $by);
+            if (filled($reference) && ! app(\App\Services\Finance\RefundPayoutReference::class)->claim($lead->gateway, $reference)) {
+                throw new InvalidBookingTransitionException('This payout reference has already been recorded.');
+            }
 
             $allPayments = $siblings->isNotEmpty()
                 ? collect([$lead])->concat(Payment::whereIn('id', $siblings->pluck('id')->all())->lockForUpdate()->orderBy('id')->get())
@@ -4376,7 +4380,7 @@ class BookingService
             $reason = $unit->status_reason ? " ({$unit->status_reason})" : '';
             throw new BookingConflictException("{$unit->unit_number} is scheduled {$unit->statusLabel()} on {$range}{$reason}. Please choose another date or unit.");
         }
-        $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId, $hourStart, $hours);
+        $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId, $hourStart, $hours, DB::transactionLevel() > 0);
         if ($conflict) {
             throw new BookingConflictException($this->describeConflict($unit, $conflict), $conflict);
         }

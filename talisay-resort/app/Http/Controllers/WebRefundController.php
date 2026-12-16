@@ -133,7 +133,7 @@ class WebRefundController extends Controller
                 'notes'             => $updates['admin_notes'],
                 'by'                => $request->user()?->name,
             ]);
-        });
+        }, 3);
 
         $fresh = $refundRequest->fresh(['booking', 'user']);
         if ($fresh->user_id) {
@@ -179,12 +179,7 @@ class WebRefundController extends Controller
                 throw ValidationException::withMessages(['refund' => 'The approved amount exceeds the remaining refundable payment.']);
             }
 
-            $usedReference = RefundRequest::query()
-                ->where('refund_method', $refundRequest->refund_method)
-                ->where('payout_reference', $reference)
-                ->whereKeyNot($refundRequest->id)
-                ->exists();
-            if ($usedReference) {
+            if (! app(\App\Services\Finance\RefundPayoutReference::class)->claim($refundRequest->refund_method, $reference)) {
                 throw ValidationException::withMessages(['payout_reference' => 'This payout reference has already been recorded.']);
             }
 
@@ -262,7 +257,7 @@ class WebRefundController extends Controller
             ]);
 
             return true;
-        });
+        }, 3);
 
         if (! $recorded) {
             return back()->with('success', 'This refund has already been recorded.');
@@ -370,9 +365,13 @@ class WebRefundController extends Controller
         }
         $payer = $target->leadPayment() ?? $target;
         $payer = Payment::query()->lockForUpdate()->findOrFail($payer->id);
-        $ids = $payer->groupPayments()->pluck('id')->push($payer->id);
+        $bookingIds = $payer->groupPayments()->pluck('booking_id')->push($payer->booking_id);
+        if ($payer->booking?->group_reference_no) {
+            $bookingIds = $bookingIds->concat(\App\Models\Booking::where('group_reference_no', $payer->booking->group_reference_no)
+                ->where('policy_snapshot->removed_by_modification', true)->pluck('id'));
+        }
 
-        return Payment::query()->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
+        return Payment::query()->whereIn('booking_id', $bookingIds)->orderBy('id')->lockForUpdate()->get();
     }
 
     private function availableCentavos(Collection $payments, RefundRequest $refund): int
@@ -388,7 +387,12 @@ class WebRefundController extends Controller
             ->get(['approved_amount', 'refund_amount'])
             ->sum(fn (RefundRequest $other) => self::centavos($other->approved_amount ?? $other->refund_amount));
 
-        return max(0, $collected - $completed - $reserved);
+        $available = max(0, $collected - $completed - $reserved);
+        if ($refund->trigger_type === RefundRequest::TRIGGER_OVERPAYMENT && $refund->booking) {
+            $available = min($available, max(0, $refund->booking->financialSummary()['financials']['overpayment_centavos'] - $reserved));
+        }
+
+        return $available;
     }
 
     /** Split a payout in proportion to the verified amount each payment can still refund. */

@@ -79,4 +79,44 @@ class BookingChangeQuoteTest extends TestCase
         $this->assertSame(75000, $booking->fresh()->financialSummary()['financials']['verified_payments_centavos']);
         $this->assertSame(500.0, $original->fresh()->amountCollected());
     }
+
+    public function test_downgrade_keeps_verified_collection_and_allows_one_overpayment_request(): void
+    {
+        [$booking, , $cheaper] = $this->reservation('gcash');
+        $original = $booking->payment;
+        app(BookingService::class)->approvePayment($original);
+        $endpoint = "/api/bookings/{$booking->id}";
+        $selection = ['new_accommodation_unit_id' => $cheaper->id];
+        $quote = $this->postJson("$endpoint/modify/preview", $selection)->assertOk()->json('quote_token');
+        $this->postJson("$endpoint/modify", $selection + ['quote_token' => $quote])
+            ->assertOk()
+            ->assertJsonPath('financials.overpayment_centavos', 25000)
+            ->assertJsonPath('financials.remaining_balance_centavos', 0);
+        $this->assertSame(500.0, $original->fresh()->amountCollected());
+        $this->getJson("$endpoint/actions")->assertOk()->assertJsonPath('actions.request_refund.allowed', true);
+        $id = $this->postJson("$endpoint/refund", ['refund_method' => 'gcash'])
+            ->assertAccepted()->assertJsonPath('refund_request.eligible_amount_centavos', 25000)->json('refund_request.id');
+        $this->postJson("$endpoint/refund", ['refund_method' => 'gcash'])
+            ->assertAccepted()->assertJsonPath('refund_request.id', $id);
+        $this->assertDatabaseCount('refund_requests', 1);
+    }
+
+    public function test_public_availability_and_owned_allocation_exclusion_agree(): void
+    {
+        [$booking] = $this->reservation('cash');
+        $dateQuery = http_build_query([
+            'check_in' => $booking->checkInDate()->toDateString(),
+            'check_out' => $booking->checkOutDate()->toDateString(),
+        ]);
+        $unit = $booking->accommodation_unit_id;
+        $this->getJson("/booking/availability?$dateQuery")
+            ->assertOk()->assertJsonPath("availability.$unit.available", false)
+            ->assertJsonMissingPath("units.$unit.0.booking_id")->assertJsonMissingPath("units.$unit.0.ref");
+        $ownerEndpoint = "/tourist/accommodations/$unit/check-availability?$dateQuery&booking_id={$booking->id}";
+        $this->getJson($ownerEndpoint)->assertOk()->assertJsonPath('available', true);
+
+        Sanctum::actingAs(User::factory()->create(['role' => 'tourist']));
+        $this->getJson($ownerEndpoint)->assertForbidden();
+    }
+
 }

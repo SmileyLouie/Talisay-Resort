@@ -54,6 +54,11 @@ class BookingFinancialsTest extends TestCase
             ->assertJsonPath('financials.required_deposit_centavos', 500000)
             ->assertJsonPath('financials.additional_deposit_centavos', 200000);
 
+        $receipt = $this->getJson("/api/bookings/{$lead->id}/receipt?format=financials")
+            ->assertOk()->assertJsonPath('financials.remaining_balance_centavos', 700000);
+        $this->assertSame('PHP', $receipt->json('financials.currency'));
+        $this->getJson("/api/bookings/{$lead->id}/receipt")
+            ->assertOk()->assertHeader('content-type', 'application/pdf');
         $this->assertSame(500000, $item->financialSummary(false)['financials']['booking_total_centavos']);
     }
 }

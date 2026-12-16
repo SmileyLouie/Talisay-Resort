@@ -185,9 +185,12 @@ class PaymentController extends Controller
         return response()->json(['status' => 'ok']);
     }
 
-    public function receipt(Booking $booking)
+    public function receipt(Request $request, Booking $booking)
     {
         Gate::authorize('view', $booking);
+        if ($request->query('format') === 'financials') {
+            return response()->json(['booking_id' => $booking->id, 'reference_no' => $booking->displayReference()] + $booking->financialSummary());
+        }
 
         $booking->load(['user', 'accommodationUnit', 'payment']);
 

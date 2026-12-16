@@ -298,6 +298,7 @@ class MobileIntegrationController extends Controller
             'total_amount' => $booking->total_amount,
             'payment_status' => $booking->payment?->status,
             'sync_status' => 'synced',
-        ];
+            'cancellation_request' => $booking->cancellationRequest()?->payload(),
+        ] + $booking->financialSummary();
     }
 }

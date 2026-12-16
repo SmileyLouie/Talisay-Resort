@@ -101,7 +101,7 @@ class BookingFinancials
         }
 
         $summary += $this->balances($total, $verified, $refunded, $deposit);
-        $summary['refund_due_centavos'] = $requests->isNotEmpty() || $summary['cancellation_settlement_centavos'] > 0
+        $summary['refund_due_centavos'] = $requests->isNotEmpty() || $booking->status === Booking::STATUS_CANCELLED
             ? $summary['overpayment_centavos']
             : 0;
 

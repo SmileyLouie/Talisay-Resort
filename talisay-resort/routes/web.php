@@ -293,6 +293,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings', [WebTouristPortalController::class, 'storeBooking'])->name('bookings.store');
         Route::post('/bookings/special-resort', [WebTouristPortalController::class, 'storeSpecialResortBooking'])->name('bookings.special-resort');
         Route::get('/bookings/{booking}/receipt', [WebTouristPortalController::class, 'bookingReceipt'])->name('bookings.receipt');
+        Route::post('/bookings/{booking}/refund', \App\Http\Controllers\BookingOverpaymentController::class)->name('bookings.refund');
         Route::get('/bookings/{booking}/actions', \App\Http\Controllers\BookingActionsController::class)->name('bookings.actions');
         Route::post('/bookings/{booking}/modify/preview', [\App\Http\Controllers\BookingChangeController::class, 'preview'])->middleware('throttle:30,1')->name('bookings.modify.preview');
         Route::post('/bookings/{booking}/modify', [WebTouristPortalController::class, 'modifyBooking'])->name('bookings.modify');
