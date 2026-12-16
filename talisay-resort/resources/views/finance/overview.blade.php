@@ -42,7 +42,7 @@
         <strong class="{{ $refunds > 0 ? 'is-bad' : '' }}">₱{{ number_format($refunds, 2) }}</strong>
         <em>
             @if($pendingRefunds)
-                <a href="{{ route('finance.refunds', ['status' => 'pending_review']) }}" class="pay-link">{{ $pendingRefunds }} pending</a>
+                <a href="{{ route('refunds.index', ['status' => 'pending']) }}" class="pay-link">{{ $pendingRefunds }} pending</a>
             @else
                 {{ __('No pending requests') }}
             @endif

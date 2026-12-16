@@ -94,8 +94,9 @@
                 </label>
                 <div class="pt-1 border-t border-slate-100 space-y-2">
                     <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Maximum reschedules per booking (anti-abuse cap)</label>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Maximum Date Changes (Reschedules) per Booking</label>
                         <input type="number" name="max_reschedules_per_booking" min="0" max="10" value="{{ old('max_reschedules_per_booking', \App\Support\ResortPolicy::maxReschedulesPerBooking()) }}" class="form-control-clean text-xs">
+                        <span class="block text-[11px] text-slate-500 mt-1">Only successfully committed date changes consume this allowance. Failed previews, declined requests, and unavailable dates do not count.</span>
                     </div>
                     <label class="flex items-center gap-2 text-xs font-medium text-slate-700 mb-0">
                         <input type="hidden" name="rescheduled_booking_refundable" value="0">
@@ -105,8 +106,86 @@
                     <label class="flex items-center gap-2 text-xs font-medium text-slate-700 mb-0">
                         <input type="hidden" name="noshow_forfeits_payment" value="0">
                         <input type="checkbox" name="noshow_forfeits_payment" value="1" @checked(old('noshow_forfeits_payment', \App\Support\ResortPolicy::noShowForfeitsPayment()))>
-                        No-show bookings forfeit paid downpayment / reservation payment
+                        No-show bookings forfeit paid down payment / reservation payment
                     </label>
+                </div>
+            </div>
+        </div>
+
+        @php
+            $feePctVal = function (string $key, string $fallback = '0'): string {
+                if (method_exists(\App\Support\ResortPolicy::class, 'feePercent')) {
+                    return \App\Support\ResortPolicy::feePercent($key);
+                }
+                $stored = \App\Models\SystemSetting::get($key . '_fee_percent', $fallback);
+                return is_numeric($stored) ? (string) $stored : $fallback;
+            };
+            $modFeePct = old('modification_fee_percent', $feePctVal('modification', '0'));
+            $reschFeePct = old('reschedule_fee_percent', $feePctVal('reschedule', '0'));
+            $cancelFeePct = old('cancellation_fee_percent', $feePctVal('cancellation', (string) \App\Support\ResortPolicy::refundAdminFeePercent()));
+            $modFeeTypesRaw = old('modification_fee_types');
+            if ($modFeeTypesRaw === null) {
+                $storedModTypes = (string) \App\Models\SystemSetting::get('modification_fee_types', '');
+                $decoded = json_decode($storedModTypes, true);
+                if (is_array($decoded)) {
+                    $modFeeTypesRaw = $decoded;
+                } elseif ($storedModTypes !== '') {
+                    $modFeeTypesRaw = array_values(array_filter(array_map('trim', explode(',', $storedModTypes))));
+                } else {
+                    $modFeeTypesRaw = ['downgrade', 'remove_unit'];
+                }
+            }
+            $modFeeTypes = (array) $modFeeTypesRaw;
+            $modTypeChoices = [
+                'downgrade' => 'Room / Cottage Downgrade',
+                'remove_unit' => 'Remove Room / Cottage',
+                'upgrade' => 'Room / Cottage Upgrade (usually 0%)',
+                'add_unit' => 'Add Room / Cottage (usually 0%)',
+                'activity' => 'Activity Change',
+            ];
+        @endphp
+        <div class="rounded-xl border border-slate-200 bg-white p-4 space-y-3" id="policyFeeMaintenanceCard">
+            <div>
+                <h2 class="text-sm font-bold text-slate-800 mb-0.5"><i class="bi bi-percent text-sky-600 me-1.5"></i>Modification, Rescheduling &amp; Cancellation Fees</h2>
+                <p class="text-xs text-slate-500 mb-0">
+                    Configure percentage-based fees separately (0% to 100%; set <strong>0</strong> for no fee). Basis: <strong>current net accommodation value before adjustment, excluding prior fees</strong>. Updating these rates does not retroactively alter historical booking snapshots.
+                </p>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <label for="policyModFeePct" class="block text-xs font-bold text-slate-800 mb-0">Modification Fee (%)</label>
+                    <input type="number" id="policyModFeePct" name="modification_fee_percent" step="0.01" min="0" max="100" required
+                           value="{{ $modFeePct }}" data-percent-fee="1" data-no-validate="1"
+                           class="form-control-clean text-xs w-full bg-white" placeholder="0">
+                    <span class="block text-[11px] text-slate-500">Enter 0 for free modifications.</span>
+                </div>
+
+                <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <label for="policyReschFeePct" class="block text-xs font-bold text-slate-800 mb-0">Rescheduling Fee (%)</label>
+                    <input type="number" id="policyReschFeePct" name="reschedule_fee_percent" step="0.01" min="0" max="100" required
+                           value="{{ $reschFeePct }}" data-percent-fee="1" data-no-validate="1"
+                           class="form-control-clean text-xs w-full bg-white" placeholder="0">
+                    <span class="block text-[11px] text-slate-500">Applied on committed date changes (0 = free).</span>
+                </div>
+
+                <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <label for="policyCancelFeePct" class="block text-xs font-bold text-slate-800 mb-0">Cancellation Fee (%)</label>
+                    <input type="number" id="policyCancelFeePct" name="cancellation_fee_percent" step="0.01" min="0" max="100" required
+                           value="{{ $cancelFeePct }}" data-percent-fee="1" data-no-validate="1"
+                           class="form-control-clean text-xs w-full bg-white" placeholder="0">
+                    <span class="block text-[11px] text-slate-500">Used alongside approved cancellation settlement tiers.</span>
+                </div>
+            </div>
+
+            <div class="pt-1">
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Applicable Modification Types</label>
+                <div class="flex flex-wrap gap-3">
+                    @foreach($modTypeChoices as $mtKey => $mtLabel)
+                        <label class="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-0 cursor-pointer">
+                            <input type="checkbox" name="modification_fee_types[]" value="{{ $mtKey }}" @checked(in_array($mtKey, $modFeeTypes, true))>
+                            {{ $mtLabel }}
+                        </label>
+                    @endforeach
                 </div>
             </div>
         </div>
@@ -130,7 +209,7 @@
                 </div>
                 <div>
                     <label class="block text-xs font-semibold text-slate-700 mb-1">Voluntary cancellation processing fee (%)</label>
-                    <input type="number" name="refund_admin_fee_percent" step="0.5" min="0" max="50" value="{{ $refundFee }}" class="form-control-clean text-xs">
+                    <input type="number" name="refund_admin_fee_percent" step="0.5" min="0" max="50" value="{{ $refundFee }}" data-percent-fee="1" data-percent-max="50" data-no-validate="1" class="form-control-clean text-xs">
                 </div>
             </div>
             <div>
@@ -320,3 +399,13 @@
     </div>
 </div>
 @endforeach
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (!window.AdminRev || typeof window.AdminRev.bindPercentValidation !== 'function') return;
+    document.querySelectorAll('[data-percent-fee="1"]').forEach(function (inp) {
+        const maxVal = inp.dataset.percentMax ? Number(inp.dataset.percentMax) : 100;
+        window.AdminRev.bindPercentValidation(inp, 0, Number.isFinite(maxVal) ? maxVal : 100);
+    });
+});
+</script>

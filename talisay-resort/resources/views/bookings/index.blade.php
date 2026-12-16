@@ -92,12 +92,12 @@
                 onchange="this.form.submit()">
                 <option value="">{{ __('Status: all') }}</option>
                 <option value="pending" {{ request('status') === 'pending' ? 'selected' : '' }}>{{ __('Pending') }}</option>
-                <option value="waiting" {{ request('status') === 'waiting' ? 'selected' : '' }}>{{ __('Waiting') }}</option>
-                <option value="check_in" {{ request('status') === 'check_in' ? 'selected' : '' }}>{{ __('Check in') }}
+                <option value="waiting" {{ request('status') === 'waiting' ? 'selected' : '' }}>{{ __('Confirmed') }}</option>
+                <option value="check_in" {{ request('status') === 'check_in' ? 'selected' : '' }}>{{ __('Checked In') }}
                 </option>
-                <option value="check_out" {{ request('status') === 'check_out' ? 'selected' : '' }}>{{ __('Check out') }}
+                <option value="check_out" {{ request('status') === 'check_out' ? 'selected' : '' }}>{{ __('Completed') }}
                 </option>
-                <option value="no_show" {{ request('status') === 'no_show' ? 'selected' : '' }}>{{ __('No-show') }}</option>
+                <option value="no_show" {{ request('status') === 'no_show' ? 'selected' : '' }}>{{ __('No-Show') }}</option>
                 <option value="cancelled" {{ request('status') === 'cancelled' ? 'selected' : '' }}>{{ __('Cancelled') }}
                 </option>
             </select>
@@ -123,9 +123,10 @@
                         <th>{{ __('Variant') }}</th>
                         <th>{{ __('In') }}</th>
                         <th>{{ __('Out') }}</th>
-                        <th>{{ __('Status') }}</th>
-                        <th>Type</th>
-                        <th>Total</th>
+                        <th>{{ __('Reservation') }}</th>
+                        <th>{{ __('Payment') }}</th>
+                        <th>{{ __('Type') }}</th>
+                        <th>{{ __('Total / Balance') }}</th>
                         <th></th>
                     </tr>
                 </thead>
@@ -177,6 +178,87 @@
                                     $rowUnitsLabel = $booking->groupUnitsLabel();
                                     $rowVariantsLabel = $booking->groupVariantsLabel();
                                     $rowGroupTotal = $booking->groupTotalAmount();
+
+                                    // Consume authoritative backend BookingFinancials contract when available,
+                                    // falling back to exact integer-centavo calculations from existing fields.
+                                    $toCents = fn ($v) => (int) round((float) $v * 100);
+                                    $finSummary = method_exists($booking, 'financialSummary')
+                                        ? $booking->financialSummary(true)
+                                        : null;
+                                    $contractFin = is_array($finSummary['financials'] ?? null)
+                                        ? $finSummary['financials']
+                                        : (is_array($booking->financials ?? null) ? $booking->financials : null);
+                                    $rowAllActsTmp = $rowSiblings->flatMap(fn ($sb) => $sb->activities ?? collect());
+                                    $rowActsCents = $toCents($rowAllActsTmp->sum(fn ($a) => (float) $a->price * max(1, (int) $a->quantity)));
+                                    $rowDiscCents = $toCents($rowSiblings->sum(fn ($sb) => (float) ($sb->discount_amount ?? 0)));
+                                    $rowTotalCents = $contractFin['booking_total_centavos'] ?? $toCents($rowGroupTotal);
+                                    $rowVerifiedCents = $contractFin['verified_payments_centavos'] ?? $toCents($rowSiblings->sum(fn ($sb) => (float) $sb->amountReceived()));
+                                    $rowCompletedRefCents = $contractFin['completed_refunds_centavos'] ?? $toCents($booking->payment?->groupAmountRefunded() ?? 0);
+                                    $rowNetPaidCents = $contractFin['net_payments_centavos'] ?? ($rowVerifiedCents - $rowCompletedRefCents);
+                                    $rowRemBalCents = $contractFin['remaining_balance_centavos'] ?? max(0, $rowTotalCents - $rowNetPaidCents);
+                                    $rowOverpayCents = $contractFin['overpayment_centavos'] ?? max(0, $rowNetPaidCents - $rowTotalCents);
+                                    $rowRefundDueCents = $contractFin['refund_due_centavos'] ?? $toCents($booking->payment?->groupSuggestedRefund() ?? 0);
+                                    $rowAccomSubCents = $contractFin['accommodation_subtotal_centavos'] ?? max(0, ($rowTotalCents + $rowDiscCents) - $rowActsCents);
+
+                                    // Separate Reservation Status (mapping legacy 'paid' -> 'confirmed')
+                                    $rowResStatus = $finSummary['reservation_status'] ?? $booking->reservation_status ?? match (strtolower((string) $booking->status)) {
+                                        'paid', 'confirmed' => 'confirmed',
+                                        'checked_in' => 'checked_in',
+                                        'checked_out', 'completed' => 'completed',
+                                        'cancelled' => 'cancelled',
+                                        'no_show' => 'no_show',
+                                        default => 'pending',
+                                    };
+                                    $rowResMeta = match ($rowResStatus) {
+                                        'confirmed' => ['Confirmed', 'res-status-paid'],
+                                        'checked_in' => ['Checked In', 'res-status-checked_in'],
+                                        'completed' => ['Completed', 'res-status-completed'],
+                                        'cancelled' => ['Cancelled', 'res-status-cancelled'],
+                                        'no_show' => ['No-Show', 'res-status-no_show'],
+                                        default => ['Pending', 'res-status-pending'],
+                                    };
+
+                                    // Separate Payment Status (independent of reservation confirmation)
+                                    $hasPendingProof = $booking->payment
+                                        && $booking->payment->status === 'pending'
+                                        && ($booking->payment->proof_path || $booking->payment->guestReference());
+                                    $rowPayStatus = $finSummary['payment_status'] ?? $booking->payment_status ?? (
+                                        $rowOverpayCents > 0
+                                            ? 'overpaid'
+                                            : ($rowNetPaidCents >= $rowTotalCents && $rowTotalCents > 0
+                                                ? 'fully_paid'
+                                                : ($rowNetPaidCents > 0
+                                                    ? 'partially_paid'
+                                                    : ($hasPendingProof ? 'pending_verification' : 'unpaid')))
+                                    );
+                                    $rowPayMetaBadge = match ($rowPayStatus) {
+                                        'overpaid' => ['Overpaid', 'tbr-pay-overpaid'],
+                                        'fully_paid' => ['Fully Paid', 'tbr-pay-fully_paid'],
+                                        'partially_paid' => ['Partially Paid', 'tbr-pay-partially_paid'],
+                                        'pending_verification' => ['Pending Verification', 'tbr-pay-pending_verification'],
+                                        default => ['Unpaid', 'tbr-pay-unpaid'],
+                                    };
+
+                                    $rowCancelReq = null;
+                                    if (method_exists($booking, 'cancellationRequest')) {
+                                        try {
+                                            $latestCr = $booking->cancellationRequest();
+                                            if ($latestCr) {
+                                                $rowCancelReq = [
+                                                    'id' => (int) $latestCr->id,
+                                                    'status' => (string) $latestCr->status,
+                                                    'reason' => (string) ($latestCr->reason ?? ''),
+                                                    'requested_at' => optional($latestCr->requested_at ?? $latestCr->created_at)->format('m/d/Y · g:i A'),
+                                                    'decided_at' => optional($latestCr->decided_at)->format('m/d/Y · g:i A'),
+                                                    'decision_reason' => (string) ($latestCr->decision_reason ?? ''),
+                                                ];
+                                            }
+                                        } catch (\Throwable) {
+                                            $rowCancelReq = null;
+                                        }
+                                    } elseif (isset($booking->cancellation_request) && is_array($booking->cancellation_request)) {
+                                        $rowCancelReq = $booking->cancellation_request;
+                                    }
                                 @endphp
                                 <tr class="booking-row" data-id="{{ $booking->id }}">
                                     <td>
@@ -218,10 +300,12 @@
                                         @endif
                                     </td>
                                     <td>
-                                        <span
-                                            class="res-status res-status-{{ $booking->displayStage() }}">{{ $booking->listStageLabel() }}</span>
+                                        <span class="res-status {{ $rowResMeta[1] }}">{{ $rowResMeta[0] }}</span>
                                         @if($booking->booking_type === 'special_resort' && $booking->admin_approval_status === 'pending')
                                             <div class="res-note">Needs approval</div>
+                                        @endif
+                                        @if($rowCancelReq && ($rowCancelReq['status'] ?? '') === 'pending_review')
+                                            <div class="res-note" style="color:#be123c;font-weight:700;">Cancellation requested</div>
                                         @endif
                                         @php
                                             $rowExt = $booking->extensions->first();
@@ -244,13 +328,26 @@
                                         @endif
                                     </td>
                                     <td>
+                                        <span class="tbr-pay-pill {{ $rowPayMetaBadge[1] }}">{{ $rowPayMetaBadge[0] }}</span>
+                                        @if($rowRefundDueCents > 0)
+                                            <div class="res-note" style="color:#b45309;font-weight:600;">Refund due ₱{{ number_format($rowRefundDueCents / 100, 2) }}</div>
+                                        @endif
+                                    </td>
+                                    <td>
                                         @if($booking->isSpecialResort())
                                             <span class="res-exclusive">Exclusive</span>
                                         @else
                                             {{ $booking->isHourly() ? 'Hourly' : 'Nightly' }}
                                         @endif
                                     </td>
-                                    <td class="res-money">₱{{ number_format($rowGroupTotal, 2) }}</td>
+                                    <td class="res-money">
+                                        <div>₱{{ number_format($rowTotalCents / 100, 2) }}</div>
+                                        @if($rowResStatus !== 'cancelled' && $rowRemBalCents > 0)
+                                            <div class="res-note res-due">Bal ₱{{ number_format($rowRemBalCents / 100, 2) }}</div>
+                                        @elseif($rowOverpayCents > 0)
+                                            <div class="res-note" style="color:#7e22ce;font-weight:700;">Overpaid ₱{{ number_format($rowOverpayCents / 100, 2) }}</div>
+                                        @endif
+                                    </td>
                                     <td class="text-end">
                                         <button class="res-icon-btn" type="button" aria-label="Details" title="Details"
                                             data-id="{{ $booking->id }}" data-ref="{{ $booking->displayReference() }}"
@@ -273,18 +370,81 @@
                                                     'age' => $g->age,
                                                     'category' => $g->categoryLabel(),
                                                     'discount' => $g->discount?->name,
-                                                    'claim_status' => $g->discountClaim?->verification_status,
+                                                    'claim_status' => $g->discountClaim?->status ?? $g->discountClaim?->verification_status,
                                                     'checked_in' => $g->checked_in_at !== null,
                                                 ])->values()->all();
-                                                $rowDiscountClaims = $rowSiblings->flatMap(fn ($sb) => $sb->discountClaims ?? collect())->map(fn ($c) => [
-                                                    'id' => (int) $c->id,
-                                                    'name' => $c->discount_label ?: ($c->discount?->name ?? 'Discount'),
-                                                    'holder' => $c->holder_name,
-                                                    'id_number' => $c->id_number,
-                                                    'status' => $c->verification_status,
-                                                    'proof' => $c->proofUrl(),
-                                                    'amount' => (float) ($c->computed_amount ?? 0),
-                                                ])->values()->all();
+                                                $rowHasPendingCancel = ($rowCancelReq['status'] ?? '') === 'pending_review';
+                                                $rowDiscountClaims = $rowSiblings->flatMap(function ($sb) use ($toCents, $rowHasPendingCancel) {
+                                                    $sbClaims = $sb->discountClaims ?? collect();
+                                                    if ($sbClaims->isEmpty()) {
+                                                        return collect();
+                                                    }
+                                                    $sbGuests = $sb->guests ?? collect();
+                                                    $sbHasGuests = $sbGuests->isNotEmpty();
+                                                    $sbLinkedClaimIds = $sbGuests->pluck('booking_discount_claim_id')->filter()->map(fn ($v) => (int) $v)->all();
+                                                    $sbExtraCents = (int) ($sb->activities ?? collect())->sum(fn ($line) => $toCents((float) $line->price * max(1, (int) $line->quantity)));
+                                                    $sbFeesCents = (int) ($sb->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+                                                        + (int) ($sb->policy_snapshot['modification_fee_centavos'] ?? 0);
+                                                    $sbExclTaxCents = (($sb->tax_pricing_method ?? '') === 'exclusive') ? $toCents($sb->tax_amount ?? 0) : 0;
+                                                    $sbGrossCents = $toCents($sb->total_amount ?? 0) + $toCents($sb->discount_amount ?? 0) - $sbExclTaxCents - $sbFeesCents;
+                                                    $sbStayCents = max(0, $sbGrossCents - $sbExtraCents);
+                                                    $sbActCents = min($sbExtraCents, max(0, $sbGrossCents));
+                                                    $sbUnitType = $sb->accommodationUnit?->unit_type;
+                                                    $sbUnitLabel = (string) ($sb->accommodationUnit?->unit_number ?: $sb->reference_no);
+                                                    $sbGuestsCount = max(1, (int) ($sb->guests_count ?? 1));
+                                                    $sbCanReview = (! method_exists($sb, 'isActive') || $sb->isActive()) && ! $rowHasPendingCancel;
+
+                                                    $resolveBucket = function ($claim) use ($sbUnitType) {
+                                                        $applies = (string) ($claim->discount_applies_to ?? '');
+                                                        return match ($applies) {
+                                                            'activity' => 'activity',
+                                                            'room', 'cottage' => $sbUnitType === $applies ? 'stay' : null,
+                                                            default => 'all',
+                                                        };
+                                                    };
+
+                                                    $approvedBuckets = $sbClaims
+                                                        ->filter(fn ($cl) => strtolower((string) ($cl->status ?? $cl->verification_status ?? '')) === 'approved')
+                                                        ->map(fn ($cl) => $resolveBucket($cl))
+                                                        ->filter()
+                                                        ->values()
+                                                        ->all();
+
+                                                    return $sbClaims->map(function ($c) use ($sb, $sbStayCents, $sbActCents, $sbHasGuests, $sbLinkedClaimIds, $sbUnitLabel, $sbGuestsCount, $sbCanReview, $resolveBucket, $approvedBuckets) {
+                                                        $cBucket = $resolveBucket($c);
+                                                        $cMaxCentavos = match ($cBucket) {
+                                                            'stay' => $sbStayCents,
+                                                            'activity' => $sbActCents,
+                                                            'all' => $sbStayCents + $sbActCents,
+                                                            default => 0,
+                                                        };
+                                                        $cStatus = strtolower((string) ($c->status ?? $c->verification_status ?? 'pending'));
+                                                        $cHasApprovedInBucket = $cBucket !== null && collect($approvedBuckets)->contains(
+                                                            fn ($b) => $b === $cBucket || $b === 'all' || $cBucket === 'all'
+                                                        );
+                                                        return [
+                                                            'id' => (int) $c->id,
+                                                            'booking_id' => (int) $sb->id,
+                                                            'booking_ref' => (string) $sb->reference_no,
+                                                            'unit_label' => $sbUnitLabel,
+                                                            'guests_count' => $sbGuestsCount,
+                                                            'name' => $c->discount_name ?: ($c->discount_label ?: ($c->discount?->name ?? 'Discount')),
+                                                            'formatted_value' => method_exists($c, 'formattedValue') ? $c->formattedValue() : '',
+                                                            'holder' => $c->holder_name,
+                                                            'id_number' => $c->id_number,
+                                                            'status' => $cStatus,
+                                                            'proof' => $c->proofUrl(),
+                                                            'amount' => (float) ($c->computed_amount ?? 0),
+                                                            'bucket' => $cBucket,
+                                                            'max_qualifying_centavos' => $cMaxCentavos,
+                                                            'guest_assigned' => ! $sbHasGuests || in_array((int) $c->id, $sbLinkedClaimIds, true),
+                                                            'has_approved_in_bucket' => $cHasApprovedInBucket,
+                                                            'verification_basis' => is_array($c->verification_basis ?? null) ? $c->verification_basis : null,
+                                                            'rejection_reason' => (string) ($c->rejection_reason ?? ''),
+                                                            'can_review' => $sbCanReview,
+                                                        ];
+                                                    });
+                                                })->values()->all();
                                                 $rowGroupGuests = $booking->groupGuestsCount();
                                                 $rowGroupAdults = (int) $rowSiblings->sum(fn ($sb) => (int) ($sb->partyBreakdown()['adults'] ?? 0));
                                                 $rowGroupChildren = (int) $rowSiblings->sum(fn ($sb) => (int) ($sb->partyBreakdown()['children'] ?? 0));
@@ -337,8 +497,43 @@
                                                         $rowDownAmt = round($rowGroupTotal * ($rowDownPct / 100), 2);
                                                     }
                                                 }
+                                                $rowFinancialsPayload = $contractFin ?: [
+                                                    'currency' => 'PHP',
+                                                    'accommodation_subtotal_centavos' => $rowAccomSubCents,
+                                                    'additional_charges_centavos' => $rowActsCents,
+                                                    'tax_added_centavos' => $rowTaxMethod === 'exclusive' ? $toCents($rowGroupTax) : 0,
+                                                    'tax_exemption_centavos' => 0,
+                                                    'promotion_discount_centavos' => $rowDiscCents,
+                                                    'statutory_discount_centavos' => 0,
+                                                    'modification_fee_centavos' => 0,
+                                                    'reschedule_fee_centavos' => 0,
+                                                    'cancellation_settlement_centavos' => 0,
+                                                    'booking_total_centavos' => $rowTotalCents,
+                                                    'required_deposit_centavos' => $toCents($rowDownAmt),
+                                                    'verified_payments_centavos' => $rowVerifiedCents,
+                                                    'completed_refunds_centavos' => $rowCompletedRefCents,
+                                                    'net_payments_centavos' => $rowNetPaidCents,
+                                                    'remaining_balance_centavos' => $rowResStatus === 'cancelled' ? 0 : $rowRemBalCents,
+                                                    'overpayment_centavos' => $rowOverpayCents,
+                                                    'refund_due_centavos' => $rowRefundDueCents,
+                                                    'additional_deposit_centavos' => 0,
+                                                    'pending_discounts' => collect($rowDiscountClaims)
+                                                        ->filter(fn ($c) => strtolower((string) ($c['status'] ?? '')) === 'pending')
+                                                        ->map(fn ($c) => [
+                                                            'claim_id' => $c['id'],
+                                                            'name' => $c['name'],
+                                                            'holder' => $c['holder'],
+                                                            'status' => 'pending',
+                                                            'additional_savings_centavos' => ($c['amount'] ?? 0) > 0 ? $toCents($c['amount']) : null,
+                                                        ])->values()->all(),
+                                                    'projected_remaining_balance_centavos' => null,
+                                                ];
                                             @endphp
                                             data-booking-view-btn="1"
+                                            data-financials="{{ json_encode($rowFinancialsPayload) }}"
+                                            data-reservation-status="{{ $rowResStatus }}"
+                                            data-payment-status="{{ $rowPayStatus }}"
+                                            data-cancellation-request="{{ json_encode($rowCancelReq) }}"
                                             data-group-units="{{ json_encode($rowGroupUnitsPayload) }}"
                                             data-subtotal-raw="{{ number_format($rowGroupSubtotal, 2, '.', '') }}"
                                             data-pay-downpayment="{{ number_format($rowDownAmt, 2, '.', '') }}"
@@ -413,7 +608,7 @@
                                 </tr>
                     @empty
                         <tr>
-                            <td colspan="10" class="text-center py-12 text-slate-400">
+                            <td colspan="11" class="text-center py-12 text-slate-400">
                                 <i class="bi bi-calendar-x text-3xl block mb-2 text-slate-300"></i>
                                 <p class="text-xs font-semibold mb-0">No booking records match your criteria.</p>
                             </td>
@@ -493,6 +688,21 @@
                                 <input type="hidden" id="manualUnitVariant" value="">
                                 <span id="manualUnitLabel"
                                     class="visually-hidden">{{ $bookKind === 'activity' ? 'Activities' : ($unitKind === 'cottage' ? 'Cottage' : 'Room') }}</span>
+                                {{-- Searchable quick dropdown for Rooms, Cottages & Activities --}}
+                                <div class="tbr-ss-wrap mb-2" id="manualQuickUnitSearchWrap">
+                                    <div class="tbr-ss-search-wrap" style="padding:0;border:0;background:transparent;">
+                                        <i class="bi bi-search" style="left:11px;"></i>
+                                        <input type="search" id="manualQuickUnitSearch" class="form-control-clean"
+                                            style="width:100%;padding-left:32px !important;height:36px;"
+                                            placeholder="Search rooms, cottages, variants, or activities..."
+                                            autocomplete="off" data-no-validate="1"
+                                            aria-label="Search accommodations and activities">
+                                    </div>
+                                    <div id="manualQuickUnitResults" class="tbr-ss-panel" hidden>
+                                        <div id="manualQuickUnitList" class="tbr-ss-list"></div>
+                                    </div>
+                                    <div id="manualSelectedUnitChips" class="flex flex-wrap gap-1.5 mt-1.5" hidden></div>
+                                </div>
                                 <div class="manual-choice manual-kind-tabs" id="manualKindTabs">
                                     @foreach(['room' => 'Room', 'cottage' => 'Cottage'] as $kind => $kindLabel)
                                         <div class="dropdown">
@@ -1089,7 +1299,7 @@
                 <div class="manual-head">
                     <div>
                         <h5 class="detail-title"><span id="detailRef">Booking</span> <span class="res-status"
-                                id="detailStage"></span></h5>
+                                id="detailStage"></span> <span class="tbr-pay-pill" id="detailPayStatus" hidden></span></h5>
                         <p id="detailSubtitle"></p>
                     </div>
                     <button type="button" class="manual-close" data-bs-dismiss="modal" aria-label="Close">
@@ -1815,54 +2025,200 @@
             const search = document.getElementById(searchId);
             const hidden = document.getElementById(hiddenId);
             const results = document.getElementById(resultsId);
-            if (!search) return;
+            if (!search || !hidden || !results) return;
+
+            let selectedLabel = search.value || '';
 
             const syncValidity = () => search.setCustomValidity(hidden.value ? '' : 'Choose a registered guest from the list.');
 
             const render = () => {
-                const term = search.value.trim().toLowerCase();
-                if (!term) {
-                    results.hidden = true;
-                    return;
-                }
-                const digits = term.replace(/\D/g, '');
-                const matches = registeredGuests.filter(g =>
-                    g.name.toLowerCase().includes(term) ||
-                    g.email.toLowerCase().includes(term) ||
-                    (digits && (g.phone || '').replace(/\D/g, '').includes(digits))
-                ).slice(0, 8);
+                const raw = search.value.trim();
+                const term = raw.toLowerCase();
+                const isShowingSelected = Boolean(hidden.value && raw === selectedLabel);
+                const queryTerm = isShowingSelected ? '' : term;
+                const digits = queryTerm.replace(/\D/g, '');
+                const matches = (queryTerm
+                    ? registeredGuests.filter(g =>
+                        g.name.toLowerCase().includes(queryTerm) ||
+                        (g.email || '').toLowerCase().includes(queryTerm) ||
+                        (digits && (g.phone || '').replace(/\D/g, '').includes(digits))
+                    )
+                    : registeredGuests
+                ).slice(0, 12);
 
                 if (!matches.length) {
-                    results.innerHTML = '<div class="guest-lookup-empty">No registered guest found.</div>';
+                    results.innerHTML = `<div class="guest-lookup-empty">No registered guest matches "${escapeGuestText(raw)}".</div>`;
                     results.hidden = false;
                     return;
                 }
-                results.innerHTML = matches.map(g => `
-                    <button type="button" class="guest-lookup-item" data-id="${g.id}">
-                        <strong>${escapeGuestText(g.name)}</strong>
+                results.innerHTML = matches.map(g => {
+                    const isPicked = String(g.id) === String(hidden.value);
+                    return `
+                    <button type="button" class="guest-lookup-item${isPicked ? ' is-selected' : ''}" data-id="${g.id}" style="${isPicked ? 'background:#e0f2fe;' : ''}">
+                        <strong>${escapeGuestText(g.name)}${isPicked ? ' <i class="bi bi-check2 text-sky-700"></i>' : ''}</strong>
                         <span>${escapeGuestText(g.email)}${g.phone ? ' · ' + escapeGuestText(g.phone) : ''}</span>
-                    </button>`).join('');
+                    </button>`;
+                }).join('');
                 results.hidden = false;
             };
 
             search.addEventListener('input', () => {
-                hidden.value = '';
+                if (!search.value.trim()) {
+                    hidden.value = '';
+                    selectedLabel = '';
+                } else if (search.value.trim() !== selectedLabel) {
+                    // Preserve selected ID while typing a search term only if unchanged;
+                    // clear if user erased or altered away from the chosen customer.
+                    hidden.value = '';
+                }
                 syncValidity();
                 render();
             });
             search.addEventListener('focus', render);
-            search.addEventListener('blur', () => setTimeout(() => { results.hidden = true; }, 150));
+            search.addEventListener('blur', () => setTimeout(() => {
+                results.hidden = true;
+                if (hidden.value && selectedLabel && !search.value.trim()) {
+                    search.value = selectedLabel;
+                }
+            }, 160));
             results.addEventListener('mousedown', e => e.preventDefault());
             results.addEventListener('click', e => {
                 const item = e.target.closest('.guest-lookup-item');
                 if (!item) return;
                 const guest = registeredGuests.find(g => String(g.id) === item.dataset.id);
+                if (!guest) return;
                 hidden.value = guest.id;
-                search.value = guest.name + ' · ' + guest.email;
+                selectedLabel = guest.name + (guest.email ? ' · ' + guest.email : '');
+                search.value = selectedLabel;
                 results.hidden = true;
                 syncValidity();
+                search.dispatchEvent(new Event('change', { bubbles: true }));
             });
             syncValidity();
+        }
+
+        function setupManualQuickUnitSearch() {
+            const wrap = document.getElementById('manualQuickUnitSearchWrap');
+            const input = document.getElementById('manualQuickUnitSearch');
+            const panel = document.getElementById('manualQuickUnitResults');
+            const list = document.getElementById('manualQuickUnitList');
+            const chipsWrap = document.getElementById('manualSelectedUnitChips');
+            if (!wrap || !input || !panel || !list) return;
+
+            const renderChips = () => {
+                if (!chipsWrap) return;
+                const checked = Array.from(manualPickNodes('.unit-pick input[type="checkbox"]:checked'));
+                if (!checked.length) {
+                    chipsWrap.hidden = true;
+                    chipsWrap.innerHTML = '';
+                    return;
+                }
+                chipsWrap.innerHTML = checked.map((cb) => {
+                    const pick = cb.closest('.unit-pick');
+                    const name = pick?.dataset.name || 'Item';
+                    const kind = pick?.dataset.type || '';
+                    const isAct = kind === 'activity';
+                    return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold" style="background:${isAct ? '#fef3c7;color:#92400e' : '#e0f2fe;color:#0369a1'};">
+                        <span>${escapeGuestText(name)}</span>
+                        <button type="button" data-uncheck-val="${escapeGuestText(cb.value)}" data-uncheck-act="${isAct ? '1' : '0'}" style="border:0;background:transparent;color:inherit;font-weight:800;cursor:pointer;padding:0 2px;" aria-label="Remove ${escapeGuestText(name)}">&times;</button>
+                    </span>`;
+                }).join('');
+                chipsWrap.hidden = false;
+            };
+
+            const renderResults = () => {
+                const q = input.value.trim().toLowerCase();
+                const picks = Array.from(manualPickNodes('.unit-pick'));
+                const matches = picks.filter((pick) => {
+                    const txt = [
+                        pick.dataset.name || '',
+                        pick.dataset.variant || '',
+                        pick.dataset.type || '',
+                        pick.textContent || '',
+                    ].join(' ').toLowerCase();
+                    return !q || txt.includes(q);
+                });
+
+                if (!matches.length) {
+                    list.innerHTML = `<div class="tbr-ss-empty">No rooms, cottages, or activities match "${escapeGuestText(input.value.trim())}".</div>`;
+                    panel.hidden = false;
+                    return;
+                }
+
+                list.innerHTML = matches.slice(0, 30).map((pick, idx) => {
+                    const cb = pick.querySelector('input[type="checkbox"]');
+                    if (!cb) return '';
+                    const isChecked = cb.checked;
+                    const isDisabled = cb.disabled;
+                    const kind = pick.dataset.type || 'room';
+                    const kindBadge = kind === 'activity' ? 'Activity' : (kind === 'cottage' ? 'Cottage' : 'Room');
+                    const statusText = pick.querySelector('.unit-pick-status')?.textContent?.trim() || (isDisabled ? 'Unavailable' : '');
+                    const meta = pick.querySelector('.unit-pick-meta')?.textContent?.trim() || '';
+                    return `<button type="button" class="tbr-ss-option${isChecked ? ' is-selected' : ''}" data-pick-val="${escapeGuestText(cb.value)}" data-pick-act="${kind === 'activity' ? '1' : '0'}" ${isDisabled ? 'disabled' : ''}>
+                        <span style="min-width:0;flex:1;">
+                            <strong style="display:block;font-size:12.5px;">${escapeGuestText(pick.dataset.name || '')} <span style="font-size:10.5px;font-weight:700;color:#64748b;">· ${kindBadge}</span></strong>
+                            <small style="display:block;font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeGuestText(meta)}</small>
+                        </span>
+                        ${isDisabled
+                            ? `<span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:#ffe4e6;color:#be123c;flex-shrink:0;">${escapeGuestText(statusText || 'Unavailable')}</span>`
+                            : (isChecked ? '<i class="bi bi-check-square-fill text-sky-600"></i>' : '<i class="bi bi-square text-slate-300"></i>')}
+                    </button>`;
+                }).join('');
+                panel.hidden = false;
+            };
+
+            input.addEventListener('focus', () => {
+                refreshManualAvailability();
+                renderResults();
+            });
+            input.addEventListener('input', renderResults);
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    panel.hidden = true;
+                }
+            });
+            list.addEventListener('mousedown', (e) => e.preventDefault());
+            list.addEventListener('click', (e) => {
+                const btn = e.target.closest('.tbr-ss-option');
+                if (!btn || btn.disabled) return;
+                const val = btn.dataset.pickVal;
+                const isAct = btn.dataset.pickAct === '1';
+                const selector = isAct ? '.js-activity-addon' : 'input[name="accommodation_unit_ids[]"]';
+                const cb = Array.from(manualPickNodes(selector)).find((el) => String(el.value) === String(val));
+                if (!cb || cb.disabled) return;
+                cb.checked = !cb.checked;
+                cb.dispatchEvent(new Event('change', { bubbles: true }));
+                renderResults();
+                renderChips();
+            });
+            chipsWrap?.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-uncheck-val]');
+                if (!btn) return;
+                const val = btn.getAttribute('data-uncheck-val');
+                const isAct = btn.getAttribute('data-uncheck-act') === '1';
+                const selector = isAct ? '.js-activity-addon' : 'input[name="accommodation_unit_ids[]"]';
+                const cb = Array.from(manualPickNodes(selector)).find((el) => String(el.value) === String(val));
+                if (cb) {
+                    cb.checked = false;
+                    cb.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+                renderChips();
+                if (!panel.hidden) renderResults();
+            });
+            document.addEventListener('click', (e) => {
+                if (!wrap.contains(e.target)) panel.hidden = true;
+            });
+            document.getElementById('manualBookingForm')?.addEventListener('change', (e) => {
+                if (e.target && e.target.matches('input[name="accommodation_unit_ids[]"], .js-activity-addon')) {
+                    renderChips();
+                    if (!panel.hidden) renderResults();
+                }
+            });
+
+            window.refreshManualQuickUnitChips = renderChips;
+            window.refreshManualQuickUnitResults = () => { if (!panel.hidden) renderResults(); renderChips(); };
+            renderChips();
         }
 
         function syncCheckoutMin() {
@@ -2167,8 +2523,11 @@
                 calculateManualTotal();
                 if (removed.length) {
                     const hint = document.getElementById('manualUnitHint');
-                    hint.textContent = `${removed.join(', ')} ${removed.length > 1 ? 'are' : 'is'} already booked for that time and ${removed.length > 1 ? 'were' : 'was'} unselected.`;
+                    hint.textContent = `${removed.join(', ')} ${removed.length > 1 ? 'are' : 'is'} unavailable for your selected dates and ${removed.length > 1 ? 'were' : 'was'} unselected.`;
                     hint.classList.add('is-error');
+                }
+                if (typeof window.refreshManualQuickUnitResults === 'function') {
+                    window.refreshManualQuickUnitResults();
                 }
             }
 
@@ -2400,9 +2759,13 @@
                 }
                 const discInfo = document.getElementById('calcDiscountInfo');
                 if (discInfo) {
-                    discInfo.textContent = discountAmt > 0
-                        ? (rosterDiscountSummary ? `Per-guest discount: -₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `Discount: -₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
-                        : '';
+                    if (rosterRes.pendingBackend) {
+                        discInfo.textContent = 'Individual discount claims: calculated on save';
+                    } else if (discountAmt > 0) {
+                        discInfo.textContent = `Discount: -₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                    } else {
+                        discInfo.textContent = '';
+                    }
                 }
                 const vatInfo = document.getElementById('calcVatInfo');
                 if (vatInfo) {
@@ -2466,6 +2829,25 @@
                 syncManualBookingGates();
                 setupGuestLookup('registeredUserSearch', 'registeredUserId', 'registeredUserResults');
                 setupGuestLookup('exclusiveUserSearch', 'exclusiveUserId', 'exclusiveUserResults');
+                setupManualQuickUnitSearch();
+                if (window.AdminRev && typeof window.AdminRev.enhanceSearchableSelect === 'function') {
+                    window.AdminRev.enhanceSearchableSelect(document.getElementById('manualDiscountSelect'), {
+                        placeholder: 'Search discounts or promos...',
+                        emptyText: 'No active discounts match.',
+                    });
+                    window.AdminRev.enhanceSearchableSelect(document.getElementById('manualPaymentMethod'), {
+                        placeholder: 'Search payment method...',
+                        emptyText: 'No payment methods match.',
+                    });
+                    window.AdminRev.enhanceSearchableSelect(document.getElementById('exclusivePaymentMethod'), {
+                        placeholder: 'Search payment method...',
+                        emptyText: 'No payment methods match.',
+                    });
+                    window.AdminRev.enhanceSearchableSelect(document.getElementById('exclusiveOccasion'), {
+                        placeholder: 'Search occasion...',
+                        emptyText: 'No matching occasions.',
+                    });
+                }
                 toggleExclusiveGuest();
                 syncExclusiveCheckoutMin();
                 previewExclusiveTotal();
@@ -2618,6 +3000,9 @@
                     if (el) el.value = '';
                 });
                 calculateManualTotal();
+                if (typeof window.refreshManualQuickUnitChips === 'function') window.refreshManualQuickUnitChips();
+                const quickSearch = document.getElementById('manualQuickUnitSearch');
+                if (quickSearch) quickSearch.value = '';
                 if (typeof window.syncManualCashierUI === 'function') window.syncManualCashierUI();
                 if (typeof markRequiredStars === 'function') markRequiredStars(form);
             }

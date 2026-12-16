@@ -387,37 +387,96 @@
 
     @if($showPayment)
         @php
-            $pbIsDownPlan = $pbPlan === 'down' && $dueNow > 0 && $dueNow < $grand;
-            $pbCheckInBalance = ($pbIsDownPlan && $paid <= 0)
-                ? max(0.0, round($grand - $dueNow, 2))
-                : $balance;
+            $pbFin = is_array($financials ?? null)
+                ? $financials
+                : (isset($booking) && method_exists($booking, 'financialSummary') ? ($booking->financialSummary(true)['financials'] ?? null) : null);
+            $pbGrandDisp = $pbFin && isset($pbFin['booking_total_centavos']) ? ($pbFin['booking_total_centavos'] / 100) : $grand;
+            $pbVerifiedDisp = $pbFin && isset($pbFin['verified_payments_centavos']) ? ($pbFin['verified_payments_centavos'] / 100) : $paid;
+            $pbRefundedDisp = $pbFin && isset($pbFin['completed_refunds_centavos']) ? ($pbFin['completed_refunds_centavos'] / 100) : (float) ($booking->payment?->groupAmountRefunded() ?? 0);
+            $pbNetDisp = $pbFin && isset($pbFin['net_payments_centavos']) ? ($pbFin['net_payments_centavos'] / 100) : max(0.0, round($pbVerifiedDisp - $pbRefundedDisp, 2));
+            $pbRemBalDisp = $pbFin && isset($pbFin['remaining_balance_centavos']) ? ($pbFin['remaining_balance_centavos'] / 100) : max(0.0, round($pbGrandDisp - $pbNetDisp, 2));
+            $pbOverpayDisp = $pbFin && isset($pbFin['overpayment_centavos']) ? ($pbFin['overpayment_centavos'] / 100) : max(0.0, round($pbNetDisp - $pbGrandDisp, 2));
+            $pbRefundDueDisp = $pbFin && isset($pbFin['refund_due_centavos']) ? ($pbFin['refund_due_centavos'] / 100) : (float) ($booking->payment?->groupSuggestedRefund() ?? 0);
+            $pbPendingDiscounts = ($pbFin && is_array($pbFin['pending_discounts'] ?? null)) ? $pbFin['pending_discounts'] : [];
+            $pbProjBalDisp = ($pbFin && isset($pbFin['projected_remaining_balance_centavos'])) ? ($pbFin['projected_remaining_balance_centavos'] / 100) : null;
+
+            $pbIsDownPlan = $pbPlan === 'down' && $dueNow > 0 && $dueNow < $pbGrandDisp;
+            $pbCheckInBalance = ($pbIsDownPlan && $pbVerifiedDisp <= 0)
+                ? max(0.0, round($pbGrandDisp - $dueNow, 2))
+                : $pbRemBalDisp;
+            if ($pbOverpayDisp > 0.009) {
+                $paidStatusLabel = __('Overpaid');
+            } elseif ($pbNetDisp <= 0) {
+                $paidStatusLabel = $pbIsCash ? __('Unpaid · Pay at Resort') : __('Unpaid');
+            } elseif ($pbRemBalDisp > 0.009) {
+                $paidStatusLabel = __('Partially Paid');
+            } else {
+                $paidStatusLabel = __('Fully Paid');
+            }
         @endphp
         <div class="unit-stats price-breakdown-stats">
             <div>
-                <span>{{ $pbIsDownPlan ? __('Downpayment') . ' (' . $pbDownPct . '%)' : __('Amount due now') }}</span>
-                <strong>₱{{ number_format($dueNow, 2) }}</strong>
+                <span>{{ $pbIsDownPlan ? __('Down Payment') . ' (' . $pbDownPct . '%)' : __('Booking Total') }}</span>
+                <strong>₱{{ number_format($pbIsDownPlan ? $dueNow : $pbGrandDisp, 2) }}</strong>
                 @if($pbIsDownPlan)
-                    <em>{{ $paid >= $dueNow - 0.01 ? __('Paid') : ($pbIsCash ? __('Due at resort') : __('Due now')) }}</em>
+                    <em>{{ $pbVerifiedDisp >= $dueNow - 0.01 ? __('Paid') : ($pbIsCash ? __('Due at resort') : __('Required down payment')) }}</em>
                 @elseif($pbIsCash)
                     <em>{{ __('Full amount · Cash on arrival') }}</em>
                 @else
-                    <em>{{ __('Full amount') }}</em>
+                    <em>{{ __('Current collectible billing') }}</em>
                 @endif
             </div>
             <div>
-                <span>{{ __('Amount paid') }}</span>
-                <strong class="{{ $paid > 0 ? 'is-good' : '' }}">₱{{ number_format($paid, 2) }}</strong>
-                <em>{{ $paidStatusLabel }}</em>
+                <span>{{ $pbRefundedDisp > 0 ? __('Net Payments') : __('Verified Payments') }}</span>
+                <strong class="{{ $pbNetDisp > 0 ? 'is-good' : '' }}">₱{{ number_format($pbNetDisp, 2) }}</strong>
+                <em>
+                    {{ $paidStatusLabel }}
+                    @if($pbRefundedDisp > 0)
+                        · {{ __('Refunded') }} ₱{{ number_format($pbRefundedDisp, 2) }}
+                    @endif
+                </em>
             </div>
             <div>
-                <span>{{ $pbIsDownPlan ? __('Balance at check-in') : __('Remaining balance') }}</span>
-                <strong class="{{ $pbCheckInBalance > 0 ? 'is-warn' : 'is-good' }}">₱{{ number_format($pbCheckInBalance, 2) }}</strong>
-                @if($pbIsDownPlan && $paid <= 0 && $balance > $pbCheckInBalance + 0.01)
-                    <em>{{ __('Total unpaid') }} ₱{{ number_format($balance, 2) }}</em>
+                <span>{{ $pbOverpayDisp > 0 ? __('Overpayment') : __('Remaining Balance') }}</span>
+                @if($pbOverpayDisp > 0)
+                    <strong style="color:#7e22ce;">₱{{ number_format($pbOverpayDisp, 2) }}</strong>
+                    <em>{{ __('Customer credit · Remaining Balance ₱0.00') }}</em>
                 @else
-                    <em>{{ $pbCheckInBalance > 0 ? $pbMethod : __('Settled') }}</em>
+                    <strong class="{{ $pbCheckInBalance > 0 ? 'is-warn' : 'is-good' }}">₱{{ number_format($pbCheckInBalance, 2) }}</strong>
+                    @if($pbRefundDueDisp > 0)
+                        <em>{{ __('Refund Due') }} ₱{{ number_format($pbRefundDueDisp, 2) }}</em>
+                    @elseif($pbIsDownPlan && $pbVerifiedDisp <= 0 && $pbRemBalDisp > $pbCheckInBalance + 0.01)
+                        <em>{{ __('Total unpaid') }} ₱{{ number_format($pbRemBalDisp, 2) }}</em>
+                    @else
+                        <em>{{ $pbCheckInBalance > 0 ? $pbMethod : __('Settled') }}</em>
+                    @endif
                 @endif
             </div>
         </div>
+        @if(!empty($pbPendingDiscounts))
+            <div class="mx-3 mb-3 p-3 rounded-xl border border-amber-200 bg-amber-50/80 text-xs text-amber-900">
+                <strong>{{ __('Pending Discounts (Not Yet Deducted)') }}:</strong>
+                @foreach($pbPendingDiscounts as $pd)
+                    @php
+                        $pbClaim = isset($booking) && $booking->relationLoaded('discountClaims')
+                            ? $booking->discountClaims->firstWhere('id', $pd['claim_id'] ?? null)
+                            : null;
+                        $pbPdLabel = $pd['name'] ?? ($pbClaim?->discount_name ?: __('Discount Claim'));
+                        $pbPdHolder = $pd['holder'] ?? ($pbClaim?->holder_name ?: '');
+                    @endphp
+                    <div class="mt-1">
+                        • {{ $pbPdLabel }}@if($pbPdHolder !== '') ({{ $pbPdHolder }})@endif
+                        @if(isset($pd['additional_savings_centavos']) && $pd['additional_savings_centavos'] !== null)
+                            — {{ __('Estimated additional savings:') }} ₱{{ number_format($pd['additional_savings_centavos'] / 100, 2) }}
+                        @else
+                            — {{ __('Pending calculation basis review') }}
+                        @endif
+                    </div>
+                @endforeach
+                @if($pbProjBalDisp !== null)
+                    <div class="mt-1 font-bold">{{ __('Projected Remaining Balance after approval:') }} ₱{{ number_format($pbProjBalDisp, 2) }}</div>
+                @endif
+            </div>
+        @endif
     @endif
 </section>

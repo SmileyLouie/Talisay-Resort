@@ -13,7 +13,7 @@
         'appearance' => ['Appearance', 'bi-palette', 'You'],
         'resort'    => ['Resort profile', 'bi-building', 'Property'],
         'property'  => ['Booking rules', 'bi-calendar-check', 'Property'],
-        'downpayment' => ['Downpayment policy', 'bi-wallet2', 'Property'],
+        'downpayment' => ['Down Payment Policy', 'bi-wallet2', 'Property'],
         'resort_policies' => ['Stay, House & Privacy Policies', 'bi-shield-check', 'Property'],
         'hours'     => ['Hours & capacity', 'bi-sun', 'Property'],
         'arrivals'  => ['Arrivals', 'bi-box-arrow-in-right', 'Property'],
@@ -159,22 +159,22 @@
                     </div>
                 </div>
             @elseif($tab === 'downpayment')
-                <h1 class="fm-title">{{ __('Payment & Downpayment Policy') }}</h1>
-                <p class="fm-lead">{!! __('Edit the downpayment rules and payment policy shown to guests before payment, on checkout, and on the :link page.', ['link' => '<a href="'.\App\Support\PortalSites::clientUrl('/terms').'#payment" target="_blank" rel="noopener">'.e(__('Terms & Conditions')).'</a>']) !!}</p>
+                <h1 class="fm-title">{{ __('Payment & Down Payment Policy') }}</h1>
+                <p class="fm-lead">{!! __('Edit the down payment rules and payment policy shown to guests before payment, on checkout, and on the :link page.', ['link' => '<a href="'.\App\Support\PortalSites::clientUrl('/terms').'#payment" target="_blank" rel="noopener">'.e(__('Terms & Conditions')).'</a>']) !!}</p>
                 @if(session('success'))
                     <div class="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">{{ session('success') }}</div>
                 @endif
                 <div class="fm-panel">
                     <div class="fm-row">
-                        <label>{{ __('Enable downpayment policy') }}<span class="hint">{{ __('Show the downpayment requirement before paying and offer Downpayment vs. Full Payment options.') }}</span></label>
+                        <label>{{ __('Enable down payment policy') }}<span class="hint">{{ __('Show the down payment requirement before paying and offer Down Payment vs. Full Payment options.') }}</span></label>
                         <label class="flex items-center gap-2 text-sm text-slate-600 mb-0">
                             <input type="hidden" name="settings[down_payment_required]" value="0">
                             <input type="checkbox" name="settings[down_payment_required]" value="1" @checked($on('down_payment_required', '1'))>
-                            {{ __('Require / display downpayment policy') }}
+                            {{ __('Require / display down payment policy') }}
                         </label>
                     </div>
                     <div class="fm-row">
-                        <label for="dpPercentInput">{{ __('Downpayment percentage') }}<span class="hint">{{ __('Standard resort requirement is 50%. Guests can choose this downpayment or Full Payment.') }}</span></label>
+                        <label for="dpPercentInput">{{ __('Down payment percentage') }}<span class="hint">{{ __('Standard resort requirement is 50%. Guests can choose this down payment or Full Payment.') }}</span></label>
                         <div class="flex items-center gap-2">
                             <input type="number" id="dpPercentInput" min="0" max="100" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">%</span>
@@ -209,7 +209,7 @@
                         <input type="text" id="dpBalanceInput" name="settings[down_payment_balance_rule]" value="{{ $val('down_payment_balance_rule', \App\Support\BookingRules::downPaymentBalanceRule()) }}" class="form-control-clean text-xs" maxlength="500">
                     </div>
                     <div class="fm-row">
-                        <label for="dpRulesInput">{{ __('Payment & downpayment policy rules') }}<span class="hint">{{ __('One rule per line. Leave blank to use the default rules. You may use {percent} for the downpayment percentage.') }}</span></label>
+                        <label for="dpRulesInput">{{ __('Payment & down payment policy rules') }}<span class="hint">{{ __('One rule per line. Leave blank to use the default rules. You may use {percent} for the down payment percentage.') }}</span></label>
                         <textarea id="dpRulesInput" name="settings[down_payment_policy_rules]" rows="6" maxlength="5000" class="form-control-clean text-xs">{{ $val('down_payment_policy_rules') }}</textarea>
                     </div>
                 </div>

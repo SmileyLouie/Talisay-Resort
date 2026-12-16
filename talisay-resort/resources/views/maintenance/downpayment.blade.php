@@ -20,8 +20,8 @@
 
 <div class="res-head" style="margin-bottom: 1rem;">
     <div>
-        <h1 class="fm-title mb-1">Downpayment Policy Maintenance</h1>
-        <p class="fm-lead mb-0">Configure the minimum downpayment percentage, flexible custom payment mode, per-category percentages (Rooms, Cottages, Exclusive), and terms shown to guests before payment. Changes sync automatically with Checkout, Terms &amp; Conditions, and Utilities.</p>
+        <h1 class="fm-title mb-1">Down Payment Policy Maintenance</h1>
+        <p class="fm-lead mb-0">Configure the minimum down payment percentage, flexible custom payment mode, per-category percentages (Rooms, Cottages, Exclusive), and terms shown to guests before payment. Changes sync automatically with Checkout, Terms &amp; Conditions, and Utilities.</p>
     </div>
     <div class="res-head-actions">
         <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
@@ -55,21 +55,21 @@
             @csrf
 
             <div class="rounded-xl border border-slate-200 p-4 space-y-3.5">
-                <h2 class="text-sm font-bold text-slate-800 mb-1"><i class="bi bi-wallet2 text-sky-600 me-1.5"></i>Downpayment Percentage &amp; Mode</h2>
+                <h2 class="text-sm font-bold text-slate-800 mb-1"><i class="bi bi-wallet2 text-sky-600 me-1.5"></i>Down Payment Percentage &amp; Mode</h2>
 
                 <div class="space-y-2">
                     <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 mb-0 cursor-pointer">
                         <input type="hidden" name="down_payment_required" value="0">
                         <input type="checkbox" name="down_payment_required" id="dpRequiredInput" value="1"
                                @checked(old('down_payment_required', $dp['down_payment_required']))>
-                        Enable Downpayment (Pay Partial Now / Pay Later balance at resort)
+                        Enable Down Payment (Pay Partial Now / Pay Later balance at resort)
                     </label>
 
                     <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 mb-0 cursor-pointer">
                         <input type="hidden" name="down_payment_allow_custom" value="0">
                         <input type="checkbox" name="down_payment_allow_custom" id="dpAllowCustomInput" value="1"
                                @checked($allowCustom)>
-                        Allow guests to enter a custom amount above the minimum % (Flexible Downpayment)
+                        Allow guests to enter a custom amount above the minimum % (Flexible Down Payment)
                     </label>
                     <p class="text-[11px] text-slate-500 mb-0 ps-5">
                         When enabled, guests can send any amount from the minimum % up to 100% (e.g., min 50% = ₱500, guest may pay ₱600). Uncheck to require the exact fixed % or 100% Full Payment only.
@@ -78,7 +78,7 @@
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Default Minimum Downpayment (%) <span class="text-rose-600">*</span></label>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Default Minimum Down Payment (%) <span class="text-rose-600">*</span></label>
                         <input type="number" name="down_payment_percent" id="dpDefaultPercentInput" min="0" max="100" step="1" required
                                value="{{ $samplePct }}"
                                class="form-control-clean text-xs">
@@ -145,7 +145,7 @@
                 </div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Downpayment Policy Rules <span class="font-normal text-slate-400">(one bullet per line; supports {percent})</span></label>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Down Payment Policy Rules <span class="font-normal text-slate-400">(one bullet per line; supports {percent})</span></label>
                     <textarea name="down_payment_policy_rules" rows="6" maxlength="5000"
                               class="form-control-clean text-xs">{{ old('down_payment_policy_rules', $dp['down_payment_policy_rules']) }}</textarea>
                 </div>
@@ -153,7 +153,7 @@
 
             <div class="flex justify-end">
                 <button type="submit" class="btn-ocean">
-                    <i class="bi bi-check2-circle me-1"></i> Save Downpayment Policy
+                    <i class="bi bi-check2-circle me-1"></i> Save Down Payment Policy
                 </button>
             </div>
         </form>
@@ -188,7 +188,7 @@
                            class="form-control-clean text-xs bg-white" style="max-width:110px;padding:3px 8px;">
                 </div>
                 <div class="text-xs font-bold text-slate-900" id="dpPreviewCalc">
-                    <span class="text-sky-700">{{ $samplePct }}% Minimum Downpayment: ₱{{ number_format($sampleDown, 2) }}</span><br>
+                    <span class="text-sky-700">{{ $samplePct }}% Minimum Down Payment: ₱{{ number_format($sampleDown, 2) }}</span><br>
                     <span class="text-slate-600 font-semibold">Remaining Balance: ₱{{ number_format($sampleBal, 2) }}</span>
                 </div>
             </div>
@@ -255,7 +255,7 @@
         }
         if (prevCalc) {
             prevCalc.innerHTML = activeDown
-                ? '<span class="text-sky-700">' + pct + '% Minimum Downpayment: ' + money(downAmt) + '</span><br><span class="text-slate-600 font-semibold">Remaining Balance: ' + money(balAmt) + '</span>'
+                ? '<span class="text-sky-700">' + pct + '% Minimum Down Payment: ' + money(downAmt) + '</span><br><span class="text-slate-600 font-semibold">Remaining Balance: ' + money(balAmt) + '</span>'
                 : '<span class="text-sky-700">Full Payment Due Now: ' + money(sample) + '</span><br><span class="text-slate-600 font-semibold">Remaining Balance: ₱0.00</span>';
         }
     }

@@ -10,6 +10,9 @@
     $exempt = old('exempt_items', $taxConfig->exempt_items ?? []);
     $zero = old('zero_rated_items', $taxConfig->zero_rated_items ?? []);
     $activeTab = in_array($tab ?? 'tax', ['tax', 'refunds'], true) ? $tab : 'tax';
+    $taxTabUrl = \Illuminate\Support\Facades\Route::has('finance.overview') ? route('finance.overview', ['tab' => 'tax']) : request()->url() . '?tab=tax';
+    $refundsTabUrl = route('refunds.index');
+    $finBaseUrl = \Illuminate\Support\Facades\Route::has('finance.overview') ? route('finance.overview') : request()->url();
 @endphp
 
 <div class="fin-hub" x-data="{ tab: @js($activeTab) }">
@@ -23,21 +26,20 @@
     <div class="fin-tabs" role="tablist">
         <button type="button" class="fin-tab" role="tab"
                 :class="{ 'is-active': tab === 'tax' }"
-                @click="tab = 'tax'; history.replaceState(null, '', @js(route('finance.overview', ['tab' => 'tax'])))"
+                @click="tab = 'tax'; history.replaceState(null, '', @js($taxTabUrl))"
                 :aria-selected="tab === 'tax'">
             <i class="bi bi-percent"></i>
             <span>{{ __('VAT & Tax') }}</span>
         </button>
-        <button type="button" class="fin-tab" role="tab"
+        <a href="{{ $refundsTabUrl }}" class="fin-tab" role="tab"
                 :class="{ 'is-active': tab === 'refunds' }"
-                @click="tab = 'refunds'; history.replaceState(null, '', @js(route('finance.overview', ['tab' => 'refunds'])))"
-                :aria-selected="tab === 'refunds'">
+                style="text-decoration:none;">
             <i class="bi bi-arrow-counterclockwise"></i>
             <span>{{ __('Refunds') }}</span>
             @if(($stats['pending'] ?? 0) > 0)
                 <em class="fin-tab-badge">{{ $stats['pending'] }}</em>
             @endif
-        </button>
+        </a>
     </div>
 
     {{-- TAX TAB --}}
@@ -193,7 +195,7 @@
 
     {{-- REFUNDS TAB --}}
     <div class="fin-panel" x-show="tab === 'refunds'" x-cloak>
-        <form method="GET" action="{{ route('finance.overview') }}" class="rpt-datebar fin-filter">
+        <form method="GET" action="{{ $finBaseUrl }}" class="rpt-datebar fin-filter">
             <input type="hidden" name="tab" value="refunds">
             <div class="rpt-datebar-group">
                 <label for="finPeriod">{{ __('Period') }}</label>
@@ -234,33 +236,25 @@
         <div class="fin-grid fin-grid-refunds">
             @if($canRequest)
             <section class="rpt-panel fin-card">
-                <div class="rpt-panel-head"><h2>{{ __('New refund request') }}</h2></div>
-                <form method="POST" action="{{ route('finance.refunds.store') }}" class="fin-form">
-                    @csrf
-                    <label>{{ __('Payment / booking') }}
-                        <select name="payment_id" class="form-control-clean" required>
-                            <option value="">{{ __('Select eligible payment') }}</option>
-                            @foreach($eligiblePayments as $payment)
-                                <option value="{{ $payment->id }}">
-                                    {{ $payment->booking?->reference_no }} — ₱{{ number_format($payment->refundableBalance(), 2) }} refundable ({{ $payment->gateway }})
-                                </option>
-                            @endforeach
-                        </select>
-                    </label>
-                    @error('payment_id')<div class="text-danger small">{{ $message }}</div>@enderror
-                    <label>{{ __('Requested amount') }}
-                        <input type="number" step="0.01" min="0.01" name="requested_amount" class="form-control-clean" value="{{ old('requested_amount') }}" required>
-                    </label>
-                    @error('requested_amount')<div class="text-danger small">{{ $message }}</div>@enderror
-                    <label>{{ __('Reason') }}
-                        <textarea name="reason" class="form-control-clean" rows="3" required maxlength="1000">{{ old('reason') }}</textarea>
-                    </label>
-                    <div class="fin-actions">
-                        <button type="submit" class="btn-ocean">{{ __('Submit request') }}</button>
-                    </div>
-                </form>
+                <div class="rpt-panel-head"><h2>{{ __('Refund Actions') }}</h2></div>
+                <p class="fin-muted" style="margin-top:0;margin-bottom:.85rem;">
+                    {{ __('Review and complete guest refund requests in the active Refunds Queue, or open an eligible verified payment below.') }}
+                </p>
+                <div class="fin-actions" style="margin-bottom:.9rem;">
+                    <a href="{{ route('refunds.index') }}" class="btn-ocean">{{ __('Open Refunds Queue') }}</a>
+                    <a href="{{ route('payments.index') }}" class="btn-secondary-clean">{{ __('View Payments') }}</a>
+                </div>
                 @if($eligiblePayments->isEmpty())
                     <p class="fin-muted">{{ __('No eligible payments right now. Cancelled or declined collections with verified money appear here.') }}</p>
+                @else
+                    <div style="display:grid;gap:.5rem;">
+                        @foreach($eligiblePayments as $payment)
+                            <a href="{{ route('payments.show', $payment) }}#refund" class="pay-link" style="display:flex;justify-content:space-between;align-items:center;padding:.55rem .75rem;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;">
+                                <span>{{ $payment->booking?->reference_no }} ({{ $payment->gateway }})</span>
+                                <strong>₱{{ number_format($payment->refundableBalance(), 2) }} refundable</strong>
+                            </a>
+                        @endforeach
+                    </div>
                 @endif
             </section>
             @endif
@@ -268,15 +262,14 @@
             <section class="rpt-panel fin-card {{ $canRequest ? '' : 'fin-span-full' }}">
                 <div class="rpt-panel-head fin-list-head">
                     <h2>{{ __('Refund requests') }}</h2>
-                    <form method="GET" action="{{ route('finance.overview') }}" class="fin-search">
-                        <input type="hidden" name="tab" value="refunds">
-                        <input type="hidden" name="period" value="{{ $period }}">
-                        <input type="search" name="q" value="{{ request('q') }}" class="form-control-clean" placeholder="{{ __('Search…') }}">
+                    <form method="GET" action="{{ route('refunds.index') }}" class="fin-search">
+                        <input type="search" name="search" value="{{ request('search', request('q')) }}" class="form-control-clean" placeholder="{{ __('Search…') }}">
                         <select name="status" class="form-control-clean" onchange="this.form.submit()">
-                            <option value="">{{ __('All statuses') }}</option>
-                            @foreach(\App\Models\RefundRequest::STATUSES as $st)
-                                <option value="{{ $st }}" @selected(request('status') === $st)>{{ str_replace('_', ' ', ucfirst($st)) }}</option>
-                            @endforeach
+                            <option value="all">{{ __('All statuses') }}</option>
+                            <option value="pending" @selected(request('status') === 'pending')>{{ __('Pending Review') }}</option>
+                            <option value="approved" @selected(request('status') === 'approved')>{{ __('Approved') }}</option>
+                            <option value="refunded" @selected(request('status') === 'refunded')>{{ __('Completed') }}</option>
+                            <option value="rejected" @selected(request('status') === 'rejected')>{{ __('Declined') }}</option>
                         </select>
                     </form>
                 </div>
@@ -305,7 +298,7 @@
                                         <td class="text-end">₱{{ number_format((float) $refund->requested_amount, 2) }}</td>
                                         <td><span class="fin-status">{{ $refund->statusLabel() }}</span></td>
                                         <td>{{ optional($refund->requested_at)->format('m/d/Y · g:i A') }}</td>
-                                        <td><a href="{{ route('finance.refunds.show', $refund) }}" class="pay-link">{{ __('Open') }}</a></td>
+                                        <td><a href="{{ route('refunds.index', ['status' => 'all', 'search' => $refund->booking?->reference_no ?: $refund->reference_no]) }}" class="pay-link">{{ __('Open in Queue') }}</a></td>
                                     </tr>
                                 @endforeach
                             </tbody>
