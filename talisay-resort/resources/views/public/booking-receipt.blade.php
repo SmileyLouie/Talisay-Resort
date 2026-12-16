@@ -166,15 +166,43 @@
 @section('content')
 @php
     $pay = $payment;
-    $groupPayments = $pay ? $pay->groupPayments() : collect();
-    $groupBookings = new \Illuminate\Database\Eloquent\Collection(
-        collect([$booking])
-            ->merge($groupPayments->map(fn ($p) => $p->booking)->filter())
-            ->unique('id')
-            ->values()
-            ->all()
-    );
-    $groupBookings->loadMissing(['accommodationUnit', 'activities', 'payment']);
+    if (method_exists($booking, 'groupSiblings')) {
+        $groupBookings = new \Illuminate\Database\Eloquent\Collection(
+            $booking->groupSiblings()->values()->all()
+        );
+    } else {
+        $groupPayments = $pay ? $pay->groupPayments() : collect();
+        $groupBookings = new \Illuminate\Database\Eloquent\Collection(
+            collect([$booking])
+                ->merge($groupPayments->map(fn ($p) => $p->booking)->filter())
+                ->unique('id')
+                ->values()
+                ->all()
+        );
+    }
+    $groupBookings->loadMissing(['accommodationUnit', 'activities', 'payment', 'discountClaims']);
+    $groupBookingsById = $groupBookings->keyBy('id');
+    $groupUnitName = fn ($gb) => $gb?->isSpecialResort()
+        ? 'Exclusive Full Resort'
+        : ($gb?->accommodationUnit?->unit_number ?? 'Accommodation');
+    $isMultiUnitGroup = $groupBookings->count() > 1;
+    $groupGuestsWithUnit = \App\Models\BookingGuest::ready()
+        ? $groupBookings->flatMap(function ($gb) use ($groupUnitName) {
+            $unitLabel = $groupUnitName($gb);
+            return $gb->guests()
+                ->with(['discount', 'discountClaim'])
+                ->orderBy('guest_index')
+                ->orderBy('id')
+                ->get()
+                ->map(fn ($guest) => [
+                    'guest' => $guest,
+                    'booking_id' => $gb->id,
+                    'unit_label' => $unitLabel,
+                ]);
+        })->values()
+        : collect();
+    $groupGuestsById = $groupGuestsWithUnit->keyBy(fn ($row) => $row['guest']->id);
+    $groupClaimsById = $groupBookings->flatMap(fn ($gb) => $gb->discountClaims ?? collect())->keyBy('id');
 
     // Prefer authoritative backend `financials` / `Booking::financialSummary()` contract when available; fall back safely to legacy fields.
     $finSummary = (! is_array($financials ?? null) && method_exists($booking, 'financialSummary'))
@@ -437,12 +465,20 @@
                                     ? round(((int) $line['unit_rate_centavos']) / 100, 2)
                                     : null;
                                 $lQty = $line['quantity'] ?? null;
+                                $lKind = (string) ($line['kind'] ?? '');
+                                $lBooking = isset($line['booking_id']) ? $groupBookingsById->get((int) $line['booking_id']) : null;
+                                $lUnitLabel = $isMultiUnitGroup && $lBooking ? $groupUnitName($lBooking) : null;
+                                $isDeductionLine = $lAmt < 0 || in_array($lKind, ['promotion_discount', 'statutory_discount', 'tax_exemption'], true);
+                                $showQtyRate = ! $isDeductionLine && $lQty !== null && $lRate !== null && $lRate > 0;
                             @endphp
                             <div class="rc-line">
                                 <div class="desc">
                                     {{ $line['label'] ?? 'Charge' }}
-                                    @if($lQty !== null && $lRate !== null)
-                                        <small>{{ $lQty }} × ₱{{ number_format($lRate, 2) }}</small>
+                                    @if($showQtyRate || $lUnitLabel)
+                                        <small>
+                                            @if($lUnitLabel){{ $lUnitLabel }}@if($showQtyRate) · @endif @endif
+                                            @if($showQtyRate){{ $lQty }} × ₱{{ number_format($lRate, 2) }}@endif
+                                        </small>
                                     @endif
                                 </div>
                                 <div class="amt {{ $lAmt < 0 ? 'is-deduct' : '' }}">
@@ -493,7 +529,9 @@
                     @endif
 
                     <div class="rc-totals">
-                        <div class="row"><span>Accommodation Subtotal</span><span>₱{{ number_format($accommSubtotal, 2) }}</span></div>
+                        @if($accommSubtotal > 0.009 || $resStatusKey !== 'cancelled')
+                            <div class="row"><span>Accommodation Subtotal</span><span>₱{{ number_format($accommSubtotal, 2) }}</span></div>
+                        @endif
                         @if($additionalCharges > 0.009)
                             <div class="row"><span>Additional Services / Activities</span><span>₱{{ number_format($additionalCharges, 2) }}</span></div>
                         @endif
@@ -568,61 +606,95 @@
                     <div class="rc-card" style="border-color:#fde68a;background:#fffbeb;">
                         <span class="rc-kicker" style="color:#92400e;">Pending Discount (Under Review — Not Yet Applied)</span>
                         <p class="rc-note" style="color:#78350f;margin-bottom:0.45rem;">
-                            Your discount request is under review. Pending discounts are not deducted from your Booking Total until verified and approved by the resort.
+                            Your discount request is under review. Pending discounts are not approved and are not deducted from your Booking Total until verified by the resort.
                         </p>
                         @foreach($pendingDiscounts as $pd)
-                            @php $pdSavings = isset($pd['additional_savings_centavos']) && $pd['additional_savings_centavos'] !== null ? round(((int) $pd['additional_savings_centavos']) / 100, 2) : null; @endphp
+                            @php
+                                $pdSavings = isset($pd['additional_savings_centavos']) && $pd['additional_savings_centavos'] !== null
+                                    ? round(((int) $pd['additional_savings_centavos']) / 100, 2)
+                                    : null;
+                                $pdClaim = isset($pd['claim_id']) ? $groupClaimsById->get((int) $pd['claim_id']) : null;
+                                $pdGuestRow = isset($pd['guest_id']) ? $groupGuestsById->get((int) $pd['guest_id']) : null;
+                                $pdBooking = isset($pd['booking_id']) ? $groupBookingsById->get((int) $pd['booking_id']) : null;
+                                $pdTitle = $pdClaim
+                                    ? ($pdClaim->discount_name . ' (' . $pdClaim->formattedValue() . ')')
+                                    : ('Pending Discount Claim #' . ($pd['claim_id'] ?? ''));
+                                $pdMetaParts = array_filter([
+                                    $pdGuestRow ? $pdGuestRow['guest']->fullName() : ($pdClaim?->holder_name ?: null),
+                                    $pdBooking ? $groupUnitName($pdBooking) : null,
+                                ]);
+                            @endphp
                             <div class="rc-line" style="padding:0.35rem 0;">
-                                <div class="desc" style="font-size:0.78rem;">Pending Discount Claim #{{ $pd['claim_id'] ?? '' }}</div>
-                                <div class="amt" style="font-size:0.78rem;color:#92400e;">
-                                    {{ $pdSavings !== null ? 'Est. −₱'.number_format($pdSavings, 2) : 'To be determined on review' }}
+                                <div class="desc" style="font-size:0.78rem;">
+                                    {{ $pdTitle }}
+                                    @if(!empty($pdMetaParts))
+                                        <small>{{ implode(' · ', $pdMetaParts) }}</small>
+                                    @endif
+                                </div>
+                                <div class="amt" style="font-size:0.78rem;color:#92400e;text-align:right;">
+                                    {{ $pdSavings !== null ? 'Est. −₱'.number_format($pdSavings, 2) : 'Under review — amount to be determined upon verification' }}
                                 </div>
                             </div>
                         @endforeach
-                        @if($projectedBalance !== null)
-                            <div class="rc-totals" style="margin-top:0.35rem;padding-top:0.45rem;">
-                                <div class="row"><span>Projected Remaining Balance After Approval</span><span>₱{{ number_format($projectedBalance, 2) }}</span></div>
+                        <div class="rc-totals" style="margin-top:0.35rem;padding-top:0.45rem;">
+                            <div class="row">
+                                <span>Projected Remaining Balance After Approval</span>
+                                <span style="color:#92400e;">{{ $projectedBalance !== null ? '₱'.number_format($projectedBalance, 2) : 'To be determined after verification' }}</span>
                             </div>
-                        @endif
+                        </div>
                     </div>
                 @endif
 
-                @php
-                    $receiptGuests = \App\Models\BookingGuest::ready()
-                        ? $booking->guests()->with(['discount', 'discountClaim'])->get()
-                        : collect();
-                @endphp
-                @if($receiptGuests->isNotEmpty())
+                @if($groupGuestsWithUnit->isNotEmpty())
                 <div class="rc-card">
-                    <span class="rc-kicker">Registered Guests ({{ $receiptGuests->count() }})</span>
+                    <span class="rc-kicker">Registered Guest List ({{ $groupGuestsWithUnit->count() }})</span>
                     <div style="margin-top:6px;overflow-x:auto;">
                         <table style="width:100%;border-collapse:collapse;font-size:.8rem;">
                             <thead>
                                 <tr style="border-bottom:1px solid #e2e8f0;color:#64748b;text-align:left;">
                                     <th style="padding:5px 6px;">#</th>
                                     <th style="padding:5px 6px;">Guest Name</th>
+                                    <th style="padding:5px 6px;">Accommodation</th>
                                     <th style="padding:5px 6px;">Age / Category</th>
                                     <th style="padding:5px 6px;">Discount Status</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach($receiptGuests as $rg)
+                                @foreach($groupGuestsWithUnit as $gIdx => $gRow)
+                                @php
+                                    $rg = $gRow['guest'];
+                                    $rgClaim = $rg->discountClaim;
+                                    $rgClaimStatus = $rgClaim ? strtolower((string) $rgClaim->status) : null;
+                                    $rgClaimAmt = $rgClaim ? round((float) ($rgClaim->computed_amount ?? 0), 2) : 0.0;
+                                @endphp
                                 <tr style="border-bottom:1px solid #f1f5f9;">
-                                    <td style="padding:6px;font-weight:700;color:#64748b;">{{ $rg->guest_index }}</td>
+                                    <td style="padding:6px;font-weight:700;color:#64748b;">{{ $gIdx + 1 }}</td>
                                     <td style="padding:6px;font-weight:600;color:#0f172a;">
                                         {{ $rg->fullName() }}
                                         @if($rg->is_primary)
                                             <span style="font-size:.66rem;background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:999px;font-weight:700;">Holder</span>
                                         @endif
                                     </td>
+                                    <td style="padding:6px;font-weight:600;color:#0369a1;">{{ $gRow['unit_label'] }}</td>
                                     <td style="padding:6px;color:#334155;">
                                         {{ $rg->age !== null ? $rg->age . ' yrs' : '—' }}
                                         <span style="font-size:.68rem;color:#64748b;">({{ $rg->categoryLabel() }})</span>
                                     </td>
                                     <td style="padding:6px;color:#334155;">
-                                        @if($rg->discountClaim)
-                                            <strong>{{ $rg->discountClaim->discount_name }}</strong>
-                                            <span style="font-size:.7rem;color:#64748b;">({{ $rg->discountClaim->status === 'pending' ? 'Pending Discount' : ucfirst($rg->discountClaim->status) }})</span>
+                                        @if($rgClaim)
+                                            <strong>{{ $rgClaim->discount_name }}</strong>
+                                            @if($rgClaimStatus === 'approved')
+                                                <span style="font-size:.68rem;background:#dcfce7;color:#166534;padding:1px 6px;border-radius:999px;font-weight:700;">Approved</span>
+                                                @if($rgClaimAmt > 0.009)
+                                                    <span style="font-size:.7rem;color:#047857;font-weight:700;">(−₱{{ number_format($rgClaimAmt, 2) }})</span>
+                                                @else
+                                                    <span style="font-size:.68rem;color:#64748b;">(Non-stacked — stronger discount applied)</span>
+                                                @endif
+                                            @elseif($rgClaimStatus === 'pending')
+                                                <span style="font-size:.68rem;background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:999px;font-weight:700;">Pending Discount · Under Review</span>
+                                            @else
+                                                <span style="font-size:.68rem;background:#fee2e2;color:#991b1b;padding:1px 6px;border-radius:999px;font-weight:700;">Declined</span>
+                                            @endif
                                         @elseif($rg->discount)
                                             {{ $rg->discount->name }}
                                         @else

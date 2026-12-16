@@ -111,6 +111,47 @@ describe('Suite B — Guest Information & Statutory Discount Validation', () => 
         assert.equal(res.valid, false);
         assert.ok(res.errors.some((e) => /age 60 or above/i.test(e.message)));
     });
+
+    it('enforces multi-unit explicit guest-to-room assignments and adult-per-unit rules matching 829de46', () => {
+        // Missing adult in Room 2 (both guests put in Room 1)
+        const noAdultRoom2 = touristMod.validateGuestManifest([
+            { first_name: 'Mara', last_name: 'Reyes', age: '34', classification: 'regular', assigned_unit_id: '1' },
+            { first_name: 'Lina', last_name: 'Cruz', age: '68', classification: 'senior_citizen', requires_id: true, id_number: 'OSCA-123', has_proof: true, assigned_unit_id: '1' },
+        ], twoUnits, 2, { bookerIsStaying: false, requireFullMatch: true, requireAdultPerUnit: true });
+        assert.equal(noAdultRoom2.valid, false);
+        assert.ok(noAdultRoom2.errors.some((e) => /at least one adult to Room 2/i.test(e.message)));
+
+        // Valid assignment across Room 1 and Room 2 with senior claimant in Room 2
+        const validSplit = touristMod.validateGuestManifest([
+            { first_name: 'Mara', last_name: 'Reyes', age: '34', classification: 'regular', assigned_unit_id: '1' },
+            { first_name: 'Lina', last_name: 'Cruz', age: '68', classification: 'senior_citizen', requires_id: true, id_number: 'OSCA-123', has_proof: true, assigned_unit_id: '2' },
+        ], twoUnits, 2, { bookerIsStaying: false, requireFullMatch: true, requireAdultPerUnit: true });
+        assert.equal(validSplit.valid, true);
+    });
+
+    it('formats pending statutory discounts with undetermined bases without treating them as zero or approved', () => {
+        const fin = touristMod.normalizeFinancials(fixtures.group_pending_undetermined_statutory);
+        const summary = touristMod.formatPendingDiscountSummary(fin.pending_discounts, fin.projected_remaining_balance_centavos);
+        assert.equal(summary.hasPending, true);
+        assert.equal(summary.hasUndetermined, true);
+        assert.equal(summary.isApplied, false);
+        assert.equal(summary.items.length, 1);
+        assert.equal(summary.items[0].undetermined, true);
+        assert.equal(summary.items[0].isApproved, false);
+        assert.equal(summary.items[0].additional_savings_centavos, null);
+        assert.doesNotMatch(summary.items[0].displaySavings, /₱0\.00/);
+        assert.match(summary.items[0].displaySavings, /to be determined upon verification/i);
+        assert.match(summary.projectedBalanceLabel, /to be determined after verification/i);
+
+        // Known estimate contrast
+        const known = touristMod.formatPendingDiscountSummary(
+            [{ claim_id: 15, booking_id: 202, guest_id: 9, status: 'pending', additional_savings_centavos: 50000 }],
+            335000
+        );
+        assert.equal(known.hasUndetermined, false);
+        assert.equal(known.items[0].displaySavings, 'Est. −₱500.00');
+        assert.equal(known.projectedBalanceLabel, '₱3,350.00');
+    });
 });
 
 describe('Suite C & D — Modifications, Overpayments, Stale Quotes & Availability', () => {
@@ -151,6 +192,13 @@ describe('Suite C & D — Modifications, Overpayments, Stale Quotes & Availabili
         });
         assert.equal(stale.code, 'stale_quote');
         assert.equal(stale.quote.quote_token, 'qt-mock-upgrade-001');
+
+        const openDeposit = touristMod.parseApiError(409, {
+            code: 'duplicate_submission',
+            message: 'This reservation already has a change awaiting its deposit.',
+        });
+        assert.equal(openDeposit.code, 'duplicate_submission');
+        assert.equal(openDeposit.message, 'This reservation already has a change awaiting its deposit.');
 
         const leaked = touristMod.sanitizeCustomerMessage(
             'SQLSTATE[23000]: Integrity constraint violation on booking TBR-998812',
@@ -261,6 +309,29 @@ describe('Suite G — Blade Templates, CSS & Wording Integrity Audit', () => {
         const match = css.match(/\.lp-room-row\.is-unavailable>\*:not\(\.lp-unavailable-badge\)\s*\{[^}]*\}/);
         assert.ok(match, 'Expected .lp-room-row.is-unavailable rule');
         assert.doesNotMatch(match[0], /blur\(/i, 'Unavailable room cards must not blur accommodation details unreadable');
+    });
+
+    it('renders multi-unit group guests, room assignments, single group total, and undetermined pending discounts across receipt views', () => {
+        for (const rel of [
+            'resources/views/public/booking-receipt.blade.php',
+            'resources/views/pdf/receipt.blade.php',
+            'resources/views/partials/confirm-receipt.blade.php',
+        ]) {
+            const content = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+            assert.match(content, /groupSiblings/, `Expected groupSiblings() resolution in ${rel}`);
+            assert.match(content, /flatMap\(/, `Expected group-wide guest aggregation via flatMap in ${rel}`);
+            assert.match(content, /Registered Guest List/, `Expected Registered Guest List heading in ${rel}`);
+            assert.match(content, /unit_label/, `Expected per-guest accommodation assignment display in ${rel}`);
+            assert.match(content, /to be determined upon verification/i, `Expected undetermined pending discount wording in ${rel}`);
+            assert.doesNotMatch(content, /\$booking->guests\(\)->with/, `Must not query lead-only $booking->guests() in ${rel}`);
+        }
+
+        // Verify My Bookings collapses groups by group_reference_no first so group totals are never duplicated
+        const myBookings = fs.readFileSync(path.join(rootDir, 'resources/views/tourist/bookings.blade.php'), 'utf8');
+        const refPos = myBookings.indexOf("if (! empty($bItem->group_reference_no))");
+        const payPos = myBookings.indexOf("elseif ($leadPayId > 0");
+        assert.ok(refPos > 0 && payPos > refPos, 'group_reference_no must take precedence over paid_with when collapsing group booking cards');
+        assert.match(myBookings, /formatPendingDiscountSummary/, 'Modify review modal should use formatPendingDiscountSummary');
     });
 
     it('has balanced @if/@endif and @foreach/@endforeach directives across all modified Blade files', () => {

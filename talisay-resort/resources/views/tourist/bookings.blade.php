@@ -178,23 +178,29 @@
                 @else
 
                     @php
-                        // Collapse multi-unit group bookings (same group_reference_no or paid_with lead payment)
-                        // into ONE card with ONE shared booking reference.
+                        // Collapse multi-unit group bookings into ONE card with ONE shared reference and ONE group financial total.
+                        // Group by group_reference_no FIRST so secondary units added/modified later never split into duplicate cards.
                         $byPaymentId = $bookings->filter(fn ($b) => $b->payment)->keyBy(fn ($b) => $b->payment->id);
                         $groupedCards = [];
                         $groupedIndex = [];
                         foreach ($bookings as $bItem) {
                             $leadPayId = (int) ($bItem->payment?->metadata['paid_with'] ?? 0);
                             $gKey = null;
-                            if ($leadPayId > 0 && $byPaymentId->has($leadPayId)) {
+                            if (! empty($bItem->group_reference_no)) {
+                                $gKey = 'ref:' . $bItem->group_reference_no;
+                            } elseif ($leadPayId > 0 && $byPaymentId->has($leadPayId)) {
+                                $gKey = 'pay:' . $leadPayId;
+                            } elseif ($leadPayId > 0) {
                                 $gKey = 'pay:' . $leadPayId;
                             } elseif ($bItem->payment && ! empty($bItem->payment->metadata['group_payment_ids'])) {
                                 $gKey = 'pay:' . $bItem->payment->id;
-                            } elseif (! empty($bItem->group_reference_no)) {
-                                $gKey = 'ref:' . $bItem->group_reference_no;
                             } else {
                                 $gKey = 'single:' . $bItem->id;
                             }
+
+                            $isLeadCandidate = method_exists($bItem, 'isGroupLead')
+                                ? $bItem->isGroupLead()
+                                : ($bItem->payment && empty($bItem->payment->metadata['paid_with']));
 
                             if (! isset($groupedIndex[$gKey])) {
                                 $groupedIndex[$gKey] = count($groupedCards);
@@ -202,8 +208,7 @@
                             } else {
                                 $idx = $groupedIndex[$gKey];
                                 $groupedCards[$idx]['items']->push($bItem);
-                                // Prefer the lead payer booking as the card's primary record
-                                if ($bItem->payment && empty($bItem->payment->metadata['paid_with'])) {
+                                if ($isLeadCandidate) {
                                     $groupedCards[$idx]['lead'] = $bItem;
                                 }
                             }
@@ -213,7 +218,20 @@
                         @foreach($groupedCards as $cardGroup)
                             @php
                                 $booking = $cardGroup['lead'];
-                                $groupItems = $cardGroup['items'];
+                                if (method_exists($booking, 'groupSiblings')) {
+                                    $siblings = $booking->groupSiblings();
+                                    if ($siblings->isNotEmpty()) {
+                                        $leadFromSiblings = $siblings->first(fn ($sb) => method_exists($sb, 'isGroupLead') && $sb->isGroupLead()) ?? $siblings->first();
+                                        if ($leadFromSiblings) {
+                                            $booking = $leadFromSiblings;
+                                        }
+                                        $groupItems = $siblings->values();
+                                    } else {
+                                        $groupItems = $cardGroup['items'];
+                                    }
+                                } else {
+                                    $groupItems = $cardGroup['items'];
+                                }
                                 $isMultiUnitGroup = $groupItems->count() > 1;
                                 $combinedGuests = (int) $groupItems->sum('guests_count');
 
@@ -565,10 +583,23 @@
                                     @endif
 
                                     @if(!empty($pendingDiscounts))
+                                        @php
+                                            $pdCount = count($pendingDiscounts);
+                                            $pdHasUndetermined = collect($pendingDiscounts)->contains(fn ($pd) => ! isset($pd['additional_savings_centavos']) || $pd['additional_savings_centavos'] === null);
+                                        @endphp
                                         <div class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 space-y-0.5">
-                                            <div class="font-bold"><i class="bi bi-tag-fill text-amber-600 me-1"></i>Pending Discount — Your discount request is under review.</div>
+                                            <div class="font-bold">
+                                                <i class="bi bi-tag-fill text-amber-600 me-1"></i>Pending Discount ({{ $pdCount }} {{ $pdCount === 1 ? 'claim' : 'claims' }}) — Your discount request is under review.
+                                            </div>
+                                            @if($pdHasUndetermined)
+                                                <div class="text-[11px] text-amber-800">
+                                                    Pending savings: <strong>To be determined upon verification</strong> (not approved and not deducted from your Booking Total until verified).
+                                                </div>
+                                            @endif
                                             @if($projectedBalance !== null)
                                                 <div class="text-[11px] text-amber-800">Estimated Remaining Balance After Approval: <strong>₱{{ number_format($projectedBalance, 2) }}</strong> (current balance remains authoritative until approved).</div>
+                                            @else
+                                                <div class="text-[11px] text-amber-800">Projected Remaining Balance After Approval: <strong>To be determined after verification</strong> (current Remaining Balance remains authoritative).</div>
                                             @endif
                                         </div>
                                     @endif
@@ -3474,7 +3505,17 @@
                     rows.push(['Updated Remaining Balance', fmtC(pf.remaining_balance_centavos), pf.remaining_balance_centavos > 0 ? 'text-amber-700 font-black text-sm' : 'text-emerald-700 font-black text-sm']);
                     if (pf.overpayment_centavos > 0) rows.push(['Overpayment (Customer Credit)', fmtC(pf.overpayment_centavos), 'text-indigo-700 font-extrabold']);
                     if (Array.isArray(pf.pending_discounts) && pf.pending_discounts.length > 0) {
-                        rows.push(['Pending Discount', 'Under review (not deducted yet)', 'text-amber-700 font-semibold']);
+                        const pendingSummary = window.TalisayTourist && typeof window.TalisayTourist.formatPendingDiscountSummary === 'function'
+                            ? window.TalisayTourist.formatPendingDiscountSummary(pf.pending_discounts, pf.projected_remaining_balance_centavos)
+                            : null;
+                        if (pendingSummary) {
+                            pendingSummary.items.forEach((pd) => {
+                                rows.push([pd.label + ' (Not Yet Applied)', pd.displaySavings, 'text-amber-700 font-semibold']);
+                            });
+                            rows.push(['Projected Remaining Balance After Approval', pendingSummary.projectedBalanceLabel, 'text-amber-800 text-[11px]']);
+                        } else {
+                            rows.push(['Pending Discount (Not Yet Applied)', 'Under review — amount to be determined upon verification', 'text-amber-700 font-semibold']);
+                        }
                     }
                     finEl.innerHTML = rows.map(([lbl, val, cls]) => `<div class="flex items-center justify-between gap-2 ${cls || 'text-slate-700'}"><span>${esc(lbl)}</span><span>${esc(val)}</span></div>`).join('');
                 }
@@ -3521,7 +3562,10 @@
         async function showModifyReviewStep(isStaleRefresh) {
             showModifyInlineError('');
             if (!isStaleRefresh) {
-                await runModifyBackendPreview(true);
+                const previewRes = await runModifyBackendPreview(true);
+                if (previewRes && previewRes.ok === false && !previewRes.fallback) {
+                    return;
+                }
             }
             modifyStep = 'review';
             modifyPayStepOpen = false;
@@ -3599,7 +3643,7 @@
 
         async function runModifyBackendPreview(force) {
             const targetId = modifyLeadBookingId || modifyMeta?.id;
-            if (!targetId) return null;
+            if (!targetId) return { ok: false, fallback: true };
             const cur = currentModifyStateSnapshot();
             if (cur.extend_on) {
                 // Extensions use the dedicated /extend/preview endpoint rather than /modify/preview
@@ -3607,14 +3651,14 @@
                 modifyLastPreviewSelection = null;
                 modifyQuoteToken = '';
                 document.getElementById('modifyQuoteToken').value = '';
-                return null;
+                return { ok: false, fallback: true };
             }
             if (!force && !modifyHasUnsavedChanges()) {
                 modifyBackendPreview = null;
                 modifyLastPreviewSelection = null;
                 modifyQuoteToken = '';
                 document.getElementById('modifyQuoteToken').value = '';
-                return null;
+                return { ok: false, fallback: true };
             }
             const token = document.querySelector('#modifyBookingForm input[name="_token"]')?.value || '';
             const payload = buildModifyContractSelection();
@@ -3633,13 +3677,18 @@
                 if (res.status === 404 || res.status === 405) {
                     modifyBackendPreview = null;
                     modifyLastPreviewSelection = null;
-                    return null;
+                    return { ok: false, fallback: true };
                 }
                 const data = await res.json().catch(() => null);
                 if (!res.ok) {
+                    modifyBackendPreview = null;
+                    modifyLastPreviewSelection = null;
+                    modifyQuoteToken = '';
+                    const qtEl = document.getElementById('modifyQuoteToken');
+                    if (qtEl) qtEl.value = '';
                     const parsed = window.TalisayTourist ? window.TalisayTourist.parseApiError(res.status, data) : { message: data?.message };
                     if (parsed.message) showModifyInlineError(parsed.message);
-                    return null;
+                    return { ok: false, fallback: false, message: parsed.message || '' };
                 }
                 showModifyInlineError('');
                 modifyBackendPreview = data;
@@ -3648,9 +3697,9 @@
                 const qtEl = document.getElementById('modifyQuoteToken');
                 if (qtEl) qtEl.value = modifyQuoteToken;
                 applyBackendPreviewToFooter(data);
-                return data;
+                return { ok: true, fallback: false, data };
             } catch (_) {
-                return null;
+                return { ok: false, fallback: true };
             }
         }
 
@@ -3672,7 +3721,30 @@
             if (pf.reschedule_fee_centavos > 0) lines.push('Rescheduling Fee: +' + fmtC(pf.reschedule_fee_centavos));
             if (pf.additional_deposit_centavos > 0) lines.push('Additional Down Payment Required: ' + fmtC(pf.additional_deposit_centavos));
             if (pf.overpayment_centavos > 0) lines.push('Overpayment (Customer Credit): ' + fmtC(pf.overpayment_centavos));
+            if (Array.isArray(pf.pending_discounts) && pf.pending_discounts.length > 0) {
+                const pendingSummary = window.TalisayTourist && typeof window.TalisayTourist.formatPendingDiscountSummary === 'function'
+                    ? window.TalisayTourist.formatPendingDiscountSummary(pf.pending_discounts, pf.projected_remaining_balance_centavos)
+                    : null;
+                lines.push(pendingSummary && pendingSummary.hasUndetermined
+                    ? 'Pending Discount: Under review — amount to be determined upon verification (not yet applied)'
+                    : 'Pending Discount: Under review (not yet deducted from Booking Total)');
+            }
             document.getElementById('modifyFeeLines').innerHTML = lines.map((t) => `<li>${t}</li>`).join('');
+
+            // Mirror authoritative quote figures into the reschedule preview box when rescheduling is active
+            if (document.getElementById('modifyRescheduleToggle')?.checked) {
+                const resBox = document.getElementById('modifyReschedulePreview');
+                if (resBox && modifyRescheduleOk) {
+                    const resDetails = [`Updated Booking Total ${fmtC(pf.booking_total_centavos)}`];
+                    if (pf.reschedule_fee_centavos > 0) resDetails.push(`Rescheduling Fee ${fmtC(pf.reschedule_fee_centavos)}`);
+                    if (pf.additional_deposit_centavos > 0) resDetails.push(`Additional Down Payment ${fmtC(pf.additional_deposit_centavos)}`);
+                    if (pf.overpayment_centavos > 0) resDetails.push(`Overpayment ${fmtC(pf.overpayment_centavos)}`);
+                    else resDetails.push(`Remaining Balance ${fmtC(pf.remaining_balance_centavos)}`);
+                    resBox.classList.remove('hidden');
+                    resBox.className = 'mt-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 space-y-1';
+                    resBox.innerHTML = `<p class="mb-0 font-bold">Dates available · Authoritative quote ready</p><p class="mb-0">${resDetails.join(' · ')}</p>`;
+                }
+            }
 
             const diffEl = document.getElementById('modifyDiffAmount');
             const labelEl = document.getElementById('modifyDiffLabel');
@@ -3742,11 +3814,10 @@
                             class="text-[11px] font-extrabold px-1.5 py-0.5 rounded-lg border-0 ${removed ? 'bg-rose-600 text-white' : (active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 hover:bg-rose-100 hover:text-rose-700')}">
                             ${removed ? 'Restore' : 'Remove'}
                         </button>`;
-                    return `<div class="inline-flex items-center gap-1 rounded-xl border px-2 py-1 ${removed ? 'bg-rose-50 border-rose-200' : (active ? 'bg-sky-600 border-sky-600' : 'bg-white border-slate-200')}">
-                        <button type="button" data-group-unit-idx="${idx}" onclick="selectModifyGroupUnit(${idx})"
-                            class="text-xs font-bold bg-transparent border-0 px-1 ${removed ? 'line-through text-rose-700' : (active ? 'text-white' : 'text-slate-700')}">
-                            ${gu.unit_name}${gu.variant ? ' (' + gu.variant + ')' : ''} · ${peso(gu.amount)}
-                        </button>
+                    return `<div class="inline-flex items-center gap-1 rounded-xl border px-2 py-1 ${removed ? 'bg-rose-50 border-rose-200' : (isLead ? 'bg-sky-600 border-sky-600' : 'bg-white border-slate-200')}">
+                        <span class="text-xs font-bold px-1 ${removed ? 'line-through text-rose-700' : (isLead ? 'text-white' : 'text-slate-700')}">
+                            ${gu.unit_name}${gu.variant ? ' (' + gu.variant + ')' : ''}${isLead ? ' · Primary' : ''}
+                        </span>
                         ${removeBtn}
                     </div>`;
                 }).join('');
@@ -4010,21 +4081,21 @@
             box.innerHTML = '<p class="mb-0 font-semibold">Checking availability…</p>';
 
             try {
-                const res = await fetch(`/tourist/accommodations/${unitId}/check-availability?check_in=${encodeURIComponent(checkIn)}&check_out=${encodeURIComponent(checkOut)}&exclude_booking_id=${modifyMeta.id}`);
+                const ownerBookingId = modifyLeadBookingId || modifyMeta.id;
+                const res = await fetch(`/tourist/accommodations/${unitId}/check-availability?check_in=${encodeURIComponent(checkIn)}&check_out=${encodeURIComponent(checkOut)}&booking_id=${ownerBookingId}&exclude_booking_id=${ownerBookingId}`);
                 const data = await res.json();
                 modifyRescheduleOk = !!data.available;
                 if (!data.available) {
                     modifyFees.reschedule = 0;
                     box.className = 'mt-2 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800 space-y-1';
-                    box.innerHTML = `<p class="mb-0 font-bold">${data.conflict_message || 'Those dates are not available for this room.'}</p>`;
+                    box.innerHTML = `<p class="mb-0 font-bold">${data.conflict_message || 'This accommodation is unavailable for your selected dates.'}</p>`;
                 } else {
                     modifyFees.reschedule = Math.max(0, diff);
                     modifyFees.rescheduleRefund = diff < 0 ? Math.abs(diff) : 0;
                     box.className = 'mt-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 space-y-1';
                     box.innerHTML = `<p class="mb-0 font-bold">Available · ${nights} night${nights === 1 ? '' : 's'}</p>`
-                        + `<p class="mb-0">New stay total ${peso(newTotal)}`
-                        + (diff > 0 ? ` · due now +${peso(diff)}` : (diff < 0 ? ` · refund −${peso(Math.abs(diff))}` : ' · no price change'))
-                        + '</p>';
+                        + `<p class="mb-0">Calculating updated Booking Total, applicable discounts, and fees…</p>`;
+                    refreshModifyUnitAvailability();
                 }
             } catch (e) {
                 modifyRescheduleOk = false;
@@ -4038,8 +4109,12 @@
         function modifyStayQuery(extra = {}) {
             const params = new URLSearchParams();
             const hourly = (modifyMeta?.stay_type || 'night') === 'hour';
-            params.set('check_in', modifyMeta?.check_in || '');
-            params.set('check_out', modifyMeta?.check_out || '');
+            const resOn = !!document.getElementById('modifyRescheduleToggle')?.checked;
+            const resIn = document.getElementById('modifyRescheduleCheckIn')?.value || '';
+            const resOut = document.getElementById('modifyRescheduleCheckOut')?.value || '';
+            const useResDates = !hourly && resOn && resIn && resOut && resOut > resIn;
+            params.set('check_in', useResDates ? resIn : (modifyMeta?.check_in || ''));
+            params.set('check_out', useResDates ? resOut : (modifyMeta?.check_out || ''));
             params.set('stay_type', hourly ? 'hour' : 'night');
             if (hourly) {
                 params.set('hour_start', modifyMeta?.hour_start || '');
@@ -4464,7 +4539,8 @@
                     return;
                 }
                 if (parsed.code === 'duplicate_submission') {
-                    window.location.reload();
+                    showModifyEditStep();
+                    showModifyInlineError(parsed.message);
                     return;
                 }
                 showModifyEditStep();

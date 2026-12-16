@@ -169,7 +169,9 @@
             const sel = row.querySelector('.gm-unit');
             if (!wrap || !sel) return;
             const prev = sel.value;
-            sel.innerHTML = unitOptionsHtml(prev || (units[idx % Math.max(1, units.length)]?.id || ''));
+            const prevStillValid = units.some((u) => String(u.id) === String(prev));
+            const fallbackId = units[idx % Math.max(1, units.length)]?.id || '';
+            sel.innerHTML = unitOptionsHtml(prevStillValid ? prev : fallbackId);
             wrap.hidden = !showSelect;
         });
     }
@@ -366,9 +368,11 @@
 
         let result = { valid: true, errors: [] };
         if (window.TalisayTourist && typeof window.TalisayTourist.validateGuestManifest === 'function') {
+            const isMultiUnit = units.length > 1;
             result = window.TalisayTourist.validateGuestManifest(guests, units, declared, {
                 bookerIsStaying: isBookerJoining(),
-                requireFullMatch: false,
+                requireFullMatch: isMultiUnit,
+                requireAdultPerUnit: isMultiUnit,
             });
         }
 

@@ -11,6 +11,13 @@
 @if($bookings->isNotEmpty())
 @php
     $primary = $bookings->first();
+    $bookings = new \Illuminate\Database\Eloquent\Collection($bookings->all());
+    $bookings->loadMissing(['accommodationUnit', 'activities', 'payment', 'discountClaims']);
+    $bookingsById = $bookings->keyBy('id');
+    $unitNameFor = fn ($gb) => $gb?->isSpecialResort()
+        ? 'Exclusive Full Resort'
+        : ($gb?->accommodationUnit?->unit_number ?? 'Accommodation');
+    $isMultiUnitGroup = $bookings->count() > 1;
     $pay = $primary->payment;
     $payMeta = is_array($pay?->metadata) ? $pay->metadata : [];
     $finSummary = method_exists($primary, 'financialSummary') ? $primary->financialSummary(true) : null;
@@ -53,17 +60,49 @@
     $legacyDiscount = round((float) $bookings->sum(fn ($b) => (float) ($b->discount_amount ?? 0)), 2);
     $legacyCollected = round((float) ($pay?->groupAmountCollected() ?? 0), 2);
 
+    $accommSubtotal = $fin && array_key_exists('accommodation_subtotal_centavos', $fin)
+        ? ($fromC($fin['accommodation_subtotal_centavos']) ?? 0.0)
+        : null;
+    $additionalCharges = $fin && array_key_exists('additional_charges_centavos', $fin)
+        ? ($fromC($fin['additional_charges_centavos']) ?? 0.0)
+        : 0.0;
     $bookingTotal = $fin && array_key_exists('booking_total_centavos', $fin) ? ($fromC($fin['booking_total_centavos']) ?? 0.0) : $legacyGrand;
     $promoDiscount = $fin && array_key_exists('promotion_discount_centavos', $fin) ? ($fromC($fin['promotion_discount_centavos']) ?? 0.0) : $legacyDiscount;
     $statutoryDiscount = $fin && array_key_exists('statutory_discount_centavos', $fin) ? ($fromC($fin['statutory_discount_centavos']) ?? 0.0) : 0.0;
+    $taxExemption = $fin && array_key_exists('tax_exemption_centavos', $fin) ? ($fromC($fin['tax_exemption_centavos']) ?? 0.0) : 0.0;
+    $modFee = $fin && array_key_exists('modification_fee_centavos', $fin) ? ($fromC($fin['modification_fee_centavos']) ?? 0.0) : 0.0;
+    $reschedFee = $fin && array_key_exists('reschedule_fee_centavos', $fin) ? ($fromC($fin['reschedule_fee_centavos']) ?? 0.0) : 0.0;
     $verifiedPayments = $fin && array_key_exists('verified_payments_centavos', $fin) ? ($fromC($fin['verified_payments_centavos']) ?? 0.0) : $legacyCollected;
     $completedRefunds = $fin && array_key_exists('completed_refunds_centavos', $fin) ? ($fromC($fin['completed_refunds_centavos']) ?? 0.0) : 0.0;
     $netPayments = $fin && array_key_exists('net_payments_centavos', $fin) ? ($fromC($fin['net_payments_centavos']) ?? 0.0) : round($verifiedPayments - $completedRefunds, 2);
     $remainingBalance = $fin && array_key_exists('remaining_balance_centavos', $fin) ? ($fromC($fin['remaining_balance_centavos']) ?? 0.0) : round(max(0, $bookingTotal - $netPayments), 2);
     $overpayment = $fin && array_key_exists('overpayment_centavos', $fin) ? ($fromC($fin['overpayment_centavos']) ?? 0.0) : round(max(0, $netPayments - $bookingTotal), 2);
     $pendingDiscounts = ($fin && is_array($fin['pending_discounts'] ?? null)) ? $fin['pending_discounts'] : [];
+    $projectedBalance = ($fin && array_key_exists('projected_remaining_balance_centavos', $fin))
+        ? $fromC($fin['projected_remaining_balance_centavos'])
+        : null;
+    $contractLines = ($fin && is_array($fin['lines'] ?? null)) ? $fin['lines'] : [];
 
-    $subtotalBase = round($bookingTotal + $promoDiscount + $statutoryDiscount, 2);
+    $subtotalBase = $accommSubtotal !== null
+        ? round($accommSubtotal + $additionalCharges, 2)
+        : round($bookingTotal + $promoDiscount + $statutoryDiscount, 2);
+    $confirmGuestsWithUnit = \App\Models\BookingGuest::ready()
+        ? $bookings->flatMap(function ($gb) use ($unitNameFor) {
+            $unitLabel = $unitNameFor($gb);
+            return $gb->guests()
+                ->with(['discount', 'discountClaim'])
+                ->orderBy('guest_index')
+                ->orderBy('id')
+                ->get()
+                ->map(fn ($guest) => [
+                    'guest' => $guest,
+                    'booking_id' => $gb->id,
+                    'unit_label' => $unitLabel,
+                ]);
+        })->values()
+        : collect();
+    $confirmGuestsById = $confirmGuestsWithUnit->keyBy(fn ($row) => $row['guest']->id);
+    $confirmClaimsById = $bookings->flatMap(fn ($gb) => $gb->discountClaims ?? collect())->keyBy('id');
     $hasProof = (bool) ($pay?->proof_path) || (trim((string) ($pay?->transaction_id ?? '')) !== '' && ! preg_match('/^(TXN|CASH|MNL)-/', (string) $pay->transaction_id));
     $rawPayStatus = (string) ($finSummary['payment_status'] ?? $primary->payment_status ?? '');
     if ($rawPayStatus === '') {
@@ -145,26 +184,46 @@
             <div style="font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:{{ $kickerColor }};margin-bottom:8px;">
                 Financial Summary
             </div>
-            @foreach($bookings as $booking)
+            @if(!empty($contractLines))
+                @foreach($contractLines as $line)
+                    @php
+                        $lAmt = round(((int) ($line['amount_centavos'] ?? 0)) / 100, 2);
+                        $lBooking = isset($line['booking_id']) ? $bookingsById->get((int) $line['booking_id']) : null;
+                        $lUnitLabel = $isMultiUnitGroup && $lBooking ? $unitNameFor($lBooking) : null;
+                    @endphp
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.22);">
+                        <div>
+                            <div style="font-size:13.5px;font-weight:700;color:#0f172a;">{{ $line['label'] ?? 'Charge' }}</div>
+                            @if($lUnitLabel)
+                                <div style="font-size:11.5px;color:#64748b;margin-top:1px;">{{ $lUnitLabel }}</div>
+                            @endif
+                        </div>
+                        <strong style="font-size:13.5px;font-weight:700;color:{{ $lAmt < 0 ? '#047857' : '#0f172a' }};white-space:nowrap;">
+                            {{ $lAmt < 0 ? '−₱'.number_format(abs($lAmt), 2) : '₱'.number_format($lAmt, 2) }}
+                        </strong>
+                    </div>
+                @endforeach
+            @else
+            @foreach($bookings as $gbItem)
                 @php
-                    $bActsTotal = (float) ($booking->activities ?? collect())->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity));
-                    $bExpectedSub = round((float) $booking->total_amount + (float) ($booking->discount_amount ?? 0), 2);
+                    $bActsTotal = (float) ($gbItem->activities ?? collect())->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity));
+                    $bExpectedSub = round((float) $gbItem->total_amount + (float) ($gbItem->discount_amount ?? 0), 2);
                     $bUnitAmt = max(0, round($bExpectedSub - $bActsTotal, 2));
-                    $bIsCottage = ! $booking->isSpecialResort() && ($booking->accommodationUnit?->unit_type === 'cottage');
-                    $bUnitMeta = $booking->accommodationUnit
-                        ? trim(($booking->accommodationUnit->variant_label ?? '') . ' ' . ($booking->accommodationUnit->type_label ?? ''))
+                    $bIsCottage = ! $gbItem->isSpecialResort() && ($gbItem->accommodationUnit?->unit_type === 'cottage');
+                    $bUnitMeta = $gbItem->accommodationUnit
+                        ? trim(($gbItem->accommodationUnit->variant_label ?? '') . ' ' . ($gbItem->accommodationUnit->type_label ?? ''))
                         : '';
                 @endphp
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.22);">
                     <div>
                         <div style="font-size:13.5px;font-weight:700;color:#0f172a;">
-                            {{ $booking->isSpecialResort() ? 'Exclusive Full Resort' : ($booking->accommodationUnit->unit_number ?? 'Accommodation') }}
+                            {{ $gbItem->isSpecialResort() ? 'Exclusive Full Resort' : ($gbItem->accommodationUnit->unit_number ?? 'Accommodation') }}
                         </div>
                         <div style="font-size:11.5px;color:#64748b;margin-top:1px;">
-                            @if($booking->isHourly())
-                                {{ $booking->hours_count }} hour(s)
+                            @if($gbItem->isHourly())
+                                {{ $gbItem->hours_count }} hour(s)
                             @else
-                                {{ $booking->nights_count ?? 1 }} {{ $bIsCottage ? 'day(s)' : 'night(s)' }}
+                                {{ $gbItem->nights_count ?? 1 }} {{ $bIsCottage ? 'day(s)' : 'night(s)' }}
                             @endif
                             @if($bUnitMeta) · {{ $bUnitMeta }} @endif
                         </div>
@@ -181,6 +240,7 @@
                     <strong style="font-size:13.5px;font-weight:700;color:#0f172a;white-space:nowrap;">{{ $addon->lineTotal() > 0 ? '₱'.number_format($addon->lineTotal(), 2) : 'Included' }}</strong>
                 </div>
             @endforeach
+            @endif
             <div style="padding-top:9px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#334155;">
                 <div style="display:flex;justify-content:space-between;">
                     <span>Subtotal</span>
@@ -196,6 +256,24 @@
                     <div style="display:flex;justify-content:space-between;color:#047857;">
                         <span>Approved Statutory Discount</span>
                         <strong>−₱{{ number_format($statutoryDiscount, 2) }}</strong>
+                    </div>
+                @endif
+                @if($taxExemption > 0.009)
+                    <div style="display:flex;justify-content:space-between;color:#047857;">
+                        <span>Applicable VAT Exemption</span>
+                        <strong>−₱{{ number_format($taxExemption, 2) }}</strong>
+                    </div>
+                @endif
+                @if($modFee > 0.009)
+                    <div style="display:flex;justify-content:space-between;">
+                        <span>Modification Fee</span>
+                        <strong style="font-weight:600;color:#0f172a;">₱{{ number_format($modFee, 2) }}</strong>
+                    </div>
+                @endif
+                @if($reschedFee > 0.009)
+                    <div style="display:flex;justify-content:space-between;">
+                        <span>Rescheduling Fee</span>
+                        <strong style="font-weight:600;color:#0f172a;">₱{{ number_format($reschedFee, 2) }}</strong>
                     </div>
                 @endif
                 @if($taxAmt > 0.009)
@@ -233,31 +311,66 @@
                     </div>
                 @endif
                 @if(!empty($pendingDiscounts))
-                    <p style="margin:6px 0 0;font-size:11.5px;color:#92400e;font-weight:700;">
-                        Pending Discount: Your discount request is under review and will update your balance once approved.
-                    </p>
+                    <div style="margin-top:6px;padding:8px 10px;border-radius:10px;border:1px solid #fde68a;background:#fffbeb;font-size:11.5px;color:#78350f;">
+                        <div style="font-weight:800;color:#92400e;">Pending Discount (Under Review — Not Yet Applied)</div>
+                        @foreach($pendingDiscounts as $pd)
+                            @php
+                                $pdSavings = isset($pd['additional_savings_centavos']) && $pd['additional_savings_centavos'] !== null
+                                    ? round(((int) $pd['additional_savings_centavos']) / 100, 2)
+                                    : null;
+                                $pdClaim = isset($pd['claim_id']) ? $confirmClaimsById->get((int) $pd['claim_id']) : null;
+                                $pdGuestRow = isset($pd['guest_id']) ? $confirmGuestsById->get((int) $pd['guest_id']) : null;
+                                $pdBooking = isset($pd['booking_id']) ? $bookingsById->get((int) $pd['booking_id']) : null;
+                                $pdTitle = $pdClaim ? ($pdClaim->discount_name . ' (' . $pdClaim->formattedValue() . ')') : ('Pending Discount Claim #' . ($pd['claim_id'] ?? ''));
+                                $pdMeta = array_filter([
+                                    $pdGuestRow ? $pdGuestRow['guest']->fullName() : ($pdClaim?->holder_name ?: null),
+                                    $pdBooking ? $unitNameFor($pdBooking) : null,
+                                ]);
+                            @endphp
+                            <div style="display:flex;justify-content:space-between;gap:8px;margin-top:3px;">
+                                <span>{{ $pdTitle }}@if(!empty($pdMeta)) · {{ implode(' · ', $pdMeta) }}@endif</span>
+                                <strong style="color:#92400e;text-align:right;">{{ $pdSavings !== null ? 'Est. −₱'.number_format($pdSavings, 2) : 'Under review — amount to be determined upon verification' }}</strong>
+                            </div>
+                        @endforeach
+                        <div style="margin-top:4px;font-size:11px;color:#92400e;">
+                            Projected Remaining Balance After Approval: <strong>{{ $projectedBalance !== null ? '₱'.number_format($projectedBalance, 2) : 'To be determined after verification' }}</strong>
+                        </div>
+                    </div>
                 @endif
             </div>
         </div>
 
-        @php
-            $confirmGuests = \App\Models\BookingGuest::ready()
-                ? $bookings->flatMap(fn ($b) => $b->guests()->with(['discount', 'discountClaim'])->get())
-                : collect();
-        @endphp
-        @if($confirmGuests->isNotEmpty())
+        @if($confirmGuestsWithUnit->isNotEmpty())
             <div style="margin-top:12px;padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;">
                 <div style="font-size:11.5px;font-weight:800;color:#0f172a;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px;">
-                    Registered Guests ({{ $confirmGuests->count() }})
+                    Registered Guest List ({{ $confirmGuestsWithUnit->count() }})
                 </div>
                 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;font-size:12px;">
-                    @foreach($confirmGuests as $cg)
+                    @foreach($confirmGuestsWithUnit as $gIdx => $gRow)
+                        @php
+                            $cg = $gRow['guest'];
+                            $cgClaim = $cg->discountClaim;
+                            $cgClaimStatus = $cgClaim ? strtolower((string) $cgClaim->status) : null;
+                            $cgClaimAmt = $cgClaim ? round((float) ($cgClaim->computed_amount ?? 0), 2) : 0.0;
+                        @endphp
                         <div style="padding:6px 8px;border-radius:8px;background:#fff;border:1px solid #e2e8f0;">
-                            <div style="font-weight:700;color:#0f172a;">#{{ $cg->guest_index }} {{ $cg->fullName() }}</div>
+                            <div style="font-weight:700;color:#0f172a;">
+                                #{{ $gIdx + 1 }} {{ $cg->fullName() }}
+                                @if($cg->is_primary)
+                                    <span style="font-size:10px;background:#e0f2fe;color:#0369a1;padding:1px 5px;border-radius:999px;font-weight:700;">Holder</span>
+                                @endif
+                            </div>
+                            <div style="font-size:11px;color:#0369a1;font-weight:700;">{{ $gRow['unit_label'] }}</div>
                             <div style="font-size:11px;color:#64748b;">
                                 {{ $cg->age !== null ? $cg->age . ' yrs · ' : '' }}{{ $cg->categoryLabel() }}
-                                @if($cg->discountClaim)
-                                    · <strong style="color:#0369a1;">{{ $cg->discountClaim->discount_name }} ({{ $cg->discountClaim->status === 'pending' ? 'Pending Discount' : ucfirst($cg->discountClaim->status) }})</strong>
+                                @if($cgClaim)
+                                    @if($cgClaimStatus === 'approved')
+                                        · <strong style="color:#047857;">{{ $cgClaim->discount_name }} (Approved{{ $cgClaimAmt > 0.009 ? ' −₱'.number_format($cgClaimAmt, 2) : '' }})</strong>
+                                    @elseif($cgClaimStatus === 'pending')
+                                        · <strong style="color:#92400e;">{{ $cgClaim->discount_name }} (Pending Discount · Under Review)</strong>
+                                    @else
+                                        · <strong style="color:#991b1b;">{{ $cgClaim->discount_name }} (Declined)</strong>
+                                    @endif
                                 @endif
                             </div>
                         </div>

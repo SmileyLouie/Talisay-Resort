@@ -101,5 +101,39 @@
       "1": { "available": true, "code": null, "message": null },
       "2": { "available": false, "code": "room_unavailable", "message": "Room 2 is unavailable for your selected dates. Please choose another room or change your dates." }
     }
+  },
+  "group_pending_undetermined_statutory": {
+    "reservation_status": "confirmed",
+    "payment_status": "partially_paid",
+    "financials": {
+      "currency": "PHP",
+      "accommodation_subtotal_centavos": 800000,
+      "additional_charges_centavos": 0,
+      "tax_added_centavos": 0,
+      "tax_exemption_centavos": 0,
+      "promotion_discount_centavos": 30000,
+      "statutory_discount_centavos": 0,
+      "modification_fee_centavos": 0,
+      "reschedule_fee_centavos": 0,
+      "cancellation_settlement_centavos": 0,
+      "booking_total_centavos": 770000,
+      "required_deposit_centavos": 385000,
+      "verified_payments_centavos": 385000,
+      "completed_refunds_centavos": 0,
+      "net_payments_centavos": 385000,
+      "remaining_balance_centavos": 385000,
+      "overpayment_centavos": 0,
+      "refund_due_centavos": 0,
+      "additional_deposit_centavos": 0,
+      "pending_discounts": [
+        { "claim_id": 14, "booking_id": 202, "guest_id": 9, "status": "pending", "additional_savings_centavos": null }
+      ],
+      "projected_remaining_balance_centavos": null,
+      "lines": [
+        { "kind": "accommodation", "label": "Room 1 (1 night)", "booking_id": 201, "unit_id": 1, "quantity": 1, "unit_rate_centavos": 500000, "amount_centavos": 500000 },
+        { "kind": "accommodation", "label": "Room 2 (1 night)", "booking_id": 202, "unit_id": 2, "quantity": 1, "unit_rate_centavos": 300000, "amount_centavos": 300000 },
+        { "kind": "promotion_discount", "label": "Promotion discount", "booking_id": 202, "unit_id": 2, "quantity": 1, "unit_rate_centavos": -30000, "amount_centavos": -30000 }
+      ]
+    }
   }
 }

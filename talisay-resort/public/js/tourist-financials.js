@@ -97,6 +97,47 @@
         };
     }
 
+    function formatPendingDiscountSummary(pendingDiscounts, projectedRemainingCentavos) {
+        const list = Array.isArray(pendingDiscounts) ? pendingDiscounts : [];
+        const items = list.map((pd, idx) => {
+            const hasKnownSavings = pd
+                && pd.additional_savings_centavos !== null
+                && pd.additional_savings_centavos !== undefined
+                && Number.isFinite(Number(pd.additional_savings_centavos));
+            const savingsCentavos = hasKnownSavings ? Math.round(Number(pd.additional_savings_centavos)) : null;
+            return {
+                claim_id: pd && pd.claim_id != null ? pd.claim_id : null,
+                booking_id: pd && pd.booking_id != null ? pd.booking_id : null,
+                guest_id: pd && pd.guest_id != null ? pd.guest_id : null,
+                label: (pd && pd.label) || (pd && pd.claim_id != null ? 'Pending Discount Claim #' + pd.claim_id : 'Pending Discount #' + (idx + 1)),
+                status: 'pending',
+                statusLabel: 'Pending Discount (Under Review)',
+                isApplied: false,
+                isApproved: false,
+                undetermined: !hasKnownSavings,
+                additional_savings_centavos: savingsCentavos,
+                displaySavings: hasKnownSavings
+                    ? ('Est. −' + formatCentavos(savingsCentavos))
+                    : 'Under review — amount to be determined upon verification',
+            };
+        });
+        const hasUndetermined = items.some((item) => item.undetermined);
+        const hasProjected = projectedRemainingCentavos !== null
+            && projectedRemainingCentavos !== undefined
+            && Number.isFinite(Number(projectedRemainingCentavos));
+        return {
+            count: items.length,
+            hasPending: items.length > 0,
+            hasUndetermined,
+            isApplied: false,
+            items,
+            projectedRemainingCentavos: hasProjected ? Math.round(Number(projectedRemainingCentavos)) : null,
+            projectedBalanceLabel: hasProjected
+                ? formatCentavos(projectedRemainingCentavos)
+                : 'To be determined after verification',
+        };
+    }
+
     function reservationStatusMeta(status) {
         const key = String(status || 'pending').toLowerCase().trim();
         switch (key) {
@@ -287,16 +328,19 @@
         const opts = options || {};
         const bookerIsStaying = opts.bookerIsStaying !== false;
         const requireFullMatch = Boolean(opts.requireFullMatch);
+        const requireAdultPerUnit = Boolean(opts.requireAdultPerUnit);
         const list = Array.isArray(guests) ? guests : [];
         const units = Array.isArray(selectedUnits) ? selectedUnits : [];
         const errors = [];
 
         const unitMap = new Map();
         const unitAssignedCounts = new Map();
+        const unitAdultCounts = new Map();
         units.forEach((u) => {
             const id = String(u.id);
             unitMap.set(id, u);
             unitAssignedCounts.set(id, 0);
+            unitAdultCounts.set(id, 0);
         });
 
         const seenIdNumbers = new Map();
@@ -337,11 +381,14 @@
 
             if (assignedUnitId && unitMap.has(assignedUnitId)) {
                 unitAssignedCounts.set(assignedUnitId, (unitAssignedCounts.get(assignedUnitId) || 0) + 1);
+                if (age === null || !Number.isFinite(age) || age >= 18) {
+                    unitAdultCounts.set(assignedUnitId, (unitAdultCounts.get(assignedUnitId) || 0) + 1);
+                }
             } else if (units.length > 1 && isPopulated) {
                 errors.push({
                     index: idx,
                     field: 'assigned_unit_id',
-                    message: 'Guest #' + num + ': Select an assigned accommodation.',
+                    message: 'Guest #' + num + ': Select an assigned accommodation from your reservation.',
                 });
             }
 
@@ -437,6 +484,13 @@
                     index: -1,
                     field: 'assigned_unit_id',
                     message: (u.name || 'Accommodation') + ' allows up to ' + cap + ' guests (' + count + ' assigned).',
+                });
+            }
+            if (requireAdultPerUnit && units.length > 1 && populatedCount > 0 && (unitAdultCounts.get(unitId) || 0) < 1) {
+                errors.push({
+                    index: -1,
+                    field: 'assigned_unit_id',
+                    message: 'Assign at least one adult to ' + (u.name || 'each selected accommodation') + '.',
                 });
             }
         });
@@ -642,6 +696,7 @@
         formatPeso,
         formatCentavos,
         normalizeFinancials,
+        formatPendingDiscountSummary,
         reservationStatusMeta,
         paymentStatusMeta,
         cancellationStatusMeta,

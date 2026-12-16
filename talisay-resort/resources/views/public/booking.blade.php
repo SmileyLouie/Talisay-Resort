@@ -1864,16 +1864,16 @@
                 const isPendingIdDiscount = Boolean(discOpt && discOpt.value && discOpt.dataset.requiresId === '1');
                 const discRow = $('reviewDiscountRow');
                 if (discRow) {
-                    discRow.hidden = discountAmt <= 0;
+                    discRow.hidden = isPendingIdDiscount ? false : (discountAmt <= 0);
                     if ($('reviewDiscountLabel')) {
                         const baseLbl = discOpt?.dataset.label ? (discOpt.dataset.label) : 'Discount';
                         $('reviewDiscountLabel').textContent = isPendingIdDiscount
-                            ? ('Pending Discount (' + baseLbl + discScopeNote + ') · Under review')
+                            ? ('Pending Discount (' + baseLbl + ') · Under review')
                             : ('Applied Promotion (' + baseLbl + discScopeNote + ')');
                     }
                     if ($('reviewDiscount')) {
                         $('reviewDiscount').textContent = isPendingIdDiscount
-                            ? ('Est. −' + peso(discountAmt) + ' upon approval')
+                            ? 'To be determined upon verification'
                             : ('−' + peso(discountAmt));
                     }
                 }
