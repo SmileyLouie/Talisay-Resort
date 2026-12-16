@@ -76,6 +76,12 @@
                 return '₱' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             }
 
+            function fmtCents(centavos) {
+                if (window.AdminRev?.formatCentavos) return window.AdminRev.formatCentavos(centavos);
+                if (centavos == null || centavos === '' || !Number.isFinite(Number(centavos))) return '—';
+                return fmtPeso(Number(centavos) / 100);
+            }
+
             function recalcEditorPreview(el) {
                 const m = window.__activeBookingMoney;
                 if (!m) return;
@@ -768,6 +774,7 @@
                                         <div>
                                             <strong>#${escapeBookingHtml(g.index)} ${escapeBookingHtml(g.name)}</strong>
                                             <span class="manual-hint" style="margin-left:4px;">${g.age !== null && g.age !== undefined ? ('Age ' + escapeBookingHtml(g.age) + ' · ') : ''}${escapeBookingHtml(g.category || '')}</span>
+                                            ${g.unit_label ? `<span class="manual-hint" style="margin-left:4px;">· ${escapeBookingHtml(g.unit_label)}</span>` : ''}
                                         </div>
                                         <div style="display:flex;align-items:center;gap:6px;white-space:nowrap;">
                                             ${g.discount ? `<span style="padding:1px 7px;border-radius:999px;background:#e0f2fe;color:#0369a1;font-weight:700;font-size:11px;">${escapeBookingHtml(g.discount)}${g.claim_status ? ' · ' + escapeBookingHtml(g.claim_status) : ''}</span>` : ''}
@@ -818,7 +825,7 @@
                                         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
                                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                                                 <strong>${escapeBookingHtml(c.name)}${c.formatted_value ? ' (' + escapeBookingHtml(c.formatted_value) + ')' : ''}</strong>
-                                                ${c.unit_label && bookingDiscountClaims.length > 1 ? `<span style="padding:1px 6px;border-radius:999px;background:#e2e8f0;color:#334155;font-size:10.5px;font-weight:700;">${escapeBookingHtml(c.unit_label)}</span>` : ''}
+                                                ${c.unit_label && (groupUnits.length > 1 || bookingDiscountClaims.length > 1) ? `<span style="padding:1px 6px;border-radius:999px;background:#e2e8f0;color:#334155;font-size:10.5px;font-weight:700;">${escapeBookingHtml(c.unit_label)}</span>` : ''}
                                             </div>
                                             <span style="padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;${statusBadge}">${statusText}</span>
                                         </div>
@@ -963,7 +970,6 @@
                     </form>` : ''}
 
                     ${(() => {
-                        const fmtC = (c) => (window.AdminRev ? window.AdminRev.formatCentavos(c) : fmtPeso((Number(c) || 0) / 100));
                         const f = finData || {};
                         const accomSubC = Number.isFinite(f.accommodation_subtotal_centavos) ? f.accommodation_subtotal_centavos : Math.round((parseFloat(button.getAttribute('data-subtotal-raw') || '0') || totalRaw) * 100);
                         const addlC = Number.isFinite(f.additional_charges_centavos) ? f.additional_charges_centavos : 0;
@@ -1028,47 +1034,47 @@
                         <div style="padding-top:9px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#334155;">
                             <div style="display:flex;justify-content:space-between;">
                                 <span>Accommodation Subtotal</span>
-                                <strong style="font-weight:600;color:#0f172a;">${fmtC(accomSubC)}</strong>
+                                <strong style="font-weight:600;color:#0f172a;">${fmtCents(accomSubC)}</strong>
                             </div>
                             ${addlC > 0 ? `
                             <div style="display:flex;justify-content:space-between;">
                                 <span>Additional Services</span>
-                                <strong style="font-weight:600;color:#0f172a;">${fmtC(addlC)}</strong>
+                                <strong style="font-weight:600;color:#0f172a;">${fmtCents(addlC)}</strong>
                             </div>` : ''}
                             ${promoDiscC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#047857;">
                                 <span>Applied Promotion${discountLbl ? ` (${discountLbl})` : ''}</span>
-                                <strong>−${fmtC(promoDiscC)}</strong>
+                                <strong>−${fmtCents(promoDiscC)}</strong>
                             </div>` : ''}
                             ${statDiscC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#047857;">
                                 <span>Approved Statutory Discount</span>
-                                <strong>−${fmtC(statDiscC)}</strong>
+                                <strong>−${fmtCents(statDiscC)}</strong>
                             </div>` : ''}
                             ${taxExC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#047857;">
                                 <span>VAT Exemption</span>
-                                <strong>−${fmtC(taxExC)}</strong>
+                                <strong>−${fmtCents(taxExC)}</strong>
                             </div>` : ''}
                             ${modFeeC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#92400e;">
                                 <span>Modification Fee</span>
-                                <strong>+${fmtC(modFeeC)}</strong>
+                                <strong>+${fmtCents(modFeeC)}</strong>
                             </div>` : ''}
                             ${reschFeeC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#92400e;">
                                 <span>Rescheduling Fee</span>
-                                <strong>+${fmtC(reschFeeC)}</strong>
+                                <strong>+${fmtCents(reschFeeC)}</strong>
                             </div>` : ''}
                             ${cancelSettleC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#9f1239;">
                                 <span>Cancellation Settlement Charge</span>
-                                <strong>${fmtC(cancelSettleC)}</strong>
+                                <strong>${fmtCents(cancelSettleC)}</strong>
                             </div>` : ''}
                             ${taxAddedC > 0 ? `
                             <div style="display:flex;justify-content:space-between;">
                                 <span>Applicable Tax (${taxRate}%)</span>
-                                <strong style="font-weight:600;color:#0f172a;">+${fmtC(taxAddedC)}</strong>
+                                <strong style="font-weight:600;color:#0f172a;">+${fmtCents(taxAddedC)}</strong>
                             </div>` : (taxAmtNum > 0 ? `
                             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#64748b;">
                                 <span>VATable Sales: ₱${taxableAmt} · VAT (${taxRate}% included)</span>
@@ -1077,46 +1083,46 @@
 
                             <div style="display:flex;justify-content:space-between;margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.28);font-weight:700;color:#0f172a;">
                                 <span>${isCancelled ? 'Final Settlement Total' : 'Booking Total'}</span>
-                                <strong>${fmtC(bookingTotalC)}</strong>
+                                <strong>${fmtCents(bookingTotalC)}</strong>
                             </div>
                             ${reqDepC > 0 && reqDepC < bookingTotalC && !isCancelled ? `
                             <div style="display:flex;justify-content:space-between;color:#0369a1;font-size:12px;">
                                 <span>Required Down Payment${downpaymentPct > 0 && downpaymentPct < 100 ? ` (${downpaymentPct}%)` : ''}</span>
-                                <strong>${fmtC(reqDepC)}</strong>
+                                <strong>${fmtCents(reqDepC)}</strong>
                             </div>` : ''}
                             <div style="display:flex;justify-content:space-between;color:#047857;">
                                 <span>Verified Payments</span>
-                                <strong>${fmtC(verifiedPaidC)}</strong>
+                                <strong>${fmtCents(verifiedPaidC)}</strong>
                             </div>
                             ${completedRefC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#be123c;">
                                 <span>Completed Refunds</span>
-                                <strong>−${fmtC(completedRefC)}</strong>
+                                <strong>−${fmtCents(completedRefC)}</strong>
                             </div>
                             <div style="display:flex;justify-content:space-between;font-weight:600;color:#0f172a;">
                                 <span>Net Payments</span>
-                                <strong>${fmtC(netPaidC)}</strong>
+                                <strong>${fmtCents(netPaidC)}</strong>
                             </div>` : ''}
 
                             <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.28);">
                                 <span style="font-size:14px;font-weight:800;color:${remBalC > 0 ? '#c2410c' : '#047857'};">Remaining Balance</span>
-                                <strong style="font-size:15.5px;font-weight:800;color:${remBalC > 0 ? '#c2410c' : '#047857'};">${fmtC(remBalC)}</strong>
+                                <strong style="font-size:15.5px;font-weight:800;color:${remBalC > 0 ? '#c2410c' : '#047857'};">${fmtCents(remBalC)}</strong>
                             </div>
 
                             ${addlDepC > 0 && !isCancelled ? `
                             <div style="display:flex;justify-content:space-between;color:#0369a1;font-weight:700;font-size:12px;">
                                 <span>Additional Down Payment Required</span>
-                                <strong>${fmtC(addlDepC)}</strong>
+                                <strong>${fmtCents(addlDepC)}</strong>
                             </div>` : ''}
                             ${overpayC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#7e22ce;font-weight:700;font-size:12.5px;">
                                 <span>Overpayment (Customer Credit)</span>
-                                <strong>${fmtC(overpayC)}</strong>
+                                <strong>${fmtCents(overpayC)}</strong>
                             </div>` : ''}
                             ${refundDueC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#b45309;font-weight:700;font-size:12.5px;">
                                 <span>Refund Due</span>
-                                <strong>${fmtC(refundDueC)}</strong>
+                                <strong>${fmtCents(refundDueC)}</strong>
                             </div>` : ''}
                             ${pendingDiscounts.length > 0 ? `
                             <div style="margin-top:6px;padding:7px 9px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;font-size:11.5px;color:#92400e;">
@@ -1125,9 +1131,9 @@
                                     const matchedClaim = bookingDiscountClaims.find((c) => Number(c.id) === Number(pd.claim_id));
                                     const pdName = pd.name || matchedClaim?.name || 'Discount Claim';
                                     const pdHolder = pd.holder || matchedClaim?.holder || '';
-                                    return `<div style="margin-top:2px;">• ${escapeBookingHtml(pdName)}${pdHolder ? ' (' + escapeBookingHtml(pdHolder) + ')' : ''}: ${pd.additional_savings_centavos !== null && pd.additional_savings_centavos !== undefined ? ('Est. additional savings ' + fmtC(pd.additional_savings_centavos)) : 'Pending calculation basis review'}</div>`;
+                                    return `<div style="margin-top:2px;">• ${escapeBookingHtml(pdName)}${pdHolder ? ' (' + escapeBookingHtml(pdHolder) + ')' : ''}: ${pd.additional_savings_centavos !== null && pd.additional_savings_centavos !== undefined ? ('Est. additional savings ' + fmtCents(pd.additional_savings_centavos)) : 'Pending calculation basis review'}</div>`;
                                 }).join('')}
-                                ${projBalC !== null ? `<div style="margin-top:3px;font-weight:700;">Projected Remaining Balance after approval: ${fmtC(projBalC)}</div>` : ''}
+                                ${projBalC !== null ? `<div style="margin-top:3px;font-weight:700;">Projected Remaining Balance after approval: ${fmtCents(projBalC)}</div>` : ''}
                             </div>` : ''}
                             ${payId ? `
                             <div class="d-flex justify-content-end mt-2">

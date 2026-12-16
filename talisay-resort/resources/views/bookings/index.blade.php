@@ -364,11 +364,13 @@
                                                     'price' => (float) $a->price,
                                                     'quantity' => max(1, (int) $a->quantity),
                                                 ])->values()->all();
+                                                $guestUnitLabels = $rowIsMulti ? $rowSiblings->mapWithKeys(fn ($sb) => [$sb->id => $sb->accommodationUnit?->unit_number])->all() : [];
                                                 $rowGuestManifest = $rowSiblings->flatMap(fn ($sb) => $sb->guests ?? collect())->values()->map(fn ($g, $gi) => [
                                                     'index' => (int) ($g->guest_index ?: ($gi + 1)),
                                                     'name' => $g->full_name,
                                                     'age' => $g->age,
                                                     'category' => $g->categoryLabel(),
+                                                    'unit_label' => $guestUnitLabels[$g->booking_id] ?? null,
                                                     'discount' => $g->discount?->name,
                                                     'claim_status' => $g->discountClaim?->status ?? $g->discountClaim?->verification_status,
                                                     'checked_in' => $g->checked_in_at !== null,

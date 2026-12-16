@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AccommodationUnit;
 use App\Models\Booking;
+use App\Models\BookingDiscountClaim;
 use App\Models\BookingGuest;
 use App\Models\Payment;
 use App\Models\User;
@@ -63,6 +64,61 @@ class BookingsViewModalResilienceTest extends TestCase
             'guest_category' => BookingGuest::CATEGORY_ADULT,
         ]);
 
+        $secondUnit = AccommodationUnit::create([
+            'unit_number' => 'ROOM 4',
+            'unit_type' => 'room',
+            'variant' => 'normal',
+            'price_per_night' => 1500.54,
+            'max_occupancy' => 4,
+            'is_available' => true,
+        ]);
+        $lead = $booking->replicate();
+        $lead->fill([
+            'reference_no' => 'TBR-RESIL02',
+            'group_reference_no' => 'TBR-RESIL02',
+            'status' => Booking::STATUS_PENDING,
+            'guests_count' => 1,
+        ])->save();
+        $sibling = $lead->replicate();
+        $sibling->fill([
+            'reference_no' => 'TBR-RESIL03',
+            'accommodation_unit_id' => $secondUnit->id,
+            'subtotal_amount' => 1500.54,
+            'total_amount' => 1500.54,
+        ])->save();
+        Payment::create([
+            'booking_id' => $lead->id,
+            'amount' => 2500.27,
+            'gateway' => 'gcash',
+            'status' => 'pending',
+            'proof_path' => 'payments/test-receipt.jpg',
+        ]);
+        $claim = BookingDiscountClaim::create([
+            'booking_id' => $sibling->id,
+            'discount_name' => 'Senior Citizen Discount',
+            'discount_value' => 20,
+            'discount_applies_to' => 'room',
+            'holder_name' => 'Casey Ortiz',
+            'id_number' => 'QA-ID',
+            'status' => BookingDiscountClaim::STATUS_PENDING,
+        ]);
+        BookingGuest::create([
+            'booking_id' => $lead->id,
+            'guest_index' => 1,
+            'is_primary' => true,
+            'first_name' => 'Avery',
+            'last_name' => 'Ortiz',
+            'guest_category' => BookingGuest::CATEGORY_ADULT,
+        ]);
+        BookingGuest::create([
+            'booking_id' => $sibling->id,
+            'guest_index' => 2,
+            'first_name' => 'Casey',
+            'last_name' => 'Ortiz',
+            'guest_category' => BookingGuest::CATEGORY_ADULT,
+            'booking_discount_claim_id' => $claim->id,
+        ]);
+
         $html = $this->actingAs($admin)
             ->get(route('bookings.index'))
             ->assertOk()
@@ -101,12 +157,13 @@ class BookingsViewModalResilienceTest extends TestCase
         $dom = new \DOMDocument();
         $dom->loadHTML('<?xml encoding="utf-8" ?>' . $html);
         $xpath = new \DOMXPath($dom);
-        $btnNode = $xpath->query('//button[@data-booking-view-btn="1"]')->item(0);
-        $this->assertNotNull($btnNode);
-
         $attrs = [];
-        foreach ($btnNode->attributes as $attr) {
-            $attrs[$attr->name] = $attr->value;
+        foreach (['single' => $booking, 'group' => $lead] as $key => $fixtureBooking) {
+            $btnNode = $xpath->query('//button[@data-booking-view-btn="1" and @data-id="'.$fixtureBooking->id.'"]')->item(0);
+            $this->assertNotNull($btnNode);
+            foreach ($btnNode->attributes as $attr) {
+                $attrs[$key][$attr->name] = $attr->value;
+            }
         }
 
         $runnerPath = sys_get_temp_dir() . '/phpunit_run_vb_vm.js';
@@ -120,6 +177,7 @@ class BookingsViewModalResilienceTest extends TestCase
         file_put_contents($runnerPath, <<<'NODE'
 const fs = require('fs');
 const vm = require('vm');
+const assert = require('node:assert/strict');
 const [manualPath, modalPath, attrsPath] = process.argv.slice(2);
 const manualJs = fs.readFileSync(manualPath, 'utf8');
 const modalJs = fs.readFileSync(modalPath, 'utf8');
@@ -134,7 +192,7 @@ function makeEl(id) {
         querySelectorAll() { return []; },
         addEventListener() {},
         setAttribute(k, v) { this[k] = v; },
-        getAttribute(k) { return attrs[k] ?? null; },
+        getAttribute(k) { return attrs.single[k] ?? null; },
         closest() { return null; }
     };
 }
@@ -160,11 +218,47 @@ if (typeof sandbox.window.viewBooking !== 'function') {
     console.error('viewBooking not registered on window');
     process.exit(1);
 }
-sandbox.window.viewBooking({ getAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null });
-const rendered = elements['bookingDetailsContent']?.innerHTML || '';
-if (shownModalId !== 'bookingDetailModal' || !rendered.includes("O&#39;Brien")) {
-    console.error('Modal did not render expected guest manifest', { shownModalId, len: rendered.length });
-    process.exit(1);
+function openDetails(attributes) {
+    shownModalId = null;
+    sandbox.window.viewBooking({ getAttribute: (name) => attributes[name] ?? null });
+    assert.equal(shownModalId, 'bookingDetailModal', attributes['data-ref']);
+    return elements.bookingDetailsContent.innerHTML;
+}
+
+assert.match(openDetails(attrs.single), /O&#39;Brien/);
+
+const grouped = openDetails(attrs.group);
+const [claim] = JSON.parse(attrs.group['data-discount-claims']);
+const [, claimant] = JSON.parse(attrs.group['data-guest-manifest']);
+assert.equal(claimant.unit_label, 'ROOM 4');
+assert.match(grouped, /Casey Ortiz/);
+assert.match(grouped, /Single-guest qualifying charge:<\/strong> Up to <strong>₱1,500\.54/);
+assert.match(grouped, /Pending calculation basis review/);
+assert.match(grouped, new RegExp('/bookings/' + claim.booking_id + '/discount-claims/' + claim.id + '/verify'));
+
+const approved = {
+    ...claim,
+    status: 'approved',
+    verification_basis: {amount_centavos: 7525, note: 'Documented <eligible> charge'}
+};
+const shared = { ...claim, guests_count: 2 };
+const declined = { ...claim, status: 'rejected' };
+const withClaims = (claims) => ({ ...attrs.group, 'data-discount-claims': JSON.stringify(claims) });
+assert.match(openDetails(withClaims([shared])), /Shared accommodation \(2 guests\).*₱1,500\.54/);
+assert.match(openDetails(withClaims([approved])), /Verified eligible charge:<\/strong> ₱75\.25.*Documented &lt;eligible&gt; charge/);
+
+for (const status of ['pending', 'paid', 'checked_in', 'checked_out', 'completed', 'no_show', 'cancelled', 'expired']) {
+    for (const payment of ['unpaid', 'pending_verification', 'partially_paid', 'fully_paid', 'overpaid']) {
+        for (const attributes of [attrs.single, withClaims([claim]), withClaims([approved]), withClaims([declined])]) {
+            assert.match(openDetails({
+                ...attributes,
+                'data-status': status,
+                'data-reservation-status': status === 'paid' ? 'confirmed' : status,
+                'data-payment-status': payment,
+                'data-financials': 'null'
+            }), /Remaining Balance/);
+        }
+    }
 }
 console.log('OK');
 NODE);
