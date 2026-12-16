@@ -25,7 +25,7 @@
     <div class="res-head-actions">
         <a href="{{ route('utilities.index', ['tab' => 'downpayment']) }}" class="btn-secondary-clean">
             <i class="bi bi-shield-check"></i>
-            <span>{{ __('Downpayment policy') }}</span>
+            <span>{{ __('Down Payment Policy') }}</span>
         </a>
         <a href="{{ route('maintenance.section', 'payments') }}" class="btn-secondary-clean">
             <i class="bi bi-wallet2"></i>
@@ -171,7 +171,7 @@
                     <th>{{ __('Guest') }}</th>
                     <th>{{ __('Amount') }}</th>
                     <th>{{ __('Method') }}</th>
-                    <th>{{ __('Receipt') }}</th>
+                    <th>{{ __('Transaction Reference Number') }}</th>
                     <th>{{ __('Status') }}</th>
                     <th>{{ __('Logged') }}</th>
                     <th></th>

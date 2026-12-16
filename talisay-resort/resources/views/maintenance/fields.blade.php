@@ -347,11 +347,11 @@
         <input type="number" name="max_discount_amount" step="0.01" min="0" max="1000000" value="{{ old('max_discount_amount', $row->max_discount_amount ?? '') }}" class="form-control-clean text-xs" placeholder="No cap" aria-label="Max discount cap">
     </div>
     <div class="fm-row">
-        <label>Cottage sharing rule<span class="hint">Recommended for Senior/PWD/Student IDs since cottages hold 8–15 shared guests.</span></label>
+        <label>Shared accommodation rule<span class="hint">Statutory discounts (Senior/PWD) apply once per qualifying charge and are never multiplied by occupant count. Mixed-occupancy claims remain under review until staff verifies the qualifying basis.</span></label>
         <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0">
             <input type="hidden" name="cottage_proportional" value="0">
             <input type="checkbox" name="cottage_proportional" value="1" {{ old('cottage_proportional', $row->cottage_proportional ?? ($row->requires_id ?? false)) ? 'checked' : '' }}>
-            Use proportional per-guest share on cottages (cottage price ÷ total guests)
+            Apply configured proportional cottage sharing basis (when approved by resort policy)
         </label>
     </div>
     <div class="fm-row">

@@ -61,16 +61,31 @@
     $effectiveRemaining = $balanceDue > 0 ? $balanceDue : $cashRemaining;
     $isUnpaidCash = $isCash && $paidAmount <= 0 && $cashRemaining > 0;
     $downPctMeta = (int) ($meta['down_payment_percent'] ?? (\App\Support\BookingRules::downPaymentPercent() ?: 50));
-    if ($stayTotal > 0 && $paidAmount >= $stayTotal - 0.01) {
-        $coveragePill = 'Fully Paid';
-    } elseif ($plan === 'down' || ($paidAmount > 0.01 && $effectiveRemaining > 0.01)) {
-        $pctLive = ($stayTotal > 0 && $paidAmount > 0)
-            ? (int) round(($paidAmount / $stayTotal) * 100)
-            : $downPctMeta;
-        $coveragePill = ($pctLive > 0 ? $pctLive : $downPctMeta) . '% Downpayment';
-    } else {
-        $coveragePill = 'Unpaid';
-    }
+    $finSummary = isset($financials) && is_array($financials)
+        ? ['financials' => $financials, 'reservation_status' => $reservation_status ?? null, 'payment_status' => $payment_status ?? null]
+        : ($booking && method_exists($booking, 'financialSummary') ? $booking->financialSummary(true) : null);
+    $authFin = is_array($finSummary['financials'] ?? null) ? $finSummary['financials'] : null;
+    $paidAmount = $authFin && isset($authFin['verified_payments_centavos']) ? ($authFin['verified_payments_centavos'] / 100) : $payment->groupAmountCollected();
+    $completedRefundsAmt = $authFin && isset($authFin['completed_refunds_centavos']) ? ($authFin['completed_refunds_centavos'] / 100) : $payment->groupAmountRefunded();
+    $netPaymentsAmt = $authFin && isset($authFin['net_payments_centavos']) ? ($authFin['net_payments_centavos'] / 100) : max(0.0, round($paidAmount - $completedRefundsAmt, 2));
+    $stayTotal = $authFin && isset($authFin['booking_total_centavos']) ? ($authFin['booking_total_centavos'] / 100) : ($booking ? $booking->groupTotalAmount() : round((float) (($meta['stay_total'] ?? null) ?: $payment->amount), 2));
+    $overpaymentAmt = $authFin && isset($authFin['overpayment_centavos']) ? ($authFin['overpayment_centavos'] / 100) : max(0.0, round($netPaymentsAmt - $stayTotal, 2));
+    $authRemainingBal = $authFin && isset($authFin['remaining_balance_centavos']) ? ($authFin['remaining_balance_centavos'] / 100) : max(0.0, round($stayTotal - $netPaymentsAmt, 2));
+    $coveragePill = match ($finSummary['payment_status'] ?? null) {
+        'overpaid' => 'Overpaid',
+        'fully_paid' => 'Fully Paid',
+        'partially_paid' => 'Partially Paid',
+        'pending_verification' => 'Pending Verification',
+        'unpaid' => 'Unpaid',
+        default => ($overpaymentAmt > 0.009
+            ? 'Overpaid'
+            : ($stayTotal > 0 && $netPaymentsAmt >= $stayTotal - 0.01
+                ? 'Fully Paid'
+                : (($plan === 'down' || ($netPaymentsAmt > 0.01 && $effectiveRemaining > 0.01))
+                    ? 'Partially Paid'
+                    : 'Unpaid'))),
+    };
+    $effectiveRemaining = $authFin ? $authRemainingBal : $effectiveRemaining;
     if ($isCash || ($meta['pay_timing'] ?? '') === 'pay_later' || ($meta['payment_timing'] ?? '') === 'pay_later') {
         $timingPill = 'Pay Later';
     } elseif ($plan === 'down' && $effectiveRemaining > 0.01) {
@@ -106,6 +121,7 @@
 @if($booking)
     @include('partials.price-breakdown', [
         'booking' => $booking,
+        'financials' => $authFin,
         'amountPaid' => $paidAmount,
         'amountDue' => (float) $payment->chargeAmount(),
         'remainingBalance' => $effectiveRemaining,
@@ -134,13 +150,15 @@
                 </div>
                 <strong>₱{{ number_format($paidAmount, 2) }}</strong>
                 @if($paidAmount <= 0 && $isDownPlan)
-                    <em>{{ $isCash ? 'Cash on arrival' : 'Pending verification' }} · {{ $downPct }}% downpayment ₱{{ number_format($downDueAmt, 2) }} · Balance at check-in ₱{{ number_format($checkInBalance, 2) }} · Booking total ₱{{ number_format($stayTotal, 2) }}.</em>
+                    <em>{{ $isCash ? 'Cash on arrival' : 'Pending verification' }} · {{ $downPct }}% down payment ₱{{ number_format($downDueAmt, 2) }} · Remaining balance ₱{{ number_format($checkInBalance, 2) }} · Booking total ₱{{ number_format($stayTotal, 2) }}.</em>
                 @elseif($isCash && $paidAmount <= 0)
                     <em>Cash on arrival · payment will be collected at the resort. Booking total ₱{{ number_format($stayTotal, 2) }}.</em>
+                @elseif($overpaymentAmt > 0)
+                    <em>Overpayment of ₱{{ number_format($overpaymentAmt, 2) }} · ₱{{ number_format($paidAmount, 2) }} verified vs ₱{{ number_format($stayTotal, 2) }} booking total.</em>
                 @elseif($paidAmount > 0 && $effectiveRemaining > 0)
-                    <em>₱{{ number_format($paidAmount, 2) }} collected of ₱{{ number_format($stayTotal, 2) }} · Balance at check-in ₱{{ number_format($effectiveRemaining, 2) }}.</em>
+                    <em>₱{{ number_format($paidAmount, 2) }} verified of ₱{{ number_format($stayTotal, 2) }} · Remaining balance ₱{{ number_format($effectiveRemaining, 2) }}.</em>
                 @elseif($paidAmount > 0 && $effectiveRemaining <= 0)
-                    <em>Fully paid · ₱{{ number_format($paidAmount, 2) }} collected of ₱{{ number_format($stayTotal, 2) }}.</em>
+                    <em>Fully paid · ₱{{ number_format($paidAmount, 2) }} verified of ₱{{ number_format($stayTotal, 2) }}.</em>
                 @elseif($balanceParts)
                     <em>
                         Includes ₱{{ number_format($balanceCollected, 2) }} balance collected
@@ -152,19 +170,31 @@
                 @elseif(($meta['gcash_method'] ?? null) === 'qr')
                     <em>Guest paid through the GCash QR</em>
                 @endif
-                <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;">
                     <div>
-                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">Booking total</span>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">Booking Total</span>
                         <span style="font-size:13.5px;font-weight:700;color:#0f172a;">₱{{ number_format($stayTotal, 2) }}</span>
                     </div>
                     <div>
-                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">{{ $isDownPlan ? 'Downpayment ('.$downPct.'%)' : 'Amount due' }}</span>
-                        <span style="font-size:13.5px;font-weight:700;color:#0369a1;">₱{{ number_format($isDownPlan ? $downDueAmt : $stayTotal, 2) }}</span>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">{{ $isDownPlan ? 'Down Payment ('.$downPct.'%)' : 'Verified Payments' }}</span>
+                        <span style="font-size:13.5px;font-weight:700;color:#0369a1;">₱{{ number_format($isDownPlan ? $downDueAmt : $paidAmount, 2) }}</span>
                     </div>
+                    @if($completedRefundsAmt > 0)
                     <div>
-                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">{{ $isDownPlan ? 'Balance at check-in' : 'Remaining' }}</span>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">Completed Refunds</span>
+                        <span style="font-size:13.5px;font-weight:700;color:#be123c;">−₱{{ number_format($completedRefundsAmt, 2) }}</span>
+                    </div>
+                    @endif
+                    <div>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">Remaining Balance</span>
                         <span style="font-size:13.5px;font-weight:700;color:{{ $checkInBalance > 0 ? '#c2410c' : '#15803d' }};">₱{{ number_format($checkInBalance, 2) }}</span>
                     </div>
+                    @if($overpaymentAmt > 0)
+                    <div>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#7e22ce;">Overpayment</span>
+                        <span style="font-size:13.5px;font-weight:700;color:#7e22ce;">₱{{ number_format($overpaymentAmt, 2) }}</span>
+                    </div>
+                    @endif
                 </div>
             </div>
 
@@ -184,7 +214,7 @@
                 </div>
             </div>
             <div class="manual-row">
-                <label>Receipt no.</label>
+                <label>Transaction Reference Number</label>
                 <div class="detail-value">
                     @if($receiptNo)
                         <strong class="pay-receipt-no">{{ $receiptNo }}</strong>
@@ -396,9 +426,9 @@
                                 default    => 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;',
                             };
                             $cBadgeText = match ($claim->status) {
-                                'approved' => 'Approved · -₱' . number_format((float) $claim->computed_amount, 2),
-                                'rejected' => 'Rejected · ₱0.00',
-                                default    => 'Pending ID Approval',
+                                'approved' => 'Approved · −₱' . number_format((float) $claim->computed_amount, 2),
+                                'rejected' => 'Declined · ₱0.00',
+                                default    => 'Pending Discount (Not Yet Applied)',
                             };
                             $cUnitLabel = $cBooking->accommodationUnit?->unit_number ?: $cBooking->reference_no;
                         @endphp
@@ -440,12 +470,12 @@
                                         </button>
                                     </form>
                                     <form method="POST" action="{{ route('bookings.discount-claim-verify', [$cBooking, $claim]) }}" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"
-                                          onsubmit="return confirm('Reject {{ $claim->discount_name }} ID for {{ $claim->holder_name }}?');">
+                                          onsubmit="return confirm('Decline {{ $claim->discount_name }} claim for {{ $claim->holder_name }}?');">
                                         @csrf
                                         <input type="hidden" name="decision" value="rejected">
-                                        <input type="text" name="note" placeholder="Rejection reason (optional)" maxlength="300" class="form-control-clean" style="padding:5px 8px;font-size:11.5px;min-width:150px;">
+                                        <input type="text" name="note" required minlength="3" placeholder="Decline reason (required)" maxlength="300" class="form-control-clean" style="padding:5px 8px;font-size:11.5px;min-width:165px;">
                                         <button type="submit" class="btn-secondary-clean" style="padding:5px 10px;font-size:12px;color:#be123c;border-color:#fecdd3;">
-                                            <i class="bi bi-x-circle me-1"></i> Reject ID
+                                            <i class="bi bi-x-circle me-1"></i> Decline
                                         </button>
                                     </form>
                                 </div>
@@ -763,8 +793,8 @@
                     </div>
                     @if($isDownPlan && $paidAmount <= 0)
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1;font-size:12px;">
-                        <span style="color:#0369a1;font-weight:700;">Downpayment ({{ $downPct }}%): ₱{{ number_format($downDueAmt, 2) }}</span>
-                        <span style="color:#c2410c;font-weight:700;">Check-in bal: ₱{{ number_format($checkInBalance, 2) }}</span>
+                        <span style="color:#0369a1;font-weight:700;">Down Payment ({{ $downPct }}%): ₱{{ number_format($downDueAmt, 2) }}</span>
+                        <span style="color:#c2410c;font-weight:700;">Remaining Balance: ₱{{ number_format($checkInBalance, 2) }}</span>
                     </div>
                     @endif
                 </div>
@@ -777,7 +807,7 @@
                     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
                         <button type="button" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;border-color:#bae6fd;color:#0369a1;background:#f0f9ff;"
                                 onclick="document.getElementById('cashAmount').value='{{ number_format($downDueAmt, 2, '.', '') }}'">
-                            {{ $downPct }}% Downpayment (₱{{ number_format($downDueAmt, 2) }})
+                            {{ $downPct }}% Down Payment (₱{{ number_format($downDueAmt, 2) }})
                         </button>
                         <button type="button" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;"
                                 onclick="document.getElementById('cashAmount').value='{{ number_format($cashRemaining, 2, '.', '') }}'">
@@ -863,8 +893,9 @@
                     </select>
                 </div>
                 <label class="pay-field">
-                    <span>Reference <small>(optional)</small></span>
-                    <input type="text" name="balance_reference" class="form-control-clean" maxlength="100" value="{{ old('balance_reference') }}" placeholder="GCash reference number">
+                    <span id="balanceRefLabel">Transaction Reference Number <small>(optional)</small></span>
+                    <input type="text" id="balanceReferenceInput" name="balance_reference" data-no-validate="1" class="form-control-clean" maxlength="100" value="{{ old('balance_reference') }}" placeholder="Enter transaction reference number" autocomplete="off">
+                    <span class="manual-hint m-0" id="balanceRefHelper">Enter the receipt reference number when paying via e-wallet or bank.</span>
                 </label>
                 <button type="submit" class="btn-ocean w-100 justify-content-center">
                     <i class="bi bi-cash-coin"></i>
@@ -919,8 +950,12 @@
                     </span>
                 </div>
                 <label class="pay-field">
-                    <span>Refund reference <small>(optional)</small></span>
-                    <input type="text" name="refund_reference" class="form-control-clean" maxlength="100" value="{{ old('refund_reference') }}" placeholder="Refund reference number">
+                    <span>Transaction Reference Number <small>(optional)</small></span>
+                    <input type="text" name="refund_reference" class="form-control-clean" maxlength="100" value="{{ old('refund_reference') }}" placeholder="Refund transaction reference number">
+                </label>
+                <label class="pay-field">
+                    <span>Attach Refund Receipt <small>(JPG/PNG/WEBP, optional)</small></span>
+                    <input type="file" name="refund_proof" accept="image/jpeg,image/png,image/webp" class="form-control form-control-sm">
                 </label>
                 <label class="pay-field">
                     <span>Note <small>(optional)</small></span>
@@ -928,7 +963,7 @@
                 </label>
                 <button type="submit" class="btn-ocean w-100 justify-content-center">
                     <i class="bi bi-arrow-counterclockwise"></i>
-                    <span>Record refund</span>
+                    <span>Record Refund Completion</span>
                 </button>
                 <span class="manual-hint m-0">The guest gets a notification with the amount and reference.</span>
             </form>
@@ -940,10 +975,6 @@
                 <strong>Guest</strong>
                 <span>{{ $booking?->user ? 'Registered account' : 'Walk-in guest' }}</span>
             </div>
-                    <div class="mt-2">
-                        <label class="manual-hint m-0">Attach Refund Receipt (JPG/PNG/WEBP)</label>
-                        <input type="file" name="refund_proof" accept="image/jpeg,image/png,image/webp" class="form-control form-control-sm mt-1">
-                    </div>
             <div class="pay-guest">
                 <div class="pay-avatar">{{ $initials ?: 'G' }}</div>
                 <div class="min-w-0">
@@ -964,5 +995,27 @@
         </section>
     </aside>
 </div>
+
+@push('scripts')
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (window.AdminRev && typeof window.AdminRev.bindGcashReferenceValidation === 'function') {
+        const refInput = document.getElementById('balanceReferenceInput');
+        const methodSel = document.getElementById('balanceMethod');
+        if (refInput && methodSel) {
+            window.AdminRev.bindGcashReferenceValidation({
+                input: refInput,
+                methodSelect: methodSel,
+                helper: document.getElementById('balanceRefHelper'),
+                label: document.getElementById('balanceRefLabel'),
+                defaultLabel: 'Transaction Reference Number',
+                defaultHelper: 'Enter the receipt reference number when paying via e-wallet or bank.',
+                requiredWhenGcash: false,
+            });
+        }
+    }
+});
+</script>
+@endpush
 
 @endsection

@@ -1,0 +1,498 @@
+/*
+ * Admin & Staff frontend helpers for Talisay Beach Resort revision.
+ * Owned by Agent B (revision/admin-frontend).
+ * Provides:
+ *  - Centavo-safe currency formatting (authoritative backend financials consumer)
+ *  - Separate Reservation Status & Payment Status label/badge helpers
+ *  - Body-portal modal helper (prevents modals inside tables/cards from losing focus)
+ *  - 13-digit GCash Transaction Reference Number inline validation
+ *  - Percentage policy fee inline validation (0..100%)
+ *  - Searchable dropdown enhancement for selects & checkbox/radio menus
+ */
+(function () {
+    'use strict';
+
+    const PHP_FMT = new Intl.NumberFormat('en-PH', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+
+    function esc(value) {
+        return String(value ?? '').replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function formatPesos(amount) {
+        const num = Number(amount || 0);
+        const safe = Number.isFinite(num) ? num : 0;
+        return '₱' + PHP_FMT.format(safe);
+    }
+
+    function formatCentavos(centavos) {
+        if (centavos === null || centavos === undefined || centavos === '') return '—';
+        const c = Number(centavos);
+        if (!Number.isFinite(c)) return '—';
+        return formatPesos(c / 100);
+    }
+
+    function reservationStatusMeta(raw) {
+        const key = String(raw || 'pending').toLowerCase().trim();
+        const normalized = key === 'paid' ? 'confirmed' : key;
+        const map = {
+            pending: { code: 'pending', label: 'Pending', tone: 'warn', css: 'res-status-pending' },
+            confirmed: { code: 'confirmed', label: 'Confirmed', tone: 'good', css: 'res-status-paid' },
+            waiting: { code: 'confirmed', label: 'Confirmed', tone: 'good', css: 'res-status-paid' },
+            checked_in: { code: 'checked_in', label: 'Checked In', tone: 'info', css: 'res-status-checked_in' },
+            check_in: { code: 'checked_in', label: 'Checked In', tone: 'info', css: 'res-status-checked_in' },
+            checked_out: { code: 'completed', label: 'Completed', tone: 'neutral', css: 'res-status-checked_out' },
+            check_out: { code: 'completed', label: 'Completed', tone: 'neutral', css: 'res-status-checked_out' },
+            completed: { code: 'completed', label: 'Completed', tone: 'neutral', css: 'res-status-completed' },
+            cancelled: { code: 'cancelled', label: 'Cancelled', tone: 'bad', css: 'res-status-cancelled' },
+            no_show: { code: 'no_show', label: 'No-Show', tone: 'bad', css: 'res-status-no_show' },
+        };
+        return map[normalized] || { code: normalized, label: normalized.replace(/_/g, ' '), tone: 'neutral', css: 'res-status-pending' };
+    }
+
+    function paymentStatusMeta(raw) {
+        const key = String(raw || 'unpaid').toLowerCase().trim();
+        const map = {
+            unpaid: { code: 'unpaid', label: 'Unpaid', bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' },
+            pending_verification: { code: 'pending_verification', label: 'Pending Verification', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
+            partially_paid: { code: 'partially_paid', label: 'Partially Paid', bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd' },
+            fully_paid: { code: 'fully_paid', label: 'Fully Paid', bg: '#dcfce7', color: '#15803d', border: '#bbf7d0' },
+            overpaid: { code: 'overpaid', label: 'Overpaid', bg: '#f3e8ff', color: '#7e22ce', border: '#d8b4fe' },
+        };
+        return map[key] || map.unpaid;
+    }
+
+    /**
+     * Moves a Bootstrap modal directly under document.body so no table cell,
+     * .table-responsive container, or card stacking context can trap focus or
+     * place .modal-backdrop above modal inputs.
+     */
+    function portalModalToBody(modalEl) {
+        if (!modalEl || modalEl.parentElement === document.body) return modalEl;
+        document.body.appendChild(modalEl);
+        return modalEl;
+    }
+
+    /**
+     * Safely opens a Bootstrap modal teleported to <body> and focuses the first
+     * requested input once the modal transition finishes.
+     */
+    function openModalSafely(modalEl, focusSelector) {
+        if (!modalEl || !window.bootstrap) return null;
+        portalModalToBody(modalEl);
+
+        // Remove any orphaned backdrops when no modal is currently visible.
+        if (!document.querySelector('.modal.show')) {
+            document.querySelectorAll('.modal-backdrop').forEach(function (b) { b.remove(); });
+            document.body.classList.remove('modal-open');
+            document.body.style.removeProperty('padding-right');
+            document.body.style.removeProperty('overflow');
+        }
+
+        const inst = bootstrap.Modal.getOrCreateInstance(modalEl, {
+            backdrop: true,
+            keyboard: true,
+            focus: true,
+        });
+
+        if (focusSelector) {
+            modalEl.addEventListener('shown.bs.modal', function onShown() {
+                const target = modalEl.querySelector(focusSelector);
+                if (target && !target.disabled) {
+                    target.readOnly = false;
+                    target.focus();
+                    if (typeof target.setSelectionRange === 'function' && typeof target.value === 'string') {
+                        const len = target.value.length;
+                        try { target.setSelectionRange(len, len); } catch (_) {}
+                    }
+                }
+            }, { once: true });
+        }
+
+        inst.show();
+        return inst;
+    }
+
+    /**
+     * Inline validation helper that shows an error right below the input and
+     * removes it immediately once corrected.
+     */
+    function setFieldError(input, message) {
+        if (!input) return;
+        const container = input.parentElement;
+        let errEl = container ? container.querySelector('.tbr-inline-err[data-for="' + (input.id || input.name || '') + '"]') : null;
+        if (!message) {
+            input.setCustomValidity('');
+            input.classList.remove('is-invalid', 'av-bad');
+            input.removeAttribute('aria-invalid');
+            if (errEl) errEl.remove();
+            return;
+        }
+        input.setCustomValidity(message);
+        input.classList.add('is-invalid');
+        input.setAttribute('aria-invalid', 'true');
+        if (!errEl && container) {
+            errEl = document.createElement('div');
+            errEl.className = 'tbr-inline-err';
+            errEl.setAttribute('role', 'alert');
+            errEl.dataset.for = input.id || input.name || '';
+            input.insertAdjacentElement('afterend', errEl);
+        }
+        if (errEl) errEl.textContent = message;
+    }
+
+    /**
+     * Binds 13-digit ASCII Transaction Reference Number validation for GCash
+     * (preserving leading zeroes as string; does not apply to unrelated methods).
+     */
+    function bindGcashReferenceValidation(opts) {
+        const input = typeof opts.input === 'string' ? document.querySelector(opts.input) : opts.input;
+        const methodEl = typeof opts.methodSelect === 'string' ? document.querySelector(opts.methodSelect) : opts.methodSelect;
+        const helperEl = typeof opts.helper === 'string' ? document.querySelector(opts.helper) : opts.helper;
+        const labelEl = typeof opts.label === 'string' ? document.querySelector(opts.label) : opts.label;
+        const requiredWhenGcash = Boolean(opts.requiredWhenGcash);
+        if (!input) return;
+
+        const isGcashMethod = function () {
+            if (!methodEl) return Boolean(opts.forceGcash);
+            const val = String(methodEl.value || '').toLowerCase();
+            return val === 'gcash' || val === 'gcash_manual' || val.includes('gcash');
+        };
+
+        const validate = function (fromSubmit) {
+            const gcash = isGcashMethod();
+            if (gcash) {
+                input.setAttribute('inputmode', 'numeric');
+                input.setAttribute('autocomplete', 'off');
+                input.setAttribute('maxlength', '13');
+                if (labelEl) labelEl.textContent = 'Transaction Reference Number';
+                if (helperEl) {
+                    helperEl.textContent = 'Enter the 13-digit reference number shown on your payment receipt.';
+                    helperEl.hidden = false;
+                }
+            } else {
+                input.removeAttribute('inputmode');
+                input.setAttribute('maxlength', '120');
+                if (labelEl && opts.defaultLabel) labelEl.textContent = opts.defaultLabel;
+                if (helperEl) {
+                    if (opts.defaultHelper) {
+                        helperEl.textContent = opts.defaultHelper;
+                        helperEl.hidden = false;
+                    } else {
+                        helperEl.hidden = true;
+                    }
+                }
+            }
+
+            const raw = String(input.value || '').trim();
+            if (!gcash) {
+                setFieldError(input, '');
+                return true;
+            }
+            if (!raw) {
+                if (requiredWhenGcash && fromSubmit) {
+                    setFieldError(input, 'Please enter exactly 13 digits.');
+                    return false;
+                }
+                setFieldError(input, '');
+                return !requiredWhenGcash;
+            }
+            if (!/^[0-9]{13}$/.test(raw)) {
+                setFieldError(input, 'Please enter exactly 13 digits.');
+                return false;
+            }
+            setFieldError(input, '');
+            return true;
+        };
+
+        input.addEventListener('input', function () { validate(false); });
+        input.addEventListener('blur', function () { validate(false); });
+        if (methodEl) {
+            methodEl.addEventListener('change', function () { validate(false); });
+        }
+        if (input.form) {
+            input.form.addEventListener('submit', function (event) {
+                if (!validate(true)) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    input.focus();
+                }
+            }, true);
+        }
+        validate(false);
+        return { validate: validate };
+    }
+
+    /**
+     * Binds live inline percentage validation (0..100%) on fee inputs.
+     * Accepts 0, rejects negative and >100, and clears error immediately on fix.
+     */
+    function bindPercentValidation(input, minVal, maxVal) {
+        if (!input) return;
+        const min = typeof minVal === 'number' ? minVal : 0;
+        const max = typeof maxVal === 'number' ? maxVal : 100;
+
+        const check = function () {
+            const raw = String(input.value ?? '').trim();
+            if (raw === '') {
+                setFieldError(input, input.required ? 'Enter a percentage between ' + min + '% and ' + max + '%.' : '');
+                return !input.required;
+            }
+            const num = Number(raw);
+            if (!Number.isFinite(num)) {
+                setFieldError(input, 'Enter a valid percentage number.');
+                return false;
+            }
+            if (num < min) {
+                setFieldError(input, 'Percentage cannot be negative (minimum ' + min + '%).');
+                return false;
+            }
+            if (num > max) {
+                setFieldError(input, 'Percentage cannot exceed ' + max + '%.');
+                return false;
+            }
+            setFieldError(input, '');
+            return true;
+        };
+
+        input.addEventListener('input', check);
+        input.addEventListener('change', check);
+        if (input.form) {
+            input.form.addEventListener('submit', function (event) {
+                if (!check()) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    input.focus();
+                }
+            }, true);
+        }
+        return { check: check };
+    }
+
+    /**
+     * Enhances a native <select> with a clean, design-consistent searchable
+     * input dropdown that preserves the selected value while searching and
+     * shows a clear empty-state message when nothing matches.
+     */
+    function enhanceSearchableSelect(selectEl, options) {
+        if (!selectEl || selectEl.dataset.tbrSearchable === '1') return null;
+        selectEl.dataset.tbrSearchable = '1';
+
+        const cfg = Object.assign({
+            placeholder: 'Search options...',
+            emptyText: 'No matching options found.',
+        }, options || {});
+
+        const wrap = document.createElement('div');
+        wrap.className = 'tbr-ss-wrap';
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'tbr-ss-trigger';
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-expanded', 'false');
+
+        const triggerText = document.createElement('span');
+        triggerText.className = 'tbr-ss-trigger-text';
+        const caret = document.createElement('i');
+        caret.className = 'bi bi-chevron-down tbr-ss-caret';
+        trigger.appendChild(triggerText);
+        trigger.appendChild(caret);
+
+        const panel = document.createElement('div');
+        panel.className = 'tbr-ss-panel';
+        panel.hidden = true;
+
+        const searchWrap = document.createElement('div');
+        searchWrap.className = 'tbr-ss-search-wrap';
+        const searchIcon = document.createElement('i');
+        searchIcon.className = 'bi bi-search';
+        const searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.className = 'tbr-ss-search';
+        searchInput.placeholder = cfg.placeholder;
+        searchInput.setAttribute('autocomplete', 'off');
+        searchInput.setAttribute('data-no-validate', '1');
+        searchWrap.appendChild(searchIcon);
+        searchWrap.appendChild(searchInput);
+
+        const list = document.createElement('div');
+        list.className = 'tbr-ss-list';
+        list.setAttribute('role', 'listbox');
+
+        panel.appendChild(searchWrap);
+        panel.appendChild(list);
+
+        selectEl.parentNode.insertBefore(wrap, selectEl);
+        wrap.appendChild(selectEl);
+        wrap.appendChild(trigger);
+        wrap.appendChild(panel);
+        selectEl.classList.add('tbr-ss-native-hidden');
+
+        const syncTrigger = function () {
+            const opt = selectEl.selectedOptions && selectEl.selectedOptions[0];
+            const label = opt ? opt.textContent.trim() : cfg.placeholder;
+            triggerText.textContent = label;
+            triggerText.classList.toggle('is-placeholder', !selectEl.value);
+            trigger.disabled = Boolean(selectEl.disabled);
+        };
+
+        const renderList = function () {
+            const q = searchInput.value.trim().toLowerCase();
+            const currentVal = String(selectEl.value ?? '');
+            list.innerHTML = '';
+            let shown = 0;
+
+            Array.from(selectEl.options).forEach(function (opt) {
+                const text = opt.textContent.trim();
+                if (q && !text.toLowerCase().includes(q) && !String(opt.value).toLowerCase().includes(q)) {
+                    return;
+                }
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'tbr-ss-option' + (String(opt.value) === currentVal ? ' is-selected' : '');
+                btn.disabled = Boolean(opt.disabled);
+                btn.setAttribute('role', 'option');
+                btn.setAttribute('aria-selected', String(opt.value) === currentVal ? 'true' : 'false');
+                btn.innerHTML = '<span>' + esc(text) + '</span>'
+                    + (String(opt.value) === currentVal ? '<i class="bi bi-check2 tbr-ss-check"></i>' : '');
+                btn.addEventListener('click', function () {
+                    selectEl.value = opt.value;
+                    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    syncTrigger();
+                    close();
+                });
+                list.appendChild(btn);
+                shown++;
+            });
+
+            if (shown === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'tbr-ss-empty';
+                empty.textContent = q ? ('No matches for "' + searchInput.value.trim() + '".') : cfg.emptyText;
+                list.appendChild(empty);
+            }
+        };
+
+        const open = function () {
+            if (selectEl.disabled) return;
+            document.querySelectorAll('.tbr-ss-wrap.is-open').forEach(function (other) {
+                if (other !== wrap) {
+                    other.classList.remove('is-open');
+                    const p = other.querySelector('.tbr-ss-panel');
+                    const t = other.querySelector('.tbr-ss-trigger');
+                    if (p) p.hidden = true;
+                    if (t) t.setAttribute('aria-expanded', 'false');
+                }
+            });
+            panel.hidden = false;
+            wrap.classList.add('is-open');
+            trigger.setAttribute('aria-expanded', 'true');
+            renderList();
+            setTimeout(function () { searchInput.focus(); }, 10);
+        };
+
+        const close = function () {
+            panel.hidden = true;
+            wrap.classList.remove('is-open');
+            trigger.setAttribute('aria-expanded', 'false');
+        };
+
+        trigger.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (panel.hidden) open();
+            else close();
+        });
+
+        searchInput.addEventListener('input', renderList);
+        searchInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                e.stopPropagation();
+                close();
+                trigger.focus();
+            }
+        });
+
+        document.addEventListener('click', function (e) {
+            if (!wrap.contains(e.target)) close();
+        });
+
+        selectEl.addEventListener('change', syncTrigger);
+        const mo = new MutationObserver(function () { syncTrigger(); });
+        mo.observe(selectEl, { attributes: true, attributeFilter: ['disabled'], childList: true });
+        syncTrigger();
+
+        return { sync: syncTrigger, open: open, close: close };
+    }
+
+    /**
+     * Adds an inline search bar to any checkbox/radio dropdown menu container
+     * (e.g. Booking Editor Room/Cottage/Activity menus or Manual Booking pickers),
+     * preserving all checked selections while filtering and showing an empty state.
+     */
+    function bindMenuSearch(menuEl, itemSelector, placeholder) {
+        if (!menuEl || menuEl.dataset.tbrMenuSearch === '1') return;
+        menuEl.dataset.tbrMenuSearch = '1';
+
+        const box = document.createElement('div');
+        box.className = 'tbr-menu-search-box';
+        const icon = document.createElement('i');
+        icon.className = 'bi bi-search';
+        const inp = document.createElement('input');
+        inp.type = 'search';
+        inp.className = 'tbr-menu-search-input';
+        inp.placeholder = placeholder || 'Search...';
+        inp.setAttribute('autocomplete', 'off');
+        inp.setAttribute('data-no-validate', '1');
+        inp.addEventListener('click', function (e) { e.stopPropagation(); });
+        inp.addEventListener('keydown', function (e) { e.stopPropagation(); });
+        box.appendChild(icon);
+        box.appendChild(inp);
+
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'tbr-ss-empty';
+        emptyEl.hidden = true;
+
+        menuEl.insertBefore(box, menuEl.firstChild);
+        menuEl.appendChild(emptyEl);
+
+        const filter = function () {
+            const q = inp.value.trim().toLowerCase();
+            const items = Array.from(menuEl.querySelectorAll(itemSelector));
+            let visible = 0;
+            items.forEach(function (item) {
+                const text = (item.textContent || '').toLowerCase() + ' ' + String(item.dataset.name || item.dataset.actTitle || '').toLowerCase();
+                const match = !q || text.includes(q);
+                item.style.display = match ? '' : 'none';
+                if (match) visible++;
+            });
+            emptyEl.hidden = visible > 0 || items.length === 0;
+            if (!emptyEl.hidden) {
+                emptyEl.textContent = 'No matches found for "' + inp.value.trim() + '".';
+            }
+        };
+
+        inp.addEventListener('input', filter);
+        inp.addEventListener('search', filter);
+    }
+
+    window.AdminRev = {
+        esc: esc,
+        formatPesos: formatPesos,
+        formatCentavos: formatCentavos,
+        reservationStatusMeta: reservationStatusMeta,
+        paymentStatusMeta: paymentStatusMeta,
+        portalModalToBody: portalModalToBody,
+        openModalSafely: openModalSafely,
+        setFieldError: setFieldError,
+        bindGcashReferenceValidation: bindGcashReferenceValidation,
+        bindPercentValidation: bindPercentValidation,
+        enhanceSearchableSelect: enhanceSearchableSelect,
+        bindMenuSearch: bindMenuSearch,
+    };
+})();

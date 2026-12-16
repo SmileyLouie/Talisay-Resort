@@ -146,6 +146,7 @@
                 }
 
                 const needToPay = Math.max(0, Math.round((newTotal - m.paid) * 100) / 100);
+                const overpayAmt = Math.max(0, Math.round((m.paid - newTotal) * 100) / 100);
                 const curEl = box.querySelector('.js-calc-current');
                 const diffRow = box.querySelector('.js-calc-diff-row');
                 const diffEl = box.querySelector('.js-calc-diff');
@@ -159,7 +160,11 @@
                 if (diffRow) diffRow.style.display = addedAmt !== 0 ? '' : 'none';
                 if (newEl) newEl.textContent = fmtPeso(newTotal);
                 if (paidEl) paidEl.textContent = fmtPeso(m.paid);
-                if (dueEl) dueEl.textContent = fmtPeso(needToPay);
+                if (dueEl) {
+                    dueEl.textContent = overpayAmt > 0
+                        ? ('₱0.00 (Overpayment: ' + fmtPeso(overpayAmt) + ')')
+                        : fmtPeso(needToPay);
+                }
                 if (dueRow) dueRow.classList.toggle('is-settled', needToPay <= 0);
             }
 
@@ -258,6 +263,11 @@
                 document.getElementById('editorModalSubtitle').textContent = window.__editorSubtitle || '';
                 editorBody.innerHTML = window.__editorHtml || '';
                 applyEditorUnitAvailability(editorBody);
+                if (window.AdminRev && typeof window.AdminRev.bindMenuSearch === 'function') {
+                    editorBody.querySelectorAll('.detail-act-menu').forEach(menu => {
+                        window.AdminRev.bindMenuSearch(menu, '.detail-act-item', 'Search rooms, cottages, or activities...');
+                    });
+                }
                 editorBody.querySelectorAll('.detail-act-dropdown').forEach(dd => syncDetailActSummary(dd));
                 editorBody.querySelectorAll('form').forEach(f => recalcEditorPreview(f));
                 bindExclusivePreview(editorBody);
@@ -479,12 +489,28 @@
                 const payLabel = escapeBookingHtml(button.getAttribute('data-pay-label') || '');
                 const payStatusRaw = button.getAttribute('data-pay-status') || '';
                 const payPaid = ['success', 'paid', 'completed'].includes(payStatusRaw);
-                const payStatus = payPaid ? 'Paid' : payStatusRaw.replace(/_/g, ' ');
+                const payStatus = payPaid ? 'Verified' : payStatusRaw.replace(/_/g, ' ');
+
+                let finData = null;
+                try { finData = JSON.parse(button.getAttribute('data-financials') || 'null'); } catch (e) { finData = null; }
+                let cancelReqData = null;
+                try { cancelReqData = JSON.parse(button.getAttribute('data-cancellation-request') || 'null'); } catch (e) { cancelReqData = null; }
+
+                const resStatusCode = button.getAttribute('data-reservation-status') || (status === 'paid' ? 'confirmed' : status);
+                const payStatusCode = button.getAttribute('data-payment-status') || (payPaid && balanceRaw <= 0.009 ? 'fully_paid' : (paidRaw > 0 ? 'partially_paid' : 'unpaid'));
+                const resMeta = window.AdminRev ? window.AdminRev.reservationStatusMeta(resStatusCode) : { label: button.getAttribute('data-stage-label') || status, css: 'res-status-' + (button.getAttribute('data-stage') || status) };
+                const payMeta = window.AdminRev ? window.AdminRev.paymentStatusMeta(payStatusCode) : { label: payStatusCode.replace(/_/g, ' '), code: payStatusCode };
 
                 document.getElementById('detailRef').textContent = button.getAttribute('data-ref');
                 const stageEl = document.getElementById('detailStage');
-                stageEl.className = `res-status res-status-${button.getAttribute('data-stage') || status}`;
-                stageEl.textContent = button.getAttribute('data-stage-label') || status;
+                stageEl.className = `res-status ${resMeta.css}`;
+                stageEl.textContent = resMeta.label;
+                const payPillEl = document.getElementById('detailPayStatus');
+                if (payPillEl) {
+                    payPillEl.className = `tbr-pay-pill tbr-pay-${payMeta.code}`;
+                    payPillEl.textContent = payMeta.label;
+                    payPillEl.hidden = false;
+                }
                 document.getElementById('detailSubtitle').textContent = `${kind} booking · ${source === 'manual' ? 'Created at the front desk' : 'Booked online'}`;
 
                 const canApproveSpecialBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'confirm'));
@@ -632,8 +658,40 @@
                     $deskPayMethods = \App\Models\PaymentMethod::deskCatalog();
                 @endphp
 
+                let cancelRequestHtml = '';
+                if (cancelReqData && cancelReqData.id) {
+                    const crStatus = String(cancelReqData.status || 'pending_review').toLowerCase();
+                    const crPending = crStatus === 'pending_review' || crStatus === 'pending';
+                    const crLabel = crPending ? 'Pending Review' : (crStatus === 'approved' ? 'Approved' : (crStatus === 'declined' ? 'Declined' : crStatus.replace(/_/g, ' ')));
+                    const crTone = crPending ? 'background:#fffbeb;border:1px solid #fde68a;color:#92400e;' : (crStatus === 'approved' ? 'background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;' : 'background:#f8fafc;border:1px solid #e2e8f0;color:#334155;');
+                    cancelRequestHtml = `
+                        <div style="border-radius:12px;padding:12px 14px;margin-bottom:10px;${crTone}">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                <strong style="font-size:12.5px;"><i class="bi bi-calendar-x me-1"></i>Guest Cancellation Request #${escapeBookingHtml(cancelReqData.id)}</strong>
+                                <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#fff;border:1px solid currentColor;">${escapeBookingHtml(crLabel)}</span>
+                            </div>
+                            ${cancelReqData.reason ? `<div style="font-size:12px;margin-top:4px;">Reason: "${escapeBookingHtml(cancelReqData.reason)}"</div>` : ''}
+                            ${cancelReqData.requested_at ? `<div style="font-size:11px;opacity:.8;margin-top:2px;">Requested: ${escapeBookingHtml(cancelReqData.requested_at)}</div>` : ''}
+                            ${cancelReqData.decision_reason ? `<div style="font-size:11.5px;margin-top:4px;">Decision note: ${escapeBookingHtml(cancelReqData.decision_reason)}</div>` : ''}
+                            ${(crPending && canApproveSpecialBooking) ? `
+                                <div style="font-size:11px;margin-top:5px;">The reservation and accommodation remain active until this request is approved.</div>
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;">
+                                    <form method="POST" action="/bookings/${id}/cancellation-requests/${escapeBookingHtml(cancelReqData.id)}/approve" style="display:inline;" onsubmit="return confirm('Approve this cancellation request? Inventory will be released and final settlement recorded.');">
+                                        <input type="hidden" name="_token" value="${csrfToken}">
+                                        <button type="submit" class="btn-ocean" style="padding:5px 11px;font-size:11.5px;">Approve Cancellation</button>
+                                    </form>
+                                    <form method="POST" action="/bookings/${id}/cancellation-requests/${escapeBookingHtml(cancelReqData.id)}/decline" style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                                        <input type="hidden" name="_token" value="${csrfToken}">
+                                        <input type="text" name="reason" required minlength="3" maxlength="400" placeholder="Decline reason (required)" class="form-control-clean" style="padding:4px 8px;font-size:11.5px;min-width:170px;">
+                                        <button type="submit" class="btn-secondary-clean" style="padding:5px 10px;font-size:11.5px;color:#be123c;border-color:#fecdd3;">Decline Request</button>
+                                    </form>
+                                </div>` : ''}
+                        </div>`;
+                }
+
                 document.getElementById('bookingDetailsContent').innerHTML = `
                     ${specialApprovalHtml}
+                    ${cancelRequestHtml}
 
                     <div class="manual-row">
                         <label>Guest</label>
@@ -734,16 +792,17 @@
                                         <div class="manual-hint">${c.holder ? 'Holder: ' + escapeBookingHtml(c.holder) : ''}${c.id_number ? ' · ID #: ' + escapeBookingHtml(c.id_number) : ''}${c.amount > 0 ? ' · −₱' + Number(c.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : ''}</div>
                                         ${c.proof ? `<a href="${escapeBookingHtml(c.proof)}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:4px;display:inline-flex;align-items:center;gap:5px;"><i class="bi bi-person-vcard"></i> View ID proof</a>` : ''}
                                         ${(c.status === 'pending' && canApproveSpecialBooking) ? `
-                                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
                                             <form method="POST" action="/bookings/${id}/discount-claims/${c.id}/verify" style="display:inline;">
                                                 <input type="hidden" name="_token" value="${csrfToken}">
                                                 <input type="hidden" name="decision" value="approved">
-                                                <button type="submit" class="btn-ocean" style="padding:4px 10px;font-size:11.5px;">Approve ID &amp; Apply Discount</button>
+                                                <button type="submit" class="btn-ocean" style="padding:4px 10px;font-size:11.5px;">Approve</button>
                                             </form>
-                                            <form method="POST" action="/bookings/${id}/discount-claims/${c.id}/verify" style="display:inline;" onsubmit="return confirm('Reject this discount ID claim?');">
+                                            <form method="POST" action="/bookings/${id}/discount-claims/${c.id}/verify" style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;" onsubmit="return confirm('Decline this discount claim?');">
                                                 <input type="hidden" name="_token" value="${csrfToken}">
                                                 <input type="hidden" name="decision" value="rejected">
-                                                <button type="submit" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;color:#be123c;border-color:#fecdd3;">Reject ID</button>
+                                                <input type="text" name="note" required minlength="3" maxlength="300" placeholder="Decline reason (required)" class="form-control-clean" style="padding:4px 8px;font-size:11.5px;min-width:155px;">
+                                                <button type="submit" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;color:#be123c;border-color:#fecdd3;">Decline</button>
                                             </form>
                                         </div>` : ''}
                                     </div>
@@ -811,9 +870,9 @@
                         <div class="detail-status-wrap">
                             <select name="status" id="detailStatus" class="form-select-clean" onchange="toggleCancelField(this, ${id})">
                                 <option value="pending" ${status === 'pending' ? 'selected' : ''}>Pending</option>
-                                <option value="paid" ${status === 'paid' ? 'selected' : ''}>Paid</option>
-                                <option value="checked_in" ${status === 'checked_in' ? 'selected' : ''}>Checked in</option>
-                                <option value="checked_out" ${status === 'checked_out' ? 'selected' : ''}>Checked out</option>
+                                <option value="paid" ${(status === 'paid' || status === 'confirmed') ? 'selected' : ''}>Confirmed</option>
+                                <option value="checked_in" ${status === 'checked_in' ? 'selected' : ''}>Checked In</option>
+                                <option value="checked_out" ${status === 'checked_out' ? 'selected' : ''}>Checked Out</option>
                                 <option value="completed" ${status === 'completed' ? 'selected' : ''}>Completed</option>
                                 <option value="cancelled" ${status === 'cancelled' ? 'selected' : ''}>Cancelled</option>
                             </select>
@@ -822,101 +881,173 @@
                     </form>` : ''}
 
                     ${(() => {
-                        const subtotalRaw = parseFloat(button.getAttribute('data-subtotal-raw') || '') || (totalRaw + (parseFloat(String(discountAmtStr).replace(/,/g, '')) || 0));
+                        const fmtC = (c) => (window.AdminRev ? window.AdminRev.formatCentavos(c) : fmtPeso((Number(c) || 0) / 100));
+                        const f = finData || {};
+                        const accomSubC = Number.isFinite(f.accommodation_subtotal_centavos) ? f.accommodation_subtotal_centavos : Math.round((parseFloat(button.getAttribute('data-subtotal-raw') || '0') || totalRaw) * 100);
+                        const addlC = Number.isFinite(f.additional_charges_centavos) ? f.additional_charges_centavos : 0;
+                        const promoDiscC = Number.isFinite(f.promotion_discount_centavos) ? f.promotion_discount_centavos : Math.round((parseFloat(String(discountAmtStr).replace(/,/g, '')) || 0) * 100);
+                        const statDiscC = Number.isFinite(f.statutory_discount_centavos) ? f.statutory_discount_centavos : 0;
+                        const taxAddedC = Number.isFinite(f.tax_added_centavos) ? f.tax_added_centavos : 0;
+                        const taxExC = Number.isFinite(f.tax_exemption_centavos) ? f.tax_exemption_centavos : 0;
+                        const modFeeC = Number.isFinite(f.modification_fee_centavos) ? f.modification_fee_centavos : 0;
+                        const reschFeeC = Number.isFinite(f.reschedule_fee_centavos) ? f.reschedule_fee_centavos : 0;
+                        const cancelSettleC = Number.isFinite(f.cancellation_settlement_centavos) ? f.cancellation_settlement_centavos : 0;
+                        const bookingTotalC = Number.isFinite(f.booking_total_centavos) ? f.booking_total_centavos : Math.round(totalRaw * 100);
+                        const reqDepC = Number.isFinite(f.required_deposit_centavos) ? f.required_deposit_centavos : Math.round(downpaymentRaw * 100);
+                        const verifiedPaidC = Number.isFinite(f.verified_payments_centavos) ? f.verified_payments_centavos : Math.round(paidRaw * 100);
+                        const completedRefC = Number.isFinite(f.completed_refunds_centavos) ? f.completed_refunds_centavos : 0;
+                        const netPaidC = Number.isFinite(f.net_payments_centavos) ? f.net_payments_centavos : (verifiedPaidC - completedRefC);
+                        const remBalC = Number.isFinite(f.remaining_balance_centavos) ? f.remaining_balance_centavos : (isCancelled ? 0 : Math.max(0, bookingTotalC - netPaidC));
+                        const overpayC = Number.isFinite(f.overpayment_centavos) ? f.overpayment_centavos : Math.max(0, netPaidC - bookingTotalC);
+                        const refundDueC = Number.isFinite(f.refund_due_centavos) ? f.refund_due_centavos : 0;
+                        const addlDepC = Number.isFinite(f.additional_deposit_centavos) ? f.additional_deposit_centavos : 0;
+                        const pendingDiscounts = Array.isArray(f.pending_discounts) ? f.pending_discounts : [];
+                        const projBalC = (f.projected_remaining_balance_centavos !== undefined && f.projected_remaining_balance_centavos !== null) ? Number(f.projected_remaining_balance_centavos) : null;
                         const taxAmtNum = parseFloat(String(taxAmt).replace(/,/g, '')) || 0;
-                        const discountNum = parseFloat(String(discountAmtStr).replace(/,/g, '')) || 0;
-                        const isDownPlan = downpaymentRaw > 0 && downpaymentRaw < totalRaw;
-                        const isPaidOk = paidRaw > 0 && balanceRaw <= 0.009;
-                        const dueNowVal = paidRaw > 0 ? paidRaw : (isDownPlan ? downpaymentRaw : totalRaw);
-                        const balanceAtCheckIn = paidRaw > 0
-                            ? Math.max(0, Math.round((totalRaw - paidRaw) * 100) / 100)
-                            : (isDownPlan ? Math.max(0, Math.round((totalRaw - downpaymentRaw) * 100) / 100) : 0);
-                        const cardBg = isPaidOk
-                            ? 'background:#ecfdf5;border:1px solid #a7f3d0;'
-                            : (!isCancelled && dueNowVal > 0 ? 'background:#fffbeb;border:1px solid #fde68a;' : 'background:#f8fafc;border:1px solid #e2e8f0;');
-                        const kickerColor = isPaidOk ? '#047857' : (!isCancelled ? '#92400e' : '#475569');
-                        const grandColor = isPaidOk ? '#047857' : '#d97706';
+
+                        const isSettled = !isCancelled && remBalC === 0 && bookingTotalC > 0 && netPaidC >= bookingTotalC;
+                        const cardBg = overpayC > 0
+                            ? 'background:#faf5ff;border:1px solid #d8b4fe;'
+                            : (isSettled
+                                ? 'background:#ecfdf5;border:1px solid #a7f3d0;'
+                                : (!isCancelled && remBalC > 0 ? 'background:#fffbeb;border:1px solid #fde68a;' : 'background:#f8fafc;border:1px solid #e2e8f0;'));
+                        const kickerColor = overpayC > 0 ? '#7e22ce' : (isSettled ? '#047857' : (!isCancelled ? '#92400e' : '#475569'));
+
                         return `
                     <div style="border-radius:14px;padding:14px 16px;margin-top:12px;${cardBg}">
-                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                             <span style="font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:${kickerColor};">
-                                ${isPaidOk ? 'Amount paid' : 'Charges'}
+                                ${isCancelled ? 'Final Settlement & Payment Summary' : 'Financial Summary'}
                             </span>
-                            ${payLabel ? `<span style="font-size:11px;font-weight:600;color:#475569;">${payLabel}${payStatus ? ` · <span style="text-transform:capitalize;">${payStatus}</span>` : ''}${payRef ? ` · ${payRef}` : ''}</span>` : ''}
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span class="tbr-pay-pill tbr-pay-${payMeta.code}">${escapeBookingHtml(payMeta.label)}</span>
+                                ${payLabel ? `<span style="font-size:11px;font-weight:600;color:#475569;">${payLabel}${payRef ? ` · ${payRef}` : ''}</span>` : ''}
+                            </div>
                         </div>
                         ${groupUnits.map((gu) => `
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.22);">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.22);">
                             <div>
                                 <div style="font-size:13px;font-weight:700;color:#0f172a;">${escapeBookingHtml(gu.name)}</div>
                                 ${gu.meta ? `<div style="font-size:11.5px;color:#64748b;margin-top:1px;">${escapeBookingHtml(gu.meta)}</div>` : (gu.variant ? `<div style="font-size:11.5px;color:#64748b;margin-top:1px;">${escapeBookingHtml(gu.variant)}</div>` : '')}
                             </div>
-                            <strong style="font-size:13.5px;font-weight:700;color:#0f172a;white-space:nowrap;">${fmtPeso(gu.total)}</strong>
+                            <strong style="font-size:13px;font-weight:700;color:#0f172a;white-space:nowrap;">${fmtPeso(gu.total)}</strong>
                         </div>`).join('')}
                         ${bookingActivities.map((act) => {
                             const actTotal = (Number(act.price) || 0) * Math.max(1, Number(act.quantity || 1));
                             return `
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.22);">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.22);">
                             <div>
                                 <div style="font-size:13px;font-weight:700;color:#0f172a;">${escapeBookingHtml(act.title || 'Activity')}</div>
                                 <div style="font-size:11.5px;color:#64748b;margin-top:1px;">Qty ${Math.max(1, Number(act.quantity || 1))}</div>
                             </div>
-                            <strong style="font-size:13.5px;font-weight:700;color:#0f172a;white-space:nowrap;">${actTotal > 0 ? fmtPeso(actTotal) : 'Free'}</strong>
+                            <strong style="font-size:13px;font-weight:700;color:#0f172a;white-space:nowrap;">${actTotal > 0 ? fmtPeso(actTotal) : 'Included'}</strong>
                         </div>`;
                         }).join('')}
                         <div style="padding-top:9px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#334155;">
                             <div style="display:flex;justify-content:space-between;">
-                                <span>Subtotal</span>
-                                <strong style="font-weight:600;color:#0f172a;">${fmtPeso(subtotalRaw)}</strong>
+                                <span>Accommodation Subtotal</span>
+                                <strong style="font-weight:600;color:#0f172a;">${fmtC(accomSubC)}</strong>
                             </div>
-                            ${discountNum > 0 ? `
+                            ${addlC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;">
+                                <span>Additional Services</span>
+                                <strong style="font-weight:600;color:#0f172a;">${fmtC(addlC)}</strong>
+                            </div>` : ''}
+                            ${promoDiscC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#047857;">
-                                <span>Discount${discountLbl ? ` (${discountLbl})` : ''}</span>
-                                <strong>-₱${discountAmtStr}</strong>
+                                <span>Applied Promotion${discountLbl ? ` (${discountLbl})` : ''}</span>
+                                <strong>−${fmtC(promoDiscC)}</strong>
                             </div>` : ''}
-                            ${taxAmtNum > 0 ? `
+                            ${statDiscC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#047857;">
+                                <span>Approved Statutory Discount</span>
+                                <strong>−${fmtC(statDiscC)}</strong>
+                            </div>` : ''}
+                            ${taxExC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#047857;">
+                                <span>VAT Exemption</span>
+                                <strong>−${fmtC(taxExC)}</strong>
+                            </div>` : ''}
+                            ${modFeeC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#92400e;">
+                                <span>Modification Fee</span>
+                                <strong>+${fmtC(modFeeC)}</strong>
+                            </div>` : ''}
+                            ${reschFeeC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#92400e;">
+                                <span>Rescheduling Fee</span>
+                                <strong>+${fmtC(reschFeeC)}</strong>
+                            </div>` : ''}
+                            ${cancelSettleC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#9f1239;">
+                                <span>Cancellation Settlement Charge</span>
+                                <strong>${fmtC(cancelSettleC)}</strong>
+                            </div>` : ''}
+                            ${taxAddedC > 0 ? `
                             <div style="display:flex;justify-content:space-between;">
-                                <span>VATable sales</span>
-                                <strong style="font-weight:600;color:#0f172a;">₱${taxableAmt}</strong>
-                            </div>
-                            <div style="display:flex;justify-content:space-between;">
-                                <span>VAT (${taxRate}% of VATable sales)${taxMethod === 'inclusive' ? ' included' : ''}</span>
-                                <strong style="font-weight:600;color:#0f172a;">₱${taxAmt}</strong>
-                            </div>` : ''}
-                            <div style="display:flex;justify-content:space-between;">
-                                <span>Total charge</span>
-                                <strong style="font-weight:600;color:#0f172a;">₱${amount}</strong>
-                            </div>
-                            ${isDownPlan ? `
-                            <div style="display:flex;justify-content:space-between;color:#0369a1;font-weight:700;">
-                                <span>Downpayment${downpaymentPct > 0 && downpaymentPct < 100 ? ` (${downpaymentPct}%)` : ''}${paidRaw > 0 ? ' · Paid' : ''}</span>
-                                <span>${fmtPeso(downpaymentRaw)}</span>
-                            </div>` : ''}
-                            ${taxAmtNum > 0 && taxMethod === 'inclusive' ? `
-                            <p style="margin:4px 0 2px;font-size:11px;color:#64748b;font-weight:600;">
-                                Advertised prices include ${taxRate}% VAT. VAT is shown for transparency and is not added again.
-                            </p>` : ''}
-                            ${!isCancelled ? `
-                            ${(paidRaw > 0 || !isDownPlan) ? `
-                            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.22);">
-                                <span style="font-size:15px;font-weight:800;color:${grandColor};">${paidRaw > 0 ? 'Amount paid' : 'Amount due now'}</span>
-                                <strong style="font-size:16px;font-weight:800;color:${grandColor};">${fmtPeso(dueNowVal)}</strong>
-                            </div>` : ''}
-                            ${balanceAtCheckIn > 0 ? `
-                            <div style="display:flex;justify-content:space-between;align-items:baseline;${(paidRaw <= 0 && isDownPlan) ? 'margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.22);font-size:14px;' : 'font-size:12.5px;'}font-weight:700;color:#d97706;">
-                                <span>Balance at check-in</span>
-                                <span>${fmtPeso(balanceAtCheckIn)}</span>
-                            </div>` : (isPaidOk ? `
-                            <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;font-weight:700;color:#047857;">
-                                <span>Balance at check-in</span>
-                                <span>₱0.00 (Paid)</span>
+                                <span>Applicable Tax (${taxRate}%)</span>
+                                <strong style="font-weight:600;color:#0f172a;">+${fmtC(taxAddedC)}</strong>
+                            </div>` : (taxAmtNum > 0 ? `
+                            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#64748b;">
+                                <span>VATable Sales: ₱${taxableAmt} · VAT (${taxRate}% included)</span>
+                                <span>₱${taxAmt}</span>
                             </div>` : '')}
+
+                            <div style="display:flex;justify-content:space-between;margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.28);font-weight:700;color:#0f172a;">
+                                <span>${isCancelled ? 'Final Settlement Total' : 'Booking Total'}</span>
+                                <strong>${fmtC(bookingTotalC)}</strong>
+                            </div>
+                            ${reqDepC > 0 && reqDepC < bookingTotalC && !isCancelled ? `
+                            <div style="display:flex;justify-content:space-between;color:#0369a1;font-size:12px;">
+                                <span>Required Down Payment${downpaymentPct > 0 && downpaymentPct < 100 ? ` (${downpaymentPct}%)` : ''}</span>
+                                <strong>${fmtC(reqDepC)}</strong>
+                            </div>` : ''}
+                            <div style="display:flex;justify-content:space-between;color:#047857;">
+                                <span>Verified Payments</span>
+                                <strong>${fmtC(verifiedPaidC)}</strong>
+                            </div>
+                            ${completedRefC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#be123c;">
+                                <span>Completed Refunds</span>
+                                <strong>−${fmtC(completedRefC)}</strong>
+                            </div>
+                            <div style="display:flex;justify-content:space-between;font-weight:600;color:#0f172a;">
+                                <span>Net Payments</span>
+                                <strong>${fmtC(netPaidC)}</strong>
+                            </div>` : ''}
+
+                            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.28);">
+                                <span style="font-size:14px;font-weight:800;color:${remBalC > 0 ? '#c2410c' : '#047857'};">Remaining Balance</span>
+                                <strong style="font-size:15.5px;font-weight:800;color:${remBalC > 0 ? '#c2410c' : '#047857'};">${fmtC(remBalC)}</strong>
+                            </div>
+
+                            ${addlDepC > 0 && !isCancelled ? `
+                            <div style="display:flex;justify-content:space-between;color:#0369a1;font-weight:700;font-size:12px;">
+                                <span>Additional Down Payment Required</span>
+                                <strong>${fmtC(addlDepC)}</strong>
+                            </div>` : ''}
+                            ${overpayC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#7e22ce;font-weight:700;font-size:12.5px;">
+                                <span>Overpayment (Customer Credit)</span>
+                                <strong>${fmtC(overpayC)}</strong>
+                            </div>` : ''}
+                            ${refundDueC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#b45309;font-weight:700;font-size:12.5px;">
+                                <span>Refund Due</span>
+                                <strong>${fmtC(refundDueC)}</strong>
+                            </div>` : ''}
+                            ${pendingDiscounts.length > 0 ? `
+                            <div style="margin-top:6px;padding:7px 9px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;font-size:11.5px;color:#92400e;">
+                                <strong>Pending Discount (${pendingDiscounts.length})</strong> — Not yet deducted from Booking Total:
+                                ${pendingDiscounts.map((pd) => `<div style="margin-top:2px;">• ${escapeBookingHtml(pd.name || 'Discount Claim')}${pd.holder ? ' (' + escapeBookingHtml(pd.holder) + ')' : ''}: ${pd.additional_savings_centavos !== null && pd.additional_savings_centavos !== undefined ? ('Est. additional savings ' + fmtC(pd.additional_savings_centavos)) : 'Pending calculation basis review'}</div>`).join('')}
+                                ${projBalC !== null ? `<div style="margin-top:3px;font-weight:700;">Projected Remaining Balance after approval: ${fmtC(projBalC)}</div>` : ''}
+                            </div>` : ''}
                             ${payId ? `
                             <div class="d-flex justify-content-end mt-2">
                                 <a href="/payments/${payId}" class="detail-inline-edit-btn text-decoration-none" style="background:#ffffff;">
-                                    <i class="bi ${balanceRaw > 0 ? 'bi-cash-coin' : 'bi-receipt'}"></i> ${balanceRaw > 0 ? 'Collect / Record Payment' : 'View Payment & Receipt'}
+                                    <i class="bi ${remBalC > 0 ? 'bi-cash-coin' : 'bi-receipt'}"></i> ${remBalC > 0 ? 'Collect / Verify Payment' : 'View Payment Details'}
                                 </a>
                             </div>` : ''}
-                            ` : ''}
                         </div>
                     </div>`;
                     })()}
@@ -1085,12 +1216,12 @@
                                     <strong class="js-calc-paid">₱0.00</strong>
                                 </div>
                                 <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
+                                    <span>Estimated Remaining Balance</span>
                                     <strong class="js-calc-due">₱0.00</strong>
                                 </div>
                             </div>
                             <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total recalculates automatically</span>
+                                <span class="detail-value">Estimate only — final discounts, fees &amp; taxes are confirmed on save</span>
                                 <button type="submit" class="btn-ocean">Save Changes</button>
                             </div>
                         </form>
@@ -1243,12 +1374,12 @@
                                     <strong class="js-calc-paid">₱0.00</strong>
                                 </div>
                                 <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
+                                    <span>Estimated Remaining Balance</span>
                                     <strong class="js-calc-due">₱0.00</strong>
                                 </div>
                             </div>
                             <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total recalculates automatically</span>
+                                <span class="detail-value">Estimate only — final discounts, fees &amp; taxes are confirmed on save</span>
                                 <button type="submit" class="btn-ocean">Save Changes</button>
                             </div>
                         </form>
@@ -1333,12 +1464,12 @@
                                     <strong class="js-calc-paid">₱0.00</strong>
                                 </div>
                                 <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
+                                    <span>Estimated Remaining Balance</span>
                                     <strong class="js-calc-due">₱0.00</strong>
                                 </div>
                             </div>
                             <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total recalculates automatically</span>
+                                <span class="detail-value">Estimate only — final discounts, fees &amp; taxes are confirmed on save</span>
                                 <button type="submit" class="btn-ocean">Save Changes</button>
                             </div>
                         </form>

@@ -396,62 +396,37 @@
         }
     }
 
-    window.computeManualRosterDiscount = function (ctx) {
+    window.computeManualRosterDiscount = function () {
         rowsWrap.querySelectorAll('.mgn-disc-peso-badge').forEach((b) => { b.hidden = true; b.textContent = ''; });
         const claims = collectRosterClaims();
         if (!claims.length) {
             if (discountBar) discountBar.hidden = true;
-            return { hasClaims: false, amount: 0, summary: '' };
+            return { hasClaims: false, amount: 0, summary: '', pendingBackend: false };
         }
-        const totalGuests = Math.max(1, ctx.guestCount || 1);
-        const isMixed = claims.length > 1;
-        const unitType = ctx.cottageOnly ? 'cottage' : 'room';
-        let totalDisc = 0;
         const bits = [];
 
+        // Authoritative statutory discount amounts (including non-stacking and
+        // mixed-occupancy qualifying bases) are computed on the backend.
+        // Do not divide room rates by occupant count or multiply 20% by guest count in JS.
         claims.forEach((c) => {
             const pesoBadge = c.row?.querySelector('.mgn-disc-peso-badge');
-            if (!c.verified) {
-                if (pesoBadge) {
-                    pesoBadge.textContent = 'Pending ID';
-                    pesoBadge.style.background = '#fef3c7';
-                    pesoBadge.style.color = '#b45309';
-                    pesoBadge.hidden = false;
-                }
-                bits.push(c.discount.name + ' (' + c.holder + ': pending ID)');
-                return;
-            }
-            const app = c.discount.applies_to || 'all';
-            let eligSub = ctx.grossSubtotal;
-            if (app === 'room') eligSub = ctx.roomSubtotal;
-            else if (app === 'cottage') eligSub = ctx.cottageSubtotal;
-            else if (app === 'activity') eligSub = ctx.activityTotal;
-
-            if (eligSub <= 0) return;
-
-            const useProportional = isMixed || unitType === 'cottage' || c.discount.scope === 'per_eligible_guest_share';
-            const shareBase = useProportional ? (eligSub / totalGuests) : eligSub;
-            let amt = c.discount.type === 'fixed'
-                ? Math.min(shareBase, c.discount.value)
-                : Math.round(shareBase * (Math.min(100, c.discount.value) / 100) * 100) / 100;
-            if (c.discount.max_cap > 0) amt = Math.min(amt, c.discount.max_cap);
-            amt = Math.round(amt * 100) / 100;
-            totalDisc = Math.round((totalDisc + amt) * 100) / 100;
-            if (pesoBadge && amt > 0) {
-                pesoBadge.textContent = '−₱' + amt.toLocaleString('en-US', { minimumFractionDigits: 2 });
-                pesoBadge.style.background = '#dcfce7';
-                pesoBadge.style.color = '#15803d';
+            if (pesoBadge) {
+                pesoBadge.textContent = c.verified ? 'Verified · Calculated on save' : 'Pending Review';
+                pesoBadge.style.background = c.verified ? '#e0f2fe' : '#fef3c7';
+                pesoBadge.style.color = c.verified ? '#0369a1' : '#b45309';
                 pesoBadge.hidden = false;
             }
-            bits.push(c.discount.name + ' (' + c.holder + ': −₱' + amt.toLocaleString('en-US', { minimumFractionDigits: 2 }) + ')');
+            bits.push(c.discount.name + ' (' + c.holder + ': ' + (c.verified ? 'verified at desk' : 'pending review') + ')');
         });
 
-        totalDisc = Math.min(ctx.grossSubtotal, totalDisc);
         if (discountBar) {
-            discountBar.innerHTML = '<strong><i class="bi bi-tag-fill"></i> Per-Guest Discounts:</strong> ' + esc(bits.join(' · '));
+            const multiNote = claims.length > 1
+                ? ' <span style="display:block;margin-top:3px;color:#0369a1;">Statutory discounts apply once per qualifying accommodation charge (never stacked or multiplied per occupant). Final savings are calculated by the server upon saving.</span>'
+                : ' <span style="display:block;margin-top:3px;color:#0369a1;">Final qualifying discount amount is calculated authoritatively by the server upon saving.</span>';
+            discountBar.innerHTML = '<strong><i class="bi bi-tag-fill"></i> Individual Discount Claims:</strong> ' + esc(bits.join(' · ')) + multiNote;
             discountBar.hidden = false;
         }
-        return { hasClaims: true, amount: totalDisc, summary: bits.join(' · ') };
+        return { hasClaims: true, amount: 0, summary: bits.join(' · '), pendingBackend: true };
     };
 
     window.resetManualGuestRoster = function () {

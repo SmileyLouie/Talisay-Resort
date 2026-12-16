@@ -13,7 +13,7 @@
             </label>
             <label>
                 <input type="radio" name="manual_payment_plan" value="partial" {{ $oldManualPlan === 'partial' ? 'checked' : '' }} onchange="syncManualCashierUI()">
-                <span>Downpayment / Partial</span>
+                <span>Down Payment / Partial</span>
             </label>
             <label>
                 <input type="radio" name="manual_payment_plan" value="pay_later" {{ $oldManualPlan === 'pay_later' ? 'checked' : '' }} onchange="syncManualCashierUI()">
@@ -64,10 +64,11 @@
         <div id="manualTransferProofWrap" style="display:none;padding:11px 12px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;width:100%;">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:9px;">
                 <div>
-                    <label for="manualPayRef" style="display:block;font-size:11px;font-weight:600;color:#475569;margin-bottom:3px;">Transfer / Approval Ref # <span style="font-weight:400;color:#94a3b8;">(optional)</span></label>
-                    <input type="text" name="payment_reference" id="manualPayRef" maxlength="120"
-                        class="form-control-clean" style="width:100%;" placeholder="GCash / GoTyme / Card ref #"
+                    <label for="manualPayRef" style="display:block;font-size:11px;font-weight:600;color:#475569;margin-bottom:3px;"><span id="manualPayRefLabel">Transaction Reference Number</span> <span style="font-weight:400;color:#94a3b8;">(optional)</span></label>
+                    <input type="text" name="payment_reference" id="manualPayRef" maxlength="120" data-no-validate="1"
+                        class="form-control-clean" style="width:100%;" placeholder="GCash / GoTyme / Card reference number"
                         value="{{ old('payment_reference') }}">
+                    <span class="manual-hint" id="manualPayRefHelper" style="margin-top:3px;">Enter the payment receipt reference number when applicable.</span>
                 </div>
                 <div id="manualCardLast4Wrap" style="display:none;">
                     <label for="manualCardLast4" style="display:block;font-size:11px;font-weight:600;color:#475569;margin-bottom:3px;">Card Last 4 <span style="font-weight:400;color:#94a3b8;">(optional)</span></label>
@@ -165,7 +166,7 @@
             paidNow = Math.min(total, Math.max(0, Math.round(raw * 100) / 100));
             if (paidHint && total > 0) {
                 const minAmt = Math.round(total * (DOWN_PCT / 100) * 100) / 100;
-                paidHint.textContent = 'Suggested ' + DOWN_PCT + '% downpayment: ₱' + minAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })
+                paidHint.textContent = 'Suggested ' + DOWN_PCT + '% down payment: ₱' + minAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })
                     + ' · Any custom amount from ₱1 up to ₱' + total.toLocaleString('en-US', { minimumFractionDigits: 2 }) + ' is accepted.';
             }
         } else if (paidEl) {
@@ -253,6 +254,18 @@
     document.getElementById('manualPaymentMethod')?.addEventListener('change', () => {
         window.syncManualCashierUI();
     });
+
+    if (window.AdminRev && typeof window.AdminRev.bindGcashReferenceValidation === 'function') {
+        window.AdminRev.bindGcashReferenceValidation({
+            input: '#manualPayRef',
+            methodSelect: '#manualPaymentMethod',
+            helper: '#manualPayRefHelper',
+            label: '#manualPayRefLabel',
+            defaultLabel: 'Transaction Reference Number',
+            defaultHelper: 'Enter the payment receipt reference number when applicable.',
+            requiredWhenGcash: false,
+        });
+    }
 
     window.syncManualCashierUI();
 })();

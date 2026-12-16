@@ -558,10 +558,7 @@
             }
         }
     </style>
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=108">
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=111">
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=112">
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=114">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=115">
 </head>
 @php
     $cbUser = auth()->user();
@@ -868,7 +865,7 @@
                         $utItems = [
                             'resort' => [__('Resort profile'), 'bi-building', route('utilities.index', ['tab' => 'resort'])],
                             'property' => [__('Booking rules'), 'bi-calendar-check', route('utilities.index', ['tab' => 'property'])],
-                            'downpayment' => [__('Downpayment policy'), 'bi-wallet2', route('utilities.index', ['tab' => 'downpayment'])],
+                            'downpayment' => [__('Down Payment Policy'), 'bi-wallet2', route('utilities.index', ['tab' => 'downpayment'])],
                             'policies' => [__('Cancellation & Refund Policy'), 'bi-arrow-counterclockwise', route('maintenance.section', 'policies')],
                             'resort_policies' => [__('Stay, House & Privacy Policies'), 'bi-shield-check', route('utilities.index', ['tab' => 'resort_policies'])],
                             'terms' => [__('Terms & Conditions'), 'bi-file-text', route('maintenance.section', 'terms')],
@@ -1493,6 +1490,7 @@
     </script>
     {{-- Bootstrap 5 JS Bundle (needed for modal triggers and popovers) --}}
     <script src="{{ asset('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
+    <script src="{{ asset('js/admin-revision.js') }}?v={{ @filemtime(public_path('js/admin-revision.js')) }}"></script>
     @include('partials.required-stars')
     @include('partials.auto-validate', ['who' => 'other'])
     @include('partials.live-refresh')

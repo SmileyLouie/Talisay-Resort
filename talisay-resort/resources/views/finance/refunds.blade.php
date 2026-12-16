@@ -19,11 +19,11 @@
 
 <div class="unit-stats pay-stats">
     <div><span>{{ __('Total requests') }}</span><strong>{{ $stats['total'] }}</strong></div>
-    <div><span>{{ __('Pending') }}</span><strong class="{{ $stats['pending'] ? 'is-warn' : '' }}">{{ $stats['pending'] }}</strong></div>
+    <div><span>{{ __('Pending Review') }}</span><strong class="{{ $stats['pending'] ? 'is-warn' : '' }}">{{ $stats['pending'] }}</strong></div>
     <div><span>{{ __('Approved') }}</span><strong>{{ $stats['approved'] }}</strong></div>
-    <div><span>{{ __('Rejected') }}</span><strong>{{ $stats['rejected'] }}</strong></div>
+    <div><span>{{ __('Declined') }}</span><strong>{{ $stats['rejected'] }}</strong></div>
     <div><span>{{ __('Completed') }}</span><strong>{{ $stats['completed'] }}</strong></div>
-    <div><span>{{ __('Total refunded') }}</span><strong>₱{{ number_format($stats['completed_amount'], 2) }}</strong></div>
+    <div><span>{{ __('Completed Refunds') }}</span><strong>₱{{ number_format($stats['completed_amount'], 2) }}</strong></div>
 </div>
 
 <div class="rpt-grid" style="margin-top:1.25rem;">
@@ -82,19 +82,29 @@
                             <th>{{ __('Refund ID') }}</th>
                             <th>{{ __('Booking') }}</th>
                             <th>{{ __('Customer') }}</th>
-                            <th class="text-end">{{ __('Requested') }}</th>
+                            <th class="text-end">{{ __('Eligible / Requested') }}</th>
+                            <th class="text-end">{{ __('Approved') }}</th>
+                            <th class="text-end">{{ __('Refunded') }}</th>
                             <th>{{ __('Status') }}</th>
-                            <th>{{ __('Requested') }}</th>
+                            <th>{{ __('Requested At') }}</th>
                             <th></th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach($refunds as $refund)
+                            @php
+                                $rfStatus = strtolower((string) ($refund->status ?? 'pending'));
+                                $rfEligible = (float) ($refund->refund_amount > 0 ? $refund->refund_amount : ($refund->requested_amount ?? 0));
+                                $rfApproved = $refund->approved_amount !== null ? (float) $refund->approved_amount : (in_array($rfStatus, ['approved', 'processing', 'refunded', 'completed'], true) ? $rfEligible : null);
+                                $rfCompleted = in_array($rfStatus, ['refunded', 'completed'], true) ? ($rfApproved ?? $rfEligible) : 0.0;
+                            @endphp
                             <tr>
                                 <td>{{ $refund->reference_no }}</td>
                                 <td>{{ $refund->booking?->reference_no }}</td>
                                 <td>{{ $refund->customer_name }}</td>
-                                <td class="text-end">₱{{ number_format((float) $refund->requested_amount, 2) }}</td>
+                                <td class="text-end">₱{{ number_format($rfEligible, 2) }}</td>
+                                <td class="text-end">{{ $rfApproved !== null ? '₱'.number_format($rfApproved, 2) : 'Pending' }}</td>
+                                <td class="text-end">₱{{ number_format($rfCompleted, 2) }}</td>
                                 <td>{{ $refund->statusLabel() }}</td>
                                 <td>{{ optional($refund->requested_at)->format('m/d/Y · g:i A') }}</td>
                                 <td><a href="{{ route('finance.refunds.show', $refund) }}" class="pay-link">{{ __('Open') }}</a></td>
