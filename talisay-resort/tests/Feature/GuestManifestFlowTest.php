@@ -17,6 +17,43 @@ class GuestManifestFlowTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_explicit_room_assignments_keep_guests_and_their_claims_together(): void
+    {
+        Storage::fake('public');
+        $booker = User::factory()->create(['role' => 'tourist', 'name' => 'Absent Booker']);
+        $units = collect(['A', 'B'])->map(fn ($name) => AccommodationUnit::create([
+            'unit_number' => 'Roster '.$name, 'unit_type' => 'room', 'variant' => 'standard',
+            'price_per_night' => 1500, 'max_occupancy' => 2, 'is_available' => true,
+        ]));
+        $senior = Discount::create([
+            'name' => 'Senior Citizen Discount', 'type' => 'percent', 'value' => 20,
+            'applies_to' => 'room', 'requires_id' => true, 'is_active' => true,
+        ]);
+        $payload = [
+            'units' => $units->pluck('id')->all(),
+            'booking_date' => now()->addDays(15)->toDateString(),
+            'check_out_date' => now()->addDays(16)->toDateString(),
+            'guests_count' => 2, 'adults' => 2, 'children' => 0, 'booker_is_staying' => 0,
+            'payment_method' => 'card', 'card_last_four' => '4242', 'agree_terms' => '1',
+            'guests' => [
+                ['first_name' => 'Mara', 'last_name' => 'Reyes', 'age' => 34, 'assigned_unit_id' => $units[0]->id],
+                ['first_name' => 'Lina', 'last_name' => 'Cruz', 'age' => 68, 'assigned_unit_id' => $units[1]->id,
+                    'discount_id' => $senior->id, 'id_number' => 'OSCA-123', 'proof_image' => UploadedFile::fake()->image('senior.jpg')],
+            ],
+        ];
+
+        $this->actingAs($booker)->post(route('tourist.bookings.store'), $payload)->assertSessionHasNoErrors();
+        $first = Booking::where('accommodation_unit_id', $units[0]->id)->sole();
+        $second = Booking::where('accommodation_unit_id', $units[1]->id)->sole();
+        $this->assertSame('Mara', $first->guests()->sole()->first_name);
+        $this->assertFalse($first->guests()->sole()->is_primary);
+        $this->assertSame(0, $first->discountClaims()->count());
+        $guest = $second->guests()->sole();
+        $claim = $second->discountClaims()->sole();
+        $this->assertSame('Lina', $guest->first_name);
+        $this->assertSame($claim->id, $guest->booking_discount_claim_id);
+    }
+
     public function test_guest_can_book_cottage_with_optional_manifest_and_per_guest_discounts(): void
     {
         Storage::fake('public');

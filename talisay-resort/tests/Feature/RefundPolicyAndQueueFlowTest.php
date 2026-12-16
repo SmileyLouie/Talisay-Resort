@@ -55,6 +55,10 @@ class RefundPolicyAndQueueFlowTest extends TestCase
                 'reschedule_applies_to' => 'both',
                 'refund_processing_days' => '2–4 business days',
                 'refund_admin_fee_percent' => 5,
+                'modification_fee_percent' => '2.25',
+                'reschedule_fee_percent' => '2.50',
+                'cancellation_fee_percent' => '1.25',
+                'modification_fee_types' => ['downgrade'],
                 'refund_allow_force_majeure' => '1',
                 'refund_methods_enabled' => ['gcash', 'gotyme', 'cash'],
             ])
@@ -66,6 +70,14 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSee('2–4 business days')
             ->assertSee('5% refund processing fee')
             ->assertSee('GCash, GoTyme, Cash at Front Desk');
+
+        $this->assertSame(['downgrade'], json_decode(SystemSetting::get('modification_fee_types'), true));
+        $this->post(route('maintenance.policies.settings'), [
+            'cancellation_policy_applies_to' => 'both', 'cancellation_window_days' => 3,
+            'reschedule_enabled' => '1', 'reschedule_min_days_before' => 1, 'reschedule_applies_to' => 'both',
+            'modification_fee_percent' => '2.25', 'reschedule_fee_percent' => '2.50', 'cancellation_fee_percent' => '1.25',
+        ])->assertSessionHasNoErrors();
+        $this->assertSame([], json_decode(SystemSetting::get('modification_fee_types'), true));
     }
 
     public function test_guest_cancellation_creates_refund_request_and_admin_can_approve_and_mark_refunded_with_cashflow(): void
@@ -104,6 +116,33 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSessionHasNoErrors()
             ->assertRedirect(route('tourist.bookings'));
 
+        $cancellation = $booking->cancellationRequest();
+        $this->assertSame('pending_review', $cancellation->status);
+        $this->assertNotSame('cancelled', $booking->fresh()->status);
+        $this->assertDatabaseCount('refund_requests', 0);
+        $this->postJson(route('tourist.bookings.cancel', $booking))
+            ->assertAccepted()->assertJsonPath('cancellation_request.id', $cancellation->id);
+
+        $this->actingAs($admin)->postJson(route('bookings.cancellation-requests.decline', [$booking, $cancellation]), [
+            'reason' => 'Please verify booking changes first.',
+        ])->assertOk()->assertJsonPath('cancellation_request.status', 'declined');
+        $this->assertNotSame('cancelled', $booking->fresh()->status);
+        $this->actingAs($guest)->postJson(route('tourist.bookings.cancel', $booking), [
+            'cancellation_reason' => 'Family emergency',
+            'refund_method' => 'gcash',
+            'recipient_name' => 'Juan Dela Cruz',
+            'recipient_account' => '09174829164',
+        ])->assertAccepted();
+        $cancellation = $booking->cancellationRequest();
+        $this->assertNotNull(\App\Models\Booking::getConflictingBooking($unit->id, $checkIn, $checkOut));
+
+        $this->actingAs($admin)->postJson(route('bookings.cancellation-requests.approve', [$booking, $cancellation]))
+            ->assertOk()->assertJsonPath('cancellation_request.status', 'approved');
+        $this->assertSame('cancelled', $booking->fresh()->status);
+        $this->assertNull(\App\Models\Booking::getConflictingBooking($unit->id, $checkIn, $checkOut));
+        $this->assertSame(5000, $booking->fresh()->financialSummary()['financials']['cancellation_settlement_centavos']);
+        $this->assertSame(95000, $booking->fresh()->financialSummary()['financials']['refund_due_centavos']);
+
         $refundReq = RefundRequest::where('booking_id', $booking->id)->firstOrFail();
         $this->assertSame(RefundRequest::STATUS_PENDING, $refundReq->status);
         $this->assertEquals(1000.0, (float) $refundReq->paid_amount);
@@ -123,13 +162,26 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSee('09174829164')
             ->assertSee('950.00');
 
-        // Admin approves then marks as refunded with payout reference
+        $this->actingAs($admin)
+            ->post(route('refunds.mark-refunded', $refundReq), ['payout_reference' => 'GCASH-REF-7788'])
+            ->assertSessionHasErrors('refund');
+        $this->assertSame(RefundRequest::STATUS_PENDING, $refundReq->fresh()->status);
+        $this->assertSame(0.0, $payment->fresh()->amountRefunded());
+
+        $this->post(route('refunds.approve', $refundReq), ['approved_amount_centavos' => 95001])
+            ->assertSessionHasErrors('approved_amount_centavos');
+        $this->assertSame(RefundRequest::STATUS_PENDING, $refundReq->fresh()->status);
+
+        // Admin approves then records the verified payout.
         $this->actingAs($admin)
             ->post(route('refunds.approve', $refundReq))
             ->assertSessionHasNoErrors()
             ->assertRedirect();
 
         $this->assertSame(RefundRequest::STATUS_APPROVED, $refundReq->fresh()->status);
+        $this->assertEquals(950.0, $refundReq->fresh()->approved_amount);
+        $this->assertSame(0.0, $payment->fresh()->amountRefunded());
+        $originalPaymentAmount = $payment->fresh()->amount;
 
         $this->actingAs($admin)
             ->post(route('refunds.mark-refunded', $refundReq), [
@@ -142,6 +194,15 @@ class RefundPolicyAndQueueFlowTest extends TestCase
         $refundReq->refresh();
         $this->assertSame(RefundRequest::STATUS_REFUNDED, $refundReq->status);
         $this->assertSame('GCASH-REF-7788', $refundReq->payout_reference);
+        $this->assertSame(1000.0, $payment->fresh()->amountCollected());
+        $this->assertSame(950.0, $payment->fresh()->amountRefunded());
+        $this->assertSame($originalPaymentAmount, $payment->fresh()->amount);
+
+        $this->post(route('refunds.mark-refunded', $refundReq), ['payout_reference' => 'GCASH-REF-7788'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(1, CashFlowEntry::where('source_type', RefundRequest::class)
+            ->where('source_id', $refundReq->id)->count());
+        $this->assertSame(950.0, $payment->fresh()->amountRefunded());
 
         // CashFlowEntry outflow recorded for ₱950
         $this->assertTrue(
@@ -241,5 +302,19 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertRedirect();
 
         $this->assertSame(RefundRequest::STATUS_REJECTED, $rejectReq->fresh()->status);
+        $originalReservationStatus = $booking->fresh()->status;
+        $this->post(route('refunds.reopen', $rejectReq), ['admin_notes' => 'New evidence supplied'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(RefundRequest::STATUS_PENDING, $rejectReq->fresh()->status);
+        $this->assertSame($originalReservationStatus, $booking->fresh()->status);
+
+        $rejectReq->update(['status' => 'failed', 'payout_reference' => 'CHECK-PAYOUT-FIRST']);
+        $this->post(route('refunds.reopen', $rejectReq), ['admin_notes' => 'Review retry'])
+            ->assertSessionHasErrors('refund');
+        $this->assertSame('failed', $rejectReq->fresh()->status);
+        $rejectReq->update(['payout_reference' => null]);
+        $this->post(route('refunds.reopen', $rejectReq), ['admin_notes' => 'No disbursement found'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(RefundRequest::STATUS_PENDING, $rejectReq->fresh()->status);
     }
 }

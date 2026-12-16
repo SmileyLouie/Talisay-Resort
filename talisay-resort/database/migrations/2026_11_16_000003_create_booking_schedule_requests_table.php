@@ -30,7 +30,7 @@ return new class extends Migration
 
             $table->index(['booking_id', 'status']);
             $table->index(['request_type', 'status']);
-            $table->index(['accommodation_unit_id', 'requested_at']);
+            $table->index(['accommodation_unit_id', 'requested_at'], 'schedule_requests_unit_requested_idx');
         });
 
         Schema::table('bookings', function (Blueprint $table) {

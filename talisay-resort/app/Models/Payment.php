@@ -159,6 +159,10 @@ class Payment extends Model
      */
     public function groupPayments()
     {
+        if (! empty($this->metadata['booking_change_quote_id'])) {
+            return collect();
+        }
+
         $ids = array_map('intval', (array) ($this->metadata['group_payment_ids'] ?? []));
         if ($ids !== []) {
             return static::with('booking')->whereIn('id', $ids)->orderBy('id')->get();
@@ -322,12 +326,7 @@ class Payment extends Model
 
         // Explicit ledger wins when present (set by cash collection / settlement).
         if (array_key_exists('amount_collected', $meta) && is_numeric($meta['amount_collected'])) {
-            $explicit = round(max(0, (float) $meta['amount_collected']), 2);
-            // Declined online payments may be settled as "unpaid" while still holding a guest
-            // receipt — keep the evidence path available for a discretionary refund.
-            if ($explicit > 0 || ! ($this->status === 'failed' && ($this->proof_path || $this->guestReference()))) {
-                return $explicit;
-            }
+            return round(max(0, (float) $meta['amount_collected']), 2);
         }
 
         if ($this->isCashStyle()) {
@@ -344,22 +343,17 @@ class Payment extends Model
             return 0.0;
         }
 
-        if (array_key_exists('paid_amount', $meta) && is_numeric($meta['paid_amount'])) {
-            return round(max(0, (float) $meta['paid_amount']), 2);
-        }
-
         if (in_array($this->status, ['success', 'refunded'], true)) {
+            if (isset($meta['paid_amount']) && is_numeric($meta['paid_amount'])) {
+                return round(max(0, (float) $meta['paid_amount']), 2);
+            }
+
             $refundedMeta = round((float) ($meta['refund_amount'] ?? 0), 2);
             // After a recorded refund, `amount` is the kept portion; restore original collected.
             if ($this->refundSent() || ($this->status === 'refunded' && $refundedMeta > 0)) {
                 return round(max(0, (float) $this->amount + $refundedMeta), 2);
             }
 
-            return round(max(0, (float) $this->amount), 2);
-        }
-
-        // Declined online payment that still has a guest receipt — money may have arrived.
-        if ($this->status === 'failed' && ($this->proof_path || $this->guestReference())) {
             return round(max(0, (float) $this->amount), 2);
         }
 
@@ -375,17 +369,23 @@ class Payment extends Model
     /** Money already returned to the guest (completed refund only). */
     public function amountRefunded(): float
     {
-        $sent = $this->refundSent();
-        if ($sent) {
-            return round(max(0, (float) ($sent['amount'] ?? 0)), 2);
+        $centavos = 0;
+        foreach ($this->refundHistory() as $refund) {
+            $centavos += (int) round(max(0, (float) ($refund['amount'] ?? 0)) * 100);
         }
 
-        if ($this->status === 'refunded' && empty($this->metadata['refund_sent'])) {
-            // Settled as fully refundable but not yet marked sent — nothing returned yet.
-            return 0.0;
+        return $centavos / 100;
+    }
+
+    public function refundHistory(): array
+    {
+        if (isset($this->metadata['refund_history'])) {
+            return $this->metadata['refund_history'];
         }
 
-        return 0.0;
+        $legacy = $this->refundSent();
+
+        return $legacy ? [$legacy] : [];
     }
 
     /** Remaining amount that can still be refunded: collected − already refunded. */
@@ -404,8 +404,7 @@ class Payment extends Model
      * Where this payment stands on refunds:
      *  - 'sent'      the resort recorded returning money to the guest,
      *  - 'due'       the booking was cancelled and the policy owes the guest money,
-     *  - 'available' the guest may have paid (declined with a receipt, or a cancelled stay
-     *                the policy keeps), so staff can still return money if they choose,
+     *  - 'available' the payment has verified collections and may be refunded by staff,
      *  - null        nothing to refund (including unpaid cash on arrival).
      */
     public function refundState(): ?string

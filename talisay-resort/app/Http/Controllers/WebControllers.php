@@ -1473,6 +1473,7 @@ class WebControllers extends Controller
         $data = $request->validate([
             'decision' => 'required|in:approved,rejected',
             'note' => 'nullable|string|max:300',
+            'qualifying_amount_centavos' => 'nullable|integer|min:1',
         ]);
 
         if ($data['decision'] === 'rejected' && trim((string) ($data['note'] ?? '')) === '') {
@@ -1484,10 +1485,17 @@ class WebControllers extends Controller
                 $claim,
                 $data['decision'],
                 $data['note'] ?? null,
-                $request->user()
+                $request->user(),
+                isset($data['qualifying_amount_centavos']) ? (int) $data['qualifying_amount_centavos'] : null
             );
         } catch (InvalidBookingTransitionException | BookingConflictException $e) {
-            return back()->with('error', $e->getMessage());
+            return $request->expectsJson()
+                ? response()->json(['message' => $e->getMessage(), 'errors' => ['qualifying_amount_centavos' => [$e->getMessage()]]], 422)
+                : back()->with('error', $e->getMessage());
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json($fresh->financialSummary());
         }
 
         $msg = $data['decision'] === 'approved'
@@ -2425,7 +2433,7 @@ class WebControllers extends Controller
         }
         $payment = app(\App\Services\XenditService::class)->syncQuietly($payment);
         $payment->load(['booking.user', 'booking.accommodationUnit', 'booking.activities', 'booking.discountClaims']);
-        return view('payments.show', compact('payment'));
+        return view('payments.show', compact('payment') + ($payment->booking?->financialSummary() ?? []));
     }
 
     public function approvePayment(Payment $payment)
@@ -3006,7 +3014,7 @@ class WebControllers extends Controller
             $query->where(function ($q) use ($term) {
                 $q->where('comment', 'like', $term)
                     ->orWhereHas('user', fn($u) => $u->where('name', 'like', $term))
-                    ->orWhereHas('booking', fn($b) => $b->where('reference_no', 'like', $term)->orWhere('guest_name', 'like', $term));
+                    ->orWhereHas('booking', fn ($b) => $b->where('reference_no', 'like', $term)->orWhere('guest_name_manual', 'like', $term));
             });
         }
 

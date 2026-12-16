@@ -547,6 +547,23 @@ class Booking extends Model
         return $requiresId;
     }
 
+    public function latestCancellationRequest()
+    {
+        return $this->hasOne(CancellationRequest::class)->latestOfMany();
+    }
+
+    public function cancellationRequest(): ?CancellationRequest
+    {
+        $lead = $this->isGroupLead() ? $this : $this->groupSiblings()->first();
+
+        return $lead->latestCancellationRequest()->first();
+    }
+
+    public function financialSummary(bool $group = true): array
+    {
+        return app(\App\Services\Pricing\BookingFinancials::class)->forBooking($this, $group);
+    }
+
     /** Money the resort has actually received for this booking. */
     public function amountReceived(): float
     {
@@ -562,7 +579,7 @@ class Booking extends Model
             return 0.0;
         }
 
-        return max(0.0, round((float) $this->total_amount - $this->amountReceived(), 2));
+        return $this->financialSummary(false)['financials']['remaining_balance_centavos'] / 100;
     }
 
     public function scopeListStage($query, string $stage)
@@ -1061,7 +1078,11 @@ class Booking extends Model
 
     public function groupBalanceDue(): float
     {
-        return round((float) $this->groupSiblings()->sum(fn (self $b) => $b->balanceDue()), 2);
+        if (! in_array($this->status, [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED], true)) {
+            return 0.0;
+        }
+
+        return $this->financialSummary()['financials']['remaining_balance_centavos'] / 100;
     }
 
     public static function generateReferenceNo(string $prefix = 'TBR'): string
@@ -1098,7 +1119,7 @@ class Booking extends Model
      * @param int|null $excludeBookingId
      * @return Booking|null
      */
-    public static function getConflictingBooking($unitId, $checkInDate, $checkOutDate, $excludeBookingId = null, ?string $hourStart = null, ?int $hours = null): ?self
+    public static function getConflictingBooking($unitId, $checkInDate, $checkOutDate, $excludeBookingId = null, ?string $hourStart = null, ?int $hours = null, bool $locked = false): ?self
     {
         $cin = \Carbon\Carbon::parse($checkInDate)->format('Y-m-d');
         $cout = \Carbon\Carbon::parse($checkOutDate)->format('Y-m-d');
@@ -1109,7 +1130,8 @@ class Booking extends Model
         $query = self::whereIn('status', self::ACTIVE_STATUSES)
             ->where(function ($q) use ($unitId) {
                 $q->where('accommodation_unit_id', $unitId)
-                  ->orWhere('booking_type', 'special_resort');
+                  ->orWhere('booking_type', 'special_resort')
+                  ->orWhereHas('allocations', fn ($allocations) => $allocations->where('accommodation_unit_id', $unitId)->where('status', 'active'));
             })
             ->where(function ($q) use ($cin, $cout) {
                 $q->where(function ($inner) use ($cin, $cout) {
@@ -1124,7 +1146,10 @@ class Booking extends Model
             });
 
         if ($excludeBookingId) {
-            $query->where('id', '!=', $excludeBookingId);
+            $query->whereKeyNot($excludeBookingId);
+        }
+        if ($locked) {
+            $query->lockForUpdate();
         }
 
         if ($hourStart) {
@@ -1147,10 +1172,12 @@ class Booking extends Model
         ])->get()->first(function (self $existing) use ($unitId, $cin, $requestedStart, $requestedEnd, $hourStart, $cout, $checkOutAt) {
             $allocs = $existing->allocations;
             if ($allocs && $allocs->isNotEmpty() && ! $existing->isSpecialResort()) {
-                return $allocs->contains(function ($allocation) use ($unitId, $cin, $cout) {
+                return $allocs->contains(function ($allocation) use ($unitId, $requestedStart, $requestedEnd, $hourStart, $checkOutAt) {
+                    $start = $allocation->start_date->copy()->startOfDay();
+                    $end = $hourStart ? $checkOutAt($allocation->end_date->toDateString()) : $allocation->end_date->copy()->startOfDay();
+
                     return (int) $allocation->accommodation_unit_id === (int) $unitId
-                        && $allocation->start_date->format('Y-m-d') < $cout
-                        && $allocation->end_date->format('Y-m-d') > $cin;
+                        && $start->lt($requestedEnd) && $end->gt($requestedStart);
                 });
             }
 
@@ -1273,6 +1300,7 @@ class Booking extends Model
             ->orderBy('extension_start')
             ->get()
             ->map(fn (BookingExtension $ext) => [
+                'booking_id' => (int) $ext->booking_id,
                 'check_in'  => $ext->extension_start->format('Y-m-d'),
                 'check_out' => $ext->extension_end->format('Y-m-d'),
                 'ref'       => $ext->booking?->reference_no,
@@ -1308,6 +1336,13 @@ class Booking extends Model
      *
      * @return array<int, array{check_in: string, check_out: string}>
      */
+    public static function publicCalendarRanges(array $ranges, array $excludeIds = []): array
+    {
+        $ranges = array_filter($ranges, fn (array $range) => ! in_array($range['booking_id'] ?? null, $excludeIds, true));
+
+        return array_values(array_map(fn (array $range) => \Illuminate\Support\Arr::except($range, ['booking_id', 'ref', 'reference_no']), $ranges));
+    }
+
     public static function fullResortRanges(): array
     {
         return self::whereIn('status', self::ACTIVE_STATUSES)

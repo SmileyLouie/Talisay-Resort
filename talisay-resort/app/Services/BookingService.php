@@ -24,6 +24,8 @@ use App\Models\ResortActivity;
 use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\Finance\CashFlowService;
+use App\Services\Pricing\BookingFinancials;
+use App\Services\Pricing\DiscountClaimPricing;
 use App\Services\Pricing\PriceBreakdownService;
 use App\Support\BookingRules;
 use App\Support\Pricing\PriceBreakdown;
@@ -290,7 +292,7 @@ class BookingService
             if ($resolvedClaims !== [] && BookingDiscountClaim::ready()) {
                 foreach ($resolvedClaims as $rc) {
                     $dm = $rc['model'];
-                    $approveNow = $isManualBooking && ! empty($rc['verified_in_person']);
+                    $approveNow = $isManualBooking && $guests === 1 && ! empty($rc['verified_in_person']);
                     if ($approveNow) {
                         $hasImmediateApprovedClaims = true;
                     }
@@ -479,10 +481,21 @@ class BookingService
             $adults = max(1, (int) ($data['guests_count'] ?? 1));
             $children = 0;
         }
-        $parties = self::splitParty($units, $adults, $children);
+        $manifest = collect($data['guest_manifest'] ?? []);
+        $explicitAssignments = $manifest->contains(fn (array $guest) => ! empty($guest['assigned_unit_id']));
+        $rosters = $explicitAssignments
+            ? $this->assignedGuestRosters($units, $manifest->all(), $adults, $children)
+            : [];
+        $parties = $explicitAssignments
+            ? array_map(fn ($guests) => [
+                collect($guests)->where('guest_category', \App\Models\BookingGuest::CATEGORY_ADULT)->count(),
+                collect($guests)->where('guest_category', '!=', \App\Models\BookingGuest::CATEGORY_ADULT)->count(),
+            ], $rosters)
+            : self::splitParty($units, $adults, $children);
         $note = trim((string) ($data['special_requests'] ?? ''));
 
-        $bookings = DB::transaction(function () use ($units, $parties, $data, $note, $adults, $children) {
+        $bookings = DB::transaction(function () use ($units, $parties, $data, $note, $adults, $children, $rosters) {
+            AccommodationUnit::whereKey(collect($units)->pluck('id')->all())->orderBy('id')->lockForUpdate()->get();
             $perUnitOverrides = [];
             $perUnitDiscountMeta = [];
             $perUnitClaims = [];
@@ -504,6 +517,15 @@ class BookingService
                 }
                 foreach ($groupClaimsInput as $cIdx => $claimRow) {
                     $targetUnitIdx = $cIdx % count($units);
+                    if ($rosters !== []) {
+                        $guestIndex = (int) ($claimRow['guest_index'] ?? 0);
+                        $targetUnitIdx = collect($rosters)->search(fn (array $guests) => collect($guests)->contains(
+                            fn (array $guest) => $guest['guest_index'] === $guestIndex
+                        ), true);
+                        if ($targetUnitIdx === false) {
+                            throw new BookingConflictException('Attach each discount claim to the guest who qualifies.');
+                        }
+                    }
                     $perUnitClaims[$targetUnitIdx][] = $claimRow;
                 }
                 foreach ($units as $idx => $u) {
@@ -683,7 +705,7 @@ class BookingService
                     'children' => $c,
                     'activity_ids' => $i === 0 ? ($data['activity_ids'] ?? []) : [],
                     'activity_people' => $i === 0 ? ($data['activity_people'] ?? []) : [],
-                    'guest_manifest' => $i === 0 ? ($data['guest_manifest'] ?? []) : [],
+                    'guest_manifest' => $rosters[$i] ?? ($i === 0 ? ($data['guest_manifest'] ?? []) : []),
                     'special_requests' => mb_substr(trim('Party: '.$party.'. '.$note), 0, 1000),
                 ]);
                 if (array_key_exists($i, $perUnitCustomDown)) {
@@ -774,6 +796,59 @@ class BookingService
      *
      * @throws BookingConflictException
      */
+    private function assignedGuestRosters(array $units, array $guests, int $adults, int $children): array
+    {
+        if (count($guests) !== $adults + $children) {
+            throw new BookingConflictException('Enter a guest for every person in the declared party.');
+        }
+
+        $byUnit = collect($guests)->groupBy('assigned_unit_id');
+        $unitIds = collect($units)->pluck('id');
+        if ($byUnit->keys()->diff($unitIds)->isNotEmpty()) {
+            throw new BookingConflictException('Assign every guest to a selected accommodation.');
+        }
+
+        $knownChildren = collect($guests)->filter(fn (array $guest) => isset($guest['age']) && $guest['age'] < 18)->count();
+        $unassignedChildren = $children - $knownChildren;
+        $rosters = [];
+        foreach ($units as $unit) {
+            $roster = $byUnit->get($unit->id, collect())->all();
+            $hasAdult = collect($roster)->contains(fn (array $guest) => ($guest['age'] ?? 0) >= 18);
+            foreach ($roster as &$guest) {
+                if (! isset($guest['age']) && ! $hasAdult) {
+                    $guest['guest_category'] = \App\Models\BookingGuest::CATEGORY_ADULT;
+                    $guest['keep_adult_assignment'] = true;
+                    $hasAdult = true;
+                }
+            }
+            unset($guest);
+            if (! $hasAdult) {
+                throw new BookingConflictException("Assign at least one adult to {$unit->unit_number}.");
+            }
+            $rosters[] = $roster;
+        }
+
+        foreach ($rosters as $i => &$roster) {
+            foreach ($roster as &$guest) {
+                if ($unassignedChildren > 0 && ! isset($guest['age']) && empty($guest['keep_adult_assignment']) && empty($guest['discount_id'])) {
+                    $guest['guest_category'] = \App\Models\BookingGuest::CATEGORY_CHILD;
+                    $unassignedChildren--;
+                }
+            }
+            unset($guest);
+            $adultCount = collect($roster)->where('guest_category', \App\Models\BookingGuest::CATEGORY_ADULT)->count();
+            if ($problem = $units[$i]->partyProblem($adultCount, count($roster) - $adultCount, array_column($roster, 'age'))) {
+                throw new BookingConflictException($problem);
+            }
+        }
+        unset($roster);
+        if ($unassignedChildren !== 0) {
+            throw new BookingConflictException('The guest ages and accommodation assignments must match the declared party.');
+        }
+
+        return $rosters;
+    }
+
     public static function splitParty(array $units, int $adults, int $children): array
     {
         $count = count($units);
@@ -1063,6 +1138,10 @@ class BookingService
         ]);
 
         $fresh = $booking->fresh(['payment', 'accommodationUnit', 'user']);
+        $fresh->update(['policy_snapshot' => array_replace($fresh->policy_snapshot ?? [], [
+            'cancellation_settlement_centavos' => BookingFinancials::centavos($previewBefore['kept']),
+            'cancellation_fee_snapshot' => $previewBefore['fee_snapshot'] ?? null,
+        ])]);
         $fresh->syncDerivedStatuses(true);
 
         if (RefundRequest::ready() && ($previewBefore['paid'] ?? 0) > 0 && (($previewBefore['refund'] ?? 0) > 0 || ! empty($refundPayout['request_force_majeure']))) {
@@ -1129,25 +1208,14 @@ class BookingService
      */
     public function previewCancellation(Booking $booking, bool $groupScope = true): array
     {
-        $payment = $booking->payment()->first();
-        // Policy refunds only apply to verified successful collections — not declined / pending invoices.
-        if ($groupScope && $payment && $booking->isGroupLead() && $payment->groupPayments()->isNotEmpty()) {
-            $paid = 0.0;
-            foreach (collect([$payment])->concat($payment->groupPayments()) as $gp) {
-                if (in_array($gp->status, ['success', 'refunded'], true)) {
-                    $paid += $gp->amountCollected();
-                }
-            }
-            $paid = round($paid, 2);
-        } else {
-            $paid = ($payment && in_array($payment->status, ['success', 'refunded'], true))
-                ? $payment->amountCollected()
-                : 0.0;
-        }
-        $start = $booking->stayWindow()[0];
-        $hoursUntil = ($start->getTimestamp() - now()->getTimestamp()) / 3600;
+        $group = $groupScope && $booking->isGroupLead();
+        $ids = app(BookingFinancials::class)->fundedBookingIds($booking, $group);
+        $payments = Payment::whereIn('booking_id', $ids)->get();
+        $paid = $payments->sum(fn (Payment $item) => BookingFinancials::centavos($item->amountCollected())) / 100.0;
+        $completed = $payments->sum(fn (Payment $item) => BookingFinancials::centavos($item->amountRefunded())) / 100.0;
+        $net = max(0, round($paid - $completed, 2));
 
-        if (! $payment || $paid <= 0) {
+        if ($paid <= 0) {
             return [
                 'paid' => 0.0,
                 'percent' => 0,
@@ -1163,7 +1231,7 @@ class BookingService
                 'paid' => $paid,
                 'percent' => 0,
                 'refund' => 0.0,
-                'kept' => $paid,
+                'kept' => $net,
                 'rule' => 'none',
                 'processing_fee' => 0.0,
                 'message' => 'Previously rescheduled bookings are non-refundable under resort policy. The ₱' . number_format($paid, 2) . ' payment is retained by the resort.',
@@ -1177,8 +1245,17 @@ class BookingService
         $grossRefund = round($paid * $percent / 100, 2);
         $feePct = ResortPolicy::refundAdminFeePercent();
         $processingFee = ($grossRefund > 0 && $feePct > 0) ? round($grossRefund * ($feePct / 100), 2) : 0.0;
-        $refund = max(0.0, round($grossRefund - $processingFee, 2));
-        $kept = round($paid - $refund, 2);
+        $chargedItems = $group ? $booking->groupSiblings() : collect([$booking]);
+        $nonFeeBasis = $chargedItems->sum(function (Booking $item): int {
+            [$grossAccommodation] = app(DiscountClaimPricing::class)->chargeBases($item);
+
+            return max(0, $grossAccommodation - BookingFinancials::centavos($item->discount_amount));
+        });
+        $quotedFee = ResortPolicy::feeCentavos('cancellation', $nonFeeBasis);
+        $refundableBeforeFee = max(0, BookingFinancials::centavos(round($grossRefund - $processingFee - $completed, 2)));
+        $cancellationFee = min($quotedFee, $refundableBeforeFee) / 100;
+        $refund = max(0.0, round($grossRefund - $processingFee - $completed - $cancellationFee, 2));
+        $kept = round(max(0, $net - $refund), 2);
 
         if ($percent >= 100) {
             $message = $processingFee > 0
@@ -1192,6 +1269,12 @@ class BookingService
 
         return compact('paid', 'percent', 'refund', 'kept', 'rule') + [
             'processing_fee' => $processingFee,
+            'cancellation_fee' => $cancellationFee,
+            'fee_snapshot' => [
+                'type' => 'cancellation', 'rate' => ResortPolicy::feePercent('cancellation'),
+                'basis_centavos' => $nonFeeBasis, 'quoted_centavos' => $quotedFee,
+                'amount_centavos' => BookingFinancials::centavos($cancellationFee),
+            ],
             'message' => $message,
         ];
     }
@@ -1233,37 +1316,11 @@ class BookingService
         $metadata['refund_amount'] = $preview['refund'];
         $metadata['kept_amount'] = $preview['kept'];
         $metadata['refund_rule'] = $preview['rule'];
-        $metadata['refunded_at'] = now()->toIso8601String();
-
-        $declinedWithProof = $payment->status === 'failed'
-            && ($payment->proof_path || $payment->guestReference());
-
-        if ($preview['rule'] === 'unpaid') {
-            // Never invent collection from the invoice. Declined online proofs keep their
-            // claimed amount so staff can still record a discretionary refund if money arrived.
-            if ($declinedWithProof) {
-                $metadata['paid_amount'] = round((float) $payment->amount, 2);
-            } else {
-                $metadata['paid_amount'] = 0;
-                $metadata['amount_collected'] = 0;
-            }
-        } else {
-            // Never invent a paid amount from the invoice total when nothing was collected.
-            $metadata['paid_amount'] = round((float) $preview['paid'], 2);
-            $metadata['amount_collected'] = round((float) $preview['paid'], 2);
-        }
+        $metadata['amount_collected'] = $payment->amountCollected();
 
         $changes = ['metadata' => $metadata];
-
-        if ($preview['rule'] === 'unpaid') {
-            if (in_array($payment->status, ['pending', 'success'], true) && $preview['paid'] <= 0) {
-                $changes['status'] = 'failed';
-            }
-        } elseif ($preview['percent'] >= 100 && $preview['refund'] > 0) {
-            $changes['status'] = 'refunded';
-            $changes['amount'] = $preview['paid'];
-        } elseif ($preview['refund'] > 0) {
-            $changes['amount'] = $preview['kept'];
+        if ($payment->status === 'pending' && $metadata['amount_collected'] <= 0) {
+            $changes['status'] = 'failed';
         }
 
         $payment->update($changes);
@@ -1278,7 +1335,6 @@ class BookingService
             return;
         }
 
-        $paid = $metadata['paid_amount'] ?? $payment->amount;
         unset(
             $metadata['payment_status_before_cancel'],
             $metadata['paid_amount'],
@@ -1291,7 +1347,6 @@ class BookingService
 
         $payment->update([
             'status' => $previous,
-            'amount' => $paid,
             'metadata' => $metadata,
         ]);
     }
@@ -1694,6 +1749,11 @@ class BookingService
         $needsRecalc = $datesChanged || $unitChanged || $timeChanged || $activitiesChanged;
 
         DB::transaction(function () use ($booking, $oldUnit, $unit, $guests, $hasParty, $adults, $children, $checkIn, $checkOut, $nights, $datesChanged, $unitChanged, $timeChanged, $activitiesChanged, $syncActivities, $activityIds, $activityQtys, $keepCustomIds, $newCustomTitle, $newCustomPrice, $newCustomQty, $extraHours, $effOut, $hourStart, $hourlyHours, $needsRecalc, $oldDates, $data) {
+            $locked = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if ($locked->status !== $booking->status || $locked->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation has a pending cancellation or is no longer available to change.');
+            }
+
             if ($datesChanged || $unitChanged || ($booking->isHourly() && $timeChanged)) {
                 AccommodationUnit::whereKey($unit->id)->lockForUpdate()->first();
                 $this->assertUnitAvailable(
@@ -2104,6 +2164,11 @@ class BookingService
         $oldDates = $booking->occupiedDates();
 
         DB::transaction(function () use ($booking, $unit, $newIn, $newOut, $newNights, $newSubtotal, $newTaxable, $newTax, $newAmount, $priceDiff, $notes, $oldDates) {
+            $locked = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if ($locked->status !== $booking->status || $locked->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation has a pending cancellation or is no longer available to change.');
+            }
+
             AccommodationUnit::whereKey($unit->id)->lockForUpdate()->first();
             $this->assertUnitAvailable($unit, $newIn, $newOut, $booking->id);
             $this->assertDailyCapacity($newIn, $newOut, (int) $booking->guests_count, $booking->id);
@@ -2278,6 +2343,11 @@ class BookingService
 
         $downgradeRefund = 0.0;
         DB::transaction(function () use ($booking, $newUnit, $newAmount, $priceDiff, $notes, $unitChanged, $replaceActivities, $addons, $isMidStayUpgrade, &$downgradeRefund) {
+            $locked = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if ($locked->status !== $booking->status || $locked->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation has a pending cancellation or is no longer available to change.');
+            }
+
             if ($unitChanged) {
                 AccommodationUnit::whereKey($newUnit->id)->lockForUpdate()->first();
                 $this->assertUnitAvailable($newUnit, $booking->checkInDate(), $booking->checkOutDate(), $booking->id);
@@ -2911,6 +2981,10 @@ class BookingService
 
     public function approvePayment(Payment $payment): Payment
     {
+        if (! empty($payment->metadata['booking_change_quote_id'])) {
+            return app(BookingChangeService::class)->verifyDeposit($payment);
+        }
+
         if ($payment->status !== 'pending') {
             throw new InvalidBookingTransitionException('Payment is not in pending status.');
         }
@@ -3425,15 +3499,18 @@ class BookingService
             && $payment->booking?->status === Booking::STATUS_PENDING;
 
         DB::transaction(function () use ($payment, $askAgain, $reason) {
-            $changes = ['status' => 'failed'];
+            $payment = Payment::query()->lockForUpdate()->findOrFail($payment->id);
+            $meta = $payment->metadata ?? [];
+            $collected = $payment->amountCollected();
+            if ($collected > 0) {
+                $meta['amount_collected'] = $collected;
+            }
             if ($askAgain) {
-                $meta = $payment->metadata ?? [];
                 $meta['proof_status'] = 'rejected';
                 $meta['proof_rejected_reason'] = $reason ?: null;
                 $meta['proof_rejected_at'] = now()->toIso8601String();
-                $changes['metadata'] = $meta;
             }
-            $payment->update($changes);
+            $payment->update(['status' => 'failed', 'metadata' => $meta]);
             AuditLog::log('payment_rejected', $payment);
 
             $booking = $payment->booking;
@@ -3478,6 +3555,9 @@ class BookingService
         DB::transaction(function () use ($payment, $siblings, $amount, $reference, $note, $by, $proofPath) {
             $lead = Payment::whereKey($payment->id)->lockForUpdate()->first();
             app(RefundEligibilityService::class)->assertCanRefund($lead, $amount, $by);
+            if (filled($reference) && ! app(\App\Services\Finance\RefundPayoutReference::class)->claim($lead->gateway, $reference)) {
+                throw new InvalidBookingTransitionException('This payout reference has already been recorded.');
+            }
 
             $allPayments = $siblings->isNotEmpty()
                 ? collect([$lead])->concat(Payment::whereIn('id', $siblings->pluck('id')->all())->lockForUpdate()->orderBy('id')->get())
@@ -4011,7 +4091,7 @@ class BookingService
      * Admin / staff verifies a single per-guest discount claim (e.g., Grandma Senior ID or Student ID)
      * and recalculates the booking's total approved discount, VAT, and remaining payment balance.
      */
-    public function verifyDiscountClaim(BookingDiscountClaim $claim, string $decision, ?string $note = null, ?User $by = null): Booking
+    public function verifyDiscountClaim(BookingDiscountClaim $claim, string $decision, ?string $note = null, ?User $by = null, ?int $qualifyingAmount = null): Booking
     {
         if (! in_array($decision, [BookingDiscountClaim::STATUS_APPROVED, BookingDiscountClaim::STATUS_REJECTED], true)) {
             throw new InvalidBookingTransitionException('Discount claim decision must be approved or rejected.');
@@ -4019,8 +4099,17 @@ class BookingService
 
         $booking = $claim->booking()->firstOrFail();
 
-        DB::transaction(function () use ($claim, $booking, $decision, $note, $by) {
+        DB::transaction(function () use ($claim, $booking, $decision, $note, $by, $qualifyingAmount) {
+            $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            $claim = BookingDiscountClaim::query()->lockForUpdate()->findOrFail($claim->id);
+            if (! $booking->isActive() || $booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation is unavailable for discount review.');
+            }
+            $basis = $decision === BookingDiscountClaim::STATUS_APPROVED
+                ? app(DiscountClaimPricing::class)->basis($booking, $claim, $qualifyingAmount, $note)
+                : null;
             $claim->update([
+                'verification_basis' => $basis,
                 'status'           => $decision,
                 'verified_by'      => $by?->id,
                 'verified_at'      => now(),
@@ -4037,7 +4126,7 @@ class BookingService
                     'claim_id'        => $claim->id,
                     'discount_name'   => $claim->discount_name,
                     'holder_name'     => $claim->holder_name,
-                    'id_number'       => $claim->id_number,
+                    'verification_basis' => $claim->verification_basis,
                     'computed_amount' => (float) $claim->fresh()->computed_amount,
                     'booking_total'   => (float) $booking->fresh()->total_amount,
                     'by'              => $by?->name,
@@ -4073,12 +4162,17 @@ class BookingService
     public function approveAllDiscountClaims(Booking $booking, ?User $by = null): Booking
     {
         DB::transaction(function () use ($booking, $by) {
+            $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            if (! $booking->isActive() || $booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+                throw new InvalidBookingTransitionException('This reservation is unavailable for discount review.');
+            }
             $pending = $booking->discountClaims()
                 ->where('status', BookingDiscountClaim::STATUS_PENDING)
                 ->get();
 
             foreach ($pending as $claim) {
                 $claim->update([
+                    'verification_basis' => app(DiscountClaimPricing::class)->basis($booking, $claim, null, null),
                     'status'           => BookingDiscountClaim::STATUS_APPROVED,
                     'verified_by'      => $by?->id,
                     'verified_at'      => now(),
@@ -4126,68 +4220,34 @@ class BookingService
             return;
         }
 
-        $unit = $booking->accommodationUnit;
-        $actSub = round((float) $booking->activities->sum(fn ($a) => $a->lineTotal()), 2);
-        if ($booking->isSpecialResort()) {
-            $accommSub = round($this->exclusiveNightlyRate() * max(1, (int) ($booking->nights_count ?: 1)), 2);
-        } elseif ($booking->isHourly()) {
-            $accommSub = round((float) ($unit?->hourlyRate() ?? 0) * max(1, (int) ($booking->hours_count ?: 1)), 2);
-        } else {
-            $accommSub = round((float) ($unit?->price_per_night ?? 0) * max(1, (int) ($booking->nights_count ?: 1)), 2);
-        }
-        $extraGuestLineTotal = round((float) $booking->priceBreakdownLines()->where('line_key', 'extra_guests')->sum('line_total'), 2);
-        if ($extraGuestLineTotal > 0) {
-            $accommSub = round($accommSub + $extraGuestLineTotal, 2);
-        }
-        $grossSub = round($accommSub + $actSub, 2);
-        if ($grossSub <= 0) {
-            $grossSub = round((float) $booking->total_amount + (float) ($booking->discount_amount ?? 0), 2);
-        }
+        $pricing = app(DiscountClaimPricing::class);
+        [$stay, $activities] = $pricing->chargeBases($booking);
+        $historicFees = ((int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+            + (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0)) / 100;
+        $snapshot = $booking->policy_snapshot ?? [];
+        $promotion = (int) ($snapshot['commercial_discount_centavos'] ?? max(0,
+            BookingFinancials::centavos($booking->discount_amount)
+                - $claims->sum(fn (BookingDiscountClaim $claim) => BookingFinancials::centavos($claim->computed_amount))));
+        $snapshot['commercial_discount_centavos'] = $promotion;
 
-        $unitType = (string) ($unit?->unit_type ?? 'room');
-        $totalGuests = max(1, (int) ($booking->guests_count ?: 1));
-        $isMixedSharedRoom = $claims->count() > 1;
-
-        $totalDiscount = 0.0;
-        $approvedLabels = [];
-        $pendingCount = 0;
-        $approvedCount = 0;
-
+        foreach ($claims->where('status', BookingDiscountClaim::STATUS_APPROVED) as $claim) {
+            if ($claim->verification_basis === null && (int) $booking->guests_count === 1 && (float) $claim->computed_amount === 0.0) {
+                $claim->update(['verification_basis' => $pricing->basis($booking, $claim, null, null)]);
+            }
+        }
+        $approval = $pricing->benefits($booking, $claims, $promotion, $stay, $activities);
+        $labels = [];
         foreach ($claims as $claim) {
-            if ($claim->status === BookingDiscountClaim::STATUS_PENDING) {
-                $pendingCount++;
-                if ((float) $claim->computed_amount !== 0.0) {
-                    $claim->update(['computed_amount' => 0]);
-                }
-                continue;
+            $computed = ($approval['chosen'][$claim->id] ?? 0) / 100;
+            if ($computed !== (float) $claim->computed_amount) {
+                $claim->update(['computed_amount' => $computed]);
             }
-            if ($claim->status !== BookingDiscountClaim::STATUS_APPROVED) {
-                if ((float) $claim->computed_amount !== 0.0) {
-                    $claim->update(['computed_amount' => 0]);
-                }
-                continue;
+            if ($computed > 0) {
+                $labels[] = $claim->discount_name.' ('.$claim->formattedValue().')';
             }
-
-            $approvedCount++;
-            $eligibleSub = $booking->isSpecialResort()
-                ? $grossSub
-                : match ($claim->discount_applies_to) {
-                    'room'     => $unitType === 'room' ? $accommSub : 0.0,
-                    'cottage'  => $unitType === 'cottage' ? $accommSub : 0.0,
-                    'activity' => $actSub,
-                    default    => $grossSub,
-                };
-
-            $amt = $claim->computeClaimAmount($eligibleSub, $totalGuests, $isMixedSharedRoom, $unitType);
-            $claim->update(['computed_amount' => $amt]);
-            $totalDiscount = round($totalDiscount + $amt, 2);
-
-            $lbl = $claim->discount_name.' ('.$claim->formattedValue().')';
-            $approvedLabels[$lbl] = ($approvedLabels[$lbl] ?? 0) + 1;
         }
-
-        $totalDiscount = min($grossSub, round($totalDiscount, 2));
-        $netBase = max(0.0, round($grossSub - $totalDiscount, 2));
+        $totalDiscount = $approval['total'] / 100;
+        $netBase = max(0, $stay + $activities - $approval['total']) / 100;
         $taxRate = (float) ($booking->tax_rate_applied ?? 0);
         $taxMethod = (string) ($booking->tax_pricing_method ?? 'inclusive');
         if ($taxRate > 0 && $taxMethod === 'exclusive') {
@@ -4204,20 +4264,14 @@ class BookingService
             $newTax = 0.0;
         }
 
-        $overallStatus = $pendingCount > 0
+        $newTotal = round($newTotal + $historicFees, 2);
+        $overallStatus = $claims->contains('status', BookingDiscountClaim::STATUS_PENDING)
             ? 'pending'
-            : ($approvedCount > 0 ? 'approved' : 'rejected');
-
-        $labelSummary = $booking->discount_label;
-        if ($approvedLabels !== []) {
-            $parts = [];
-            foreach ($approvedLabels as $lbl => $cnt) {
-                $parts[] = $cnt > 1 ? "{$cnt}× {$lbl}" : $lbl;
-            }
-            $labelSummary = implode(' + ', $parts);
-        }
+            : ($claims->contains('status', BookingDiscountClaim::STATUS_APPROVED) ? 'approved' : 'rejected');
+        $labelSummary = $labels === [] ? $booking->discount_label : implode(' + ', $labels);
 
         $booking->update([
+            'policy_snapshot' => $snapshot,
             'discount_verification_status' => $overallStatus,
             'discount_amount'              => $totalDiscount,
             'discount_label'               => $labelSummary,
@@ -4244,11 +4298,7 @@ class BookingService
                 $payChanges['metadata'] = $meta;
             } else {
                 $meta['balance'] = max(0.0, round($newTotal - $collected, 2));
-                if ($collected > $newTotal) {
-                    $overpay = round($collected - $newTotal, 2);
-                    $meta['discount_overpayment_refund'] = $overpay;
-                    $meta['refund_amount'] = round((float) ($meta['refund_amount'] ?? 0) + $overpay, 2);
-                }
+                $meta['discount_overpayment_refund'] = max(0.0, round($collected - $pay->amountRefunded() - $newTotal, 2));
                 $payChanges['metadata'] = $meta;
             }
             $pay->update($payChanges);
@@ -4412,7 +4462,7 @@ class BookingService
             $reason = $unit->status_reason ? " ({$unit->status_reason})" : '';
             throw new BookingConflictException("{$unit->unit_number} is scheduled {$unit->statusLabel()} on {$range}{$reason}. Please choose another date or unit.");
         }
-        $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId, $hourStart, $hours);
+        $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId, $hourStart, $hours, DB::transactionLevel() > 0);
         if ($conflict) {
             throw new BookingConflictException($this->describeConflict($unit, $conflict), $conflict);
         }

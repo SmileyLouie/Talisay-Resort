@@ -92,12 +92,11 @@ class ManualBookingFullFlowTest extends TestCase
         $booking = Booking::with(['guests', 'discountClaims', 'payment'])->latest('id')->firstOrFail();
         $this->assertEquals(5, $booking->guests->count());
         $this->assertEquals(2, $booking->discountClaims->count());
-        $this->assertTrue($booking->discountClaims->every(fn ($c) => $c->status === 'approved'));
+        $this->assertTrue($booking->discountClaims->every(fn ($c) => $c->status === 'pending'));
 
-        // Proportional share for 5 guests on ₱3,500 cottage: ₱700/guest
-        // Senior 20% of ₱700 = ₱140; Student 10% of ₱700 = ₱70; Total discount = ₱210; Net total = ₱3,290
-        $this->assertEquals(210.00, round((float) $booking->discount_amount, 2));
-        $this->assertEquals(3290.00, round((float) $booking->total_amount, 2));
+        // The shared-accommodation deduction remains pending a documented basis.
+        $this->assertEquals(0.00, round((float) $booking->discount_amount, 2));
+        $this->assertEquals(3500.00, round((float) $booking->total_amount, 2));
 
         // Partial payment verification
         $pay = $booking->payment;
@@ -105,7 +104,7 @@ class ManualBookingFullFlowTest extends TestCase
         $this->assertEquals('success', $pay->status);
         $this->assertEquals(2000.00, round((float) $pay->amount, 2));
         $this->assertEquals(2000.00, round((float) $pay->amountCollected(), 2));
-        $this->assertEquals(1290.00, round((float) $booking->balanceDue(), 2));
+        $this->assertEquals(1500.00, round((float) $booking->balanceDue(), 2));
         $this->assertEquals(2500.00, round((float) ($pay->metadata['cash_tendered'] ?? 0), 2));
         $this->assertEquals(500.00, round((float) ($pay->metadata['cash_change'] ?? 0), 2));
 

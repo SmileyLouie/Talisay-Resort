@@ -134,7 +134,7 @@ class MobileIntegrationController extends Controller
         return response()->json($this->bookingPayload($booking->fresh(['payment'])), 201);
     }
 
-    public function cancelBooking(Request $request)
+    public function cancelBooking(Request $request, \App\Services\CancellationRequestService $cancellations)
     {
         $data = $request->validate([
             'external_id' => ['required', 'uuid'],
@@ -143,24 +143,20 @@ class MobileIntegrationController extends Controller
         ]);
 
         $booking = Booking::where('external_id', $data['external_id'])->first();
-        $user = User::where('external_id', $data['client_external_id'])->first();
-
-        if (!$booking || !$user || $booking->user_id !== $user->id) {
+        $user = User::where('external_id', $data['client_external_id'])->where('role', 'tourist')->first();
+        if (! $booking || ! $user || $booking->user_id !== $user->id) {
             return response()->json(['message' => 'Reservation was not found for this client.'], 404);
         }
 
-        if ($booking->status !== Booking::STATUS_CANCELLED) {
-            $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
-            if (! $check['allowed']) {
-                return response()->json(['message' => $check['reason'] ?? 'This reservation can no longer be cancelled.'], 422);
-            }
-            $booking = $this->bookings->cancel($booking, $data['reason'] ?? 'Cancelled from the mobile app.', 'booking_cancelled_mobile');
+        try {
+            $cancellation = $cancellations->submit($booking, $user, $data['reason'] ?? null, []);
+        } catch (\App\Exceptions\InvalidBookingTransitionException $e) {
+            return response()->json(['code' => 'action_unavailable', 'message' => $e->getMessage()], 409);
         }
 
-        $payload = $this->bookingPayload($booking->fresh(['payment']));
-        $payload['refund_note'] = $this->bookings->describeCancellation($booking);
-
-        return response()->json($payload);
+        return response()->json($this->bookingPayload($booking->fresh(['payment'])) + [
+            'cancellation_request' => $cancellation->payload(),
+        ], 202);
     }
 
     public function storeReview(Request $request)
@@ -302,6 +298,7 @@ class MobileIntegrationController extends Controller
             'total_amount' => $booking->total_amount,
             'payment_status' => $booking->payment?->status,
             'sync_status' => 'synced',
-        ];
+            'cancellation_request' => $booking->cancellationRequest()?->payload(),
+        ] + $booking->financialSummary();
     }
 }

@@ -13,6 +13,7 @@ class RefundRequest extends Model
 {
     public const STATUS_PENDING = 'pending';
     public const STATUS_APPROVED = 'approved';
+    public const STATUS_PROCESSING = 'processing';
     public const STATUS_REFUNDED = 'refunded';
     public const STATUS_REJECTED = 'rejected';
 
@@ -57,6 +58,8 @@ class RefundRequest extends Model
     {
         return [
             'paid_amount' => 'decimal:2',
+            'approved_amount' => 'decimal:2',
+            'completed_at' => 'datetime',
             'policy_percent' => 'integer',
             'processing_fee' => 'decimal:2',
             'refund_amount' => 'decimal:2',
@@ -133,6 +136,32 @@ class RefundRequest extends Model
         $catalog = ResortPolicy::refundMethodCatalog();
 
         return $catalog[$this->refund_method] ?? ucfirst(str_replace('_', ' ', (string) $this->refund_method));
+    }
+
+    public function financialPayload(): array
+    {
+        $eligible = \App\Services\Pricing\BookingFinancials::centavos($this->refund_amount);
+        $approved = $this->approved_amount === null
+            ? ($this->approved_at && in_array($this->status, [self::STATUS_APPROVED, self::STATUS_PROCESSING, self::STATUS_REFUNDED], true) ? $eligible : null)
+            : \App\Services\Pricing\BookingFinancials::centavos($this->approved_amount);
+        $completed = in_array($this->status, [self::STATUS_REFUNDED, 'completed'], true) ? ($approved ?? $eligible) : 0;
+
+        return [
+            'id' => $this->id,
+            'status' => match ($this->status) {
+                self::STATUS_PENDING => 'pending_review',
+                self::STATUS_REFUNDED => 'completed',
+                self::STATUS_REJECTED => 'declined',
+                default => $this->status,
+            },
+            'requested_amount_centavos' => \App\Services\Pricing\BookingFinancials::centavos($this->requested_amount ?? $this->refund_amount),
+            'eligible_amount_centavos' => $eligible,
+            'approved_amount_centavos' => $approved,
+            'refunded_amount_centavos' => $completed,
+            'outstanding_amount_centavos' => max(0, $eligible - $completed),
+            'decision_reason' => $this->status === self::STATUS_REJECTED ? $this->admin_notes : null,
+            'completed_at' => ($this->completed_at ?? $this->refunded_at)?->toIso8601String(),
+        ];
     }
 
     public function statusLabel(): string

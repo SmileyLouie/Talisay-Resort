@@ -38,6 +38,10 @@ class BookingExtensionService
      */
     public function assertEligible(Booking $booking): void
     {
+        if ($booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
+            throw new InvalidBookingTransitionException('This reservation has a pending cancellation request.');
+        }
+
         if (! BookingRules::extensionEnabled()) {
             throw new InvalidBookingTransitionException('Booking extensions are currently turned off by the resort.');
         }

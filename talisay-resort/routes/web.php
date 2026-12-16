@@ -139,6 +139,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings/{booking}/guests/{guest}/toggle-checkin', [WebBookingController::class, 'toggleGuestCheckIn'])->middleware('permission:bookings,check_in_out')->name('bookings.guests.toggle-checkin');
         Route::post('/bookings/{booking}/check-out', [WebBookingController::class, 'checkOut'])->middleware('permission:bookings,check_in_out')->name('bookings.check-out');
         Route::post('/bookings/{booking}/cancel', [WebBookingController::class, 'cancel'])->middleware('permission:bookings,cancel')->name('bookings.cancel');
+        Route::post('/bookings/{booking}/cancellation-requests/{cancellationRequest}/approve', [\App\Http\Controllers\WebCancellationRequestController::class, 'approve'])->middleware('permission:bookings,cancel')->name('bookings.cancellation-requests.approve');
+        Route::post('/bookings/{booking}/cancellation-requests/{cancellationRequest}/decline', [\App\Http\Controllers\WebCancellationRequestController::class, 'decline'])->middleware('permission:bookings,cancel')->name('bookings.cancellation-requests.decline');
         Route::post('/bookings/{booking}/discount-verify', [WebBookingController::class, 'verifyDiscount'])->middleware('permission:bookings,confirm')->name('bookings.discount-verify');
         Route::post('/bookings/{booking}/discount-claims/{claim}/verify', [WebBookingController::class, 'verifyDiscountClaim'])->middleware('permission:bookings,confirm')->name('bookings.discount-claim-verify');
         Route::post('/bookings/{booking}/discount-claims/approve-all', [WebBookingController::class, 'approveAllDiscountClaims'])->middleware('permission:bookings,confirm')->name('bookings.discount-claims-approve-all');
@@ -167,6 +169,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/refunds/{refundRequest}/approve', [\App\Http\Controllers\WebRefundController::class, 'approve'])->middleware('permission:payments,refund')->name('refunds.approve');
         Route::post('/refunds/{refundRequest}/mark-refunded', [\App\Http\Controllers\WebRefundController::class, 'markRefunded'])->middleware('permission:payments,refund')->name('refunds.mark-refunded');
         Route::post('/refunds/{refundRequest}/reject', [\App\Http\Controllers\WebRefundController::class, 'reject'])->middleware('permission:payments,refund')->name('refunds.reject');
+        Route::post('/refunds/{refundRequest}/reopen', [\App\Http\Controllers\WebRefundController::class, 'reopen'])->middleware('permission:payments,refund')->name('refunds.reopen');
         Route::post('/payments/{payment}/xendit-sync', [XenditController::class, 'sync'])->middleware(['permission:payments,view', 'throttle:30,1'])->name('payments.xendit-sync');
 
         // Reviews & Feedback Moderation
@@ -290,6 +293,9 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings', [WebTouristPortalController::class, 'storeBooking'])->name('bookings.store');
         Route::post('/bookings/special-resort', [WebTouristPortalController::class, 'storeSpecialResortBooking'])->name('bookings.special-resort');
         Route::get('/bookings/{booking}/receipt', [WebTouristPortalController::class, 'bookingReceipt'])->name('bookings.receipt');
+        Route::post('/bookings/{booking}/refund', \App\Http\Controllers\BookingOverpaymentController::class)->name('bookings.refund');
+        Route::get('/bookings/{booking}/actions', \App\Http\Controllers\BookingActionsController::class)->name('bookings.actions');
+        Route::post('/bookings/{booking}/modify/preview', [\App\Http\Controllers\BookingChangeController::class, 'preview'])->middleware('throttle:30,1')->name('bookings.modify.preview');
         Route::post('/bookings/{booking}/modify', [WebTouristPortalController::class, 'modifyBooking'])->name('bookings.modify');
         Route::get('/bookings/{booking}/modify-payment', [WebTouristPortalController::class, 'modifyPayment'])->name('bookings.modify-payment');
         Route::post('/bookings/{booking}/modify-payment', [WebTouristPortalController::class, 'confirmModifyPayment'])->middleware('throttle:30,1')->name('bookings.modify-payment.confirm');

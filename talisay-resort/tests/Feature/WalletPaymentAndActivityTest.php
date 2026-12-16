@@ -62,7 +62,7 @@ class WalletPaymentAndActivityTest extends TestCase
             'check_out_date' => '2026-12-06',
             'guests_count' => 2,
             'payment_method' => 'gcash',
-            'reference_number' => '1234 567 890123',
+            'reference_number' => '1234567890123',
             'proof_image' => UploadedFile::fake()->image('receipt.jpg'),
             'wizard' => '1',
             'agree_terms' => '1',
@@ -101,7 +101,7 @@ class WalletPaymentAndActivityTest extends TestCase
     {
         return $this->actingAs($this->guest)->post(route('tourist.payments.upload-proof', $payment), $extra + [
             'from' => 'page',
-            'reference_number' => '1234 567 890123',
+            'reference_number' => '1234567890123',
             'amount_sent' => (string) $payment->amount,
             'proof_image' => UploadedFile::fake()->image('receipt.jpg'),
         ]);
@@ -228,8 +228,16 @@ class WalletPaymentAndActivityTest extends TestCase
             ->assertSee('Your last payment proof was not accepted.')
             ->assertSee('The amount received does not match the amount due');
 
-        $this->sendProof($payment, ['reference_number' => '5555 666 777888'])->assertSessionHas('success');
+        foreach (['555566677788', '55556667778889', 'A5555666777888', '5555 666 777888'] as $reference) {
+            $this->sendProof($payment, ['reference_number' => $reference])
+                ->assertSessionHas('error', 'Please enter exactly 13 digits.');
+        }
+        $this->assertSame('failed', $payment->fresh()->status);
+
+        $this->sendProof($payment, ['reference_number' => '0555666777888'])->assertSessionHas('success');
         $payment->refresh();
+        $this->assertSame('0555666777888', $payment->transaction_id);
+        $this->assertNull(PaymentMethod::referenceError('gotyme', 'BANK-12345'));
         $this->assertSame('pending', $payment->status);
         $this->assertSame('submitted', $payment->metadata['proof_status']);
         $this->assertArrayNotHasKey('proof_rejected_reason', $payment->metadata);

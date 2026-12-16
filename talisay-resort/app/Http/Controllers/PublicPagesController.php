@@ -300,7 +300,7 @@ class PublicPagesController extends Controller
                 'unitStatusLabel' => $unit->statusLabel(),
                 'statusReason' => $unit->status_reason ?: '',
                 'nextAvailable' => $unit->nextAvailableDate(),
-                'ranges' => Booking::getBookedDateRangesForUnit($unit->id),
+                'ranges' => Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($unit->id)),
             ];
         })->values();
 
@@ -322,8 +322,8 @@ class PublicPagesController extends Controller
             'bookingUnits' => $units,
             'roomVariants' => \App\Models\UnitVariant::forKind('room'),
             'cottageVariants' => \App\Models\UnitVariant::forKind('cottage'),
-            'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
-            'fullResortDays' => Booking::fullResortRanges(),
+            'exclusiveBusy' => Booking::publicCalendarRanges(Booking::exclusiveBlockedRanges()),
+            'fullResortDays' => Booking::publicCalendarRanges(Booking::fullResortRanges()),
             'checkOutTime' => \App\Support\BookingRules::checkOutTime(),
             'guestReady' => $user && method_exists($user, 'isTourist') && $user->isTourist(),
             'doneRef' => $request->query('done'),
@@ -332,11 +332,15 @@ class PublicPagesController extends Controller
         ]);
     }
 
-    public function bookingAvailability()
+    public function bookingAvailability(Request $request, \App\Services\BookingAvailability $availability)
     {
         $all = AccommodationUnit::query()->get();
+        $selection = $request->filled('check_in') ? $availability->selection($request) : null;
+        $perUnit = $selection ? ['availability' => $all->mapWithKeys(
+            fn (AccommodationUnit $unit) => [$unit->id => $availability->unit($unit, $selection)]
+        )] : [];
         $units = $all->mapWithKeys(fn ($unit) => [
-            (string) $unit->id => Booking::getBookedDateRangesForUnit($unit->id),
+            (string) $unit->id => Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($unit->id)),
         ]);
         $unitStatuses = $all->mapWithKeys(fn ($unit) => [
             (string) $unit->id => [
@@ -352,10 +356,11 @@ class PublicPagesController extends Controller
         $downPct = $downEnabled ? \App\Support\BookingRules::downPaymentPercent() : 0;
 
         return response()->json([
+            ...$perUnit,
             'units' => $units,
             'unitStatuses' => $unitStatuses,
-            'exclusiveBusy' => Booking::exclusiveBlockedRanges(),
-            'fullResortDays' => Booking::fullResortRanges(),
+            'exclusiveBusy' => Booking::publicCalendarRanges(Booking::exclusiveBlockedRanges()),
+            'fullResortDays' => Booking::publicCalendarRanges(Booking::fullResortRanges()),
             'activityUsage' => \App\Models\ResortActivity::upcomingUsage(),
             'policy' => [
                 'down_payment_enabled' => $downEnabled,
@@ -470,7 +475,7 @@ class PublicPagesController extends Controller
 
         $today = now()->toDateString();
         $availabilityMap = $units->mapWithKeys(function (AccommodationUnit $u) use ($today) {
-            $ranges = Booking::getBookedDateRangesForUnit($u->id);
+            $ranges = Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($u->id));
             $occupiedToday = collect($ranges)->contains(fn ($r) => ($r['check_in'] ?? '') <= $today && $today < ($r['check_out'] ?? ''));
 
             return [$u->id => [

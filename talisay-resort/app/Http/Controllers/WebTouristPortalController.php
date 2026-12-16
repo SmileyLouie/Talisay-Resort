@@ -461,6 +461,12 @@ class WebTouristPortalController extends WebControllers
 
     public function modifyBooking(Request $request, Booking $booking)
     {
+        if ($request->hasAny(['quote_token', 'idempotency_key', 'remove_booking_ids']) || $request->hasHeader('Idempotency-Key')) {
+            return app(\App\Http\Controllers\BookingChangeController::class)->commit(
+                $request, $booking, app(\App\Services\BookingChangeService::class)
+            );
+        }
+
         Gate::authorize('modify', $booking);
 
         $paymentTiming = $request->input('payment_timing');
@@ -1161,56 +1167,32 @@ class WebTouristPortalController extends WebControllers
             ->with('success', 'Complete payment, then submit your reference and receipt to confirm.');
     }
 
-    public function cancelBooking(Request $request, Booking $booking)
+    public function cancelBooking(Request $request, Booking $booking, \App\Services\CancellationRequestService $cancellations)
     {
         Gate::authorize('cancel', $booking);
 
-        $check = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
-        if (! $check['allowed']) {
-            return back()->with('error', $check['reason'] ?? 'This reservation can no longer be cancelled.');
-        }
-
-        $payoutData = $request->validate([
-            'refund_method'         => 'nullable|in:gcash,gotyme,bank,cash,resort_credit',
-            'recipient_name'        => 'nullable|string|max:120',
-            'recipient_account'     => 'nullable|string|max:120',
+        $data = $request->validate([
+            'cancellation_reason' => 'nullable|string|max:500',
+            'refund_method' => 'nullable|in:gcash,gotyme,bank,cash,resort_credit',
+            'recipient_name' => 'nullable|string|max:120',
+            'recipient_account' => 'nullable|string|max:120',
             'request_force_majeure' => 'nullable|boolean',
         ]);
 
         try {
-            $booking = $this->bookings->cancel(
-                $booking,
-                $request->input('cancellation_reason'),
-                'booking_cancelled_by_tourist',
-                [
-                    'refund_method'         => $payoutData['refund_method'] ?? null,
-                    'recipient_name'        => $payoutData['recipient_name'] ?? null,
-                    'recipient_account'     => $payoutData['recipient_account'] ?? null,
-                    'request_force_majeure' => $request->boolean('request_force_majeure'),
-                ]
-            );
+            $cancellation = $cancellations->submit($booking, $request->user(), $data['cancellation_reason'] ?? null,
+                \Illuminate\Support\Arr::except($data, ['cancellation_reason']));
         } catch (InvalidBookingTransitionException $e) {
-            return back()->with('error', $e->getMessage());
+            return $request->expectsJson()
+                ? response()->json(['code' => 'action_unavailable', 'message' => $e->getMessage()], 409)
+                : back()->with('error', $e->getMessage());
         }
 
-        $refundNote = $this->bookings->describeCancellation($booking);
+        $message = 'Your cancellation request has been submitted. Your reservation remains active until the request is approved.';
 
-        NotificationModel::notifyUser(
-            $booking->user_id,
-            'booking',
-            'Reservation Cancelled',
-            "Your reservation {$booking->reference_no} has been cancelled. {$refundNote}",
-            ['booking_id' => $booking->id]
-        );
-        NotificationModel::notifyAdminsAndStaff(
-            'booking',
-            'Reservation Cancelled by Guest',
-            Auth::user()->name . " cancelled reservation {$booking->reference_no}. {$refundNote}",
-            ['booking_id' => $booking->id]
-        );
-
-        return redirect()->route('tourist.bookings')
-            ->with('success', "Reservation {$booking->reference_no} has been cancelled. {$refundNote}");
+        return $request->expectsJson()
+            ? response()->json(['message' => $message, 'cancellation_request' => $cancellation->payload()], 202)
+            : redirect()->route('tourist.bookings')->with('success', $message);
     }
 
     public function storeSpecialResortBooking(Request $request)
@@ -1322,9 +1304,12 @@ class WebTouristPortalController extends WebControllers
         return redirect()->route('tourist.bookings')->with('success', $msg);
     }
 
-    public function bookingReceipt(Booking $booking)
+    public function bookingReceipt(Request $request, Booking $booking)
     {
         Gate::authorize('view', $booking);
+        if ($request->expectsJson()) {
+            return response()->json(['booking_id' => $booking->id, 'reference_no' => $booking->displayReference()] + $booking->financialSummary());
+        }
 
         $booking->load(['accommodationUnit', 'activities', 'payment', 'user']);
 
@@ -1332,15 +1317,21 @@ class WebTouristPortalController extends WebControllers
             'booking' => $booking,
             'payment' => $booking->payment,
             'resortInfo' => $this->clientResortInfo(),
-        ]);
+        ] + $booking->financialSummary());
     }
 
     public function checkAvailability(Request $request, AccommodationUnit $unit)
     {
-        $hourly = $request->query('stay_type') === 'hour';
-        $hours = max(1, min(12, (int) $request->query('hours', 1)));
+        $hourly = $request->query('stay_type') === 'hour' || $request->filled('hour_start');
+        $hours = max(1, min(12, (int) $request->query('hours_count', $request->query('hours', 1))));
         $hourStart = (string) $request->query('hour_start', '');
-        $excludeId = $request->filled('exclude_booking_id') ? (int) $request->query('exclude_booking_id') : null;
+        $id = $request->query('booking_id', $request->query('exclude_booking_id'));
+        $excludeId = [];
+        if ($id !== null) {
+            $editing = Booking::findOrFail($id);
+            Gate::authorize('modify', $editing);
+            $excludeId = $editing->groupSiblings()->pluck('id')->all();
+        }
         if ($hourly && preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $hourStart)) {
             $startAt = \Carbon\Carbon::parse($request->query('check_in', now()->format('Y-m-d')) . ' ' . $hourStart);
             $endAt = $startAt->copy()->addHours($hours);
@@ -1360,7 +1351,8 @@ class WebTouristPortalController extends WebControllers
             $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId);
         }
 
-        $isAvailable = ($conflict === null) && $unit->is_available;
+        $isAvailable = ($conflict === null) && $unit->is_available
+            && ! $unit->isBlockedOnDates($checkIn, $checkOut) && (! $hourly || $unit->allowsHourly());
         $activityIds = array_filter(array_map('intval', (array) $request->query('activity_ids', [])));
         $activityPeople = [];
         foreach ((array) $request->query('activity_people', []) as $id => $people) {
@@ -1381,6 +1373,8 @@ class WebTouristPortalController extends WebControllers
 
         return response()->json([
             'available'        => $isAvailable,
+            'code'             => $isAvailable ? null : 'room_unavailable',
+            'message'          => $isAvailable ? null : "{$unit->unit_number} is unavailable for the selected dates.",
             'unit_id'          => $unit->id,
             'unit_name'        => $unit->unit_number,
             'check_in'         => $checkIn,
@@ -1393,7 +1387,7 @@ class WebTouristPortalController extends WebControllers
             'price_breakdown'  => $breakdown->toArray(),
             'tax_note'         => $breakdown->taxNote,
             'conflict_message' => $conflict ? ($hourly ? "{$unit->unit_number} is already booked for that time." : "{$unit->unit_number} is already booked on these dates.") : (! $unit->is_available ? "{$unit->unit_number} is marked unavailable." : null),
-            'booked_ranges'    => Booking::getBookedDateRangesForUnit($unit->id),
+            'booked_ranges'    => Booking::publicCalendarRanges(Booking::getBookedDateRangesForUnit($unit->id), $excludeId),
         ]);
     }
 
@@ -1623,6 +1617,8 @@ class WebTouristPortalController extends WebControllers
             'guests.*.last_name'    => 'nullable|string|max:80',
             'guests.*.age'          => 'nullable|integer|min:0|max:120',
             'guests.*.discount_id'  => 'nullable|integer|exists:discounts,id',
+            'guests.*.assigned_unit_id' => 'nullable|integer|exists:accommodation_units,id',
+            'booker_is_staying'    => 'sometimes|boolean',
             'guests.*.id_number'    => 'nullable|string|max:80',
             'guests.*.proof_image'  => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
         ]);
@@ -1717,7 +1713,8 @@ class WebTouristPortalController extends WebControllers
 
             $manifest[] = [
                 'guest_index'    => $displayIdx,
-                'is_primary'     => $displayIdx === 1,
+                'is_primary'     => $displayIdx === 1 && $request->boolean('booker_is_staying', true),
+                'assigned_unit_id' => isset($gRow['assigned_unit_id']) ? (int) $gRow['assigned_unit_id'] : null,
                 'first_name'     => $first !== '' ? $first : 'Guest',
                 'middle_name'    => $middle !== '' ? $middle : null,
                 'last_name'      => $last !== '' ? $last : "#{$displayIdx}",

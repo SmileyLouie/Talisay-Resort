@@ -148,6 +148,49 @@ class UnifiedPaymentAndRefundFlowTest extends TestCase
             ->assertSee('₱3,250.00 refunded', false);
     }
 
+    public function test_partial_group_payouts_reserve_and_preserve_prior_refund_amounts(): void
+    {
+        $service = app(BookingService::class);
+        [$lead, $cottage] = $service->createGroup([$this->room1, $this->cottage1], [
+            'check_in' => '2026-12-30',
+            'check_out' => '2026-12-31',
+            'guests_count' => 4,
+            'adults' => 4,
+            'user_id' => $this->guest->id,
+            'payment_method' => 'gcash',
+            'payment_plan' => 'down',
+            'booking_source' => 'online',
+        ]);
+        $service->approvePayment($lead->payment);
+        $service->cancel($lead->fresh(), 'Guest cancelled');
+
+        $first = RefundRequest::sole();
+        $second = $first->replicate(['reference_no']);
+        $second->save();
+
+        $this->actingAs($this->admin)
+            ->post(route('refunds.approve', $first), ['approved_amount_centavos' => 125000])
+            ->assertSessionHasNoErrors();
+        $this->post(route('refunds.approve', $second), ['approved_amount_centavos' => 125001])
+            ->assertSessionHasErrors('approved_amount_centavos');
+        $this->post(route('refunds.approve', $second), ['approved_amount_centavos' => 125000])
+            ->assertSessionHasNoErrors();
+
+        $this->post(route('refunds.mark-refunded', $first), ['payout_reference' => 'GCASH-PART-001'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(375.0, $lead->payment->fresh()->amountRefunded());
+        $this->assertSame(875.0, $cottage->payment->fresh()->amountRefunded());
+        $this->assertSame(1250.0, $lead->payment->fresh()->groupRefundableBalance());
+
+        $this->post(route('refunds.mark-refunded', $second), ['payout_reference' => 'GCASH-PART-001'])
+            ->assertSessionHasErrors('payout_reference');
+        $this->post(route('refunds.mark-refunded', $second), ['payout_reference' => 'GCASH-PART-002'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(2500.0, $lead->payment->fresh()->groupAmountRefunded());
+        $this->assertSame(0.0, $lead->payment->fresh()->groupRefundableBalance());
+        $this->assertCount(2, $lead->payment->fresh()->refundHistory());
+    }
+
     public function test_unpaid_cash_on_arrival_cancellation_produces_zero_refund_and_blocks_eligibility(): void
     {
         $svc = app(BookingService::class);
