@@ -1571,18 +1571,17 @@
 
         #modifyBookingModal .modify-dd-menu {
             display: none;
-            position: absolute;
-            top: calc(100% + 0.35rem);
-            left: 0;
-            right: 0;
-            z-index: 40;
-            max-height: 13rem;
+            position: static;
+            width: 100%;
+            max-width: 100%;
+            margin-top: 0.45rem;
+            max-height: 14rem;
             overflow-y: auto;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #cbd5e1;
             border-radius: 0.9rem;
             background: #fff;
-            box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
-            padding: 0.3rem 0;
+            box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+            padding: 0.35rem 0;
         }
 
         #modifyBookingModal .modify-dd-menu.is-open {
@@ -1591,8 +1590,8 @@
 
         #modifyBookingModal .modify-dd-menu.modify-dd-menu-wide {
             left: auto;
-            right: 0;
-            width: min(18rem, 78vw);
+            right: auto;
+            width: 100%;
             min-width: 100%;
         }
 
@@ -1632,12 +1631,27 @@
         #modifyBookingModal .modify-footer {
             flex-shrink: 0;
             background: #fff;
-            box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.04);
+            border-top: 1px solid #e2e8f0;
+            padding: 0.95rem 1.5rem 1.15rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.85rem;
+            box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.05);
         }
 
         #modifyBookingModal .modify-price-box {
-            margin-left: 0;
-            margin-right: 0;
+            margin: 0;
+            padding: 0.9rem 1.05rem;
+        }
+
+        #modifyBookingModal .modify-actions {
+            padding: 0;
+        }
+
+        @media (max-width: 640px) {
+            #modifyBookingModal .modify-footer {
+                padding: 0.85rem 1.1rem 1rem;
+            }
         }
 
         #modifyBookingModal .modify-dd-item strong {
@@ -2044,7 +2058,7 @@
                 <input type="hidden" name="idempotency_key" id="modifyIdempotencyKey" value="">
                 <div id="modifyRemoveUnitInputs"></div>
 
-                <div class="modify-scroll px-5 sm:px-6 py-4 space-y-4">
+                <div class="modify-scroll px-5 sm:px-6 py-5 space-y-5">
                     <div id="modifyInlineError" role="alert"
                         class="hidden rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 flex items-start gap-2">
                         <i class="bi bi-exclamation-octagon-fill mt-0.5 shrink-0"></i>
@@ -2068,19 +2082,36 @@
                         $modifyRooms = $accommodationUnits->where('unit_type', 'room');
                         $modifyCottages = $accommodationUnits->where('unit_type', 'cottage');
                         $modifyActivities = \App\Models\ResortActivity::bookable();
+                        $modifyGuestDiscounts = \App\Models\Discount::activeValid()
+                            ->orderBy('name')
+                            ->get()
+                            ->filter(fn (\App\Models\Discount $d) => $d->requires_id || $d->isGuestClassificationDiscount())
+                            ->values()
+                            ->map(fn (\App\Models\Discount $d) => [
+                                'id' => (int) $d->id,
+                                'name' => (string) $d->name,
+                                'formatted_value' => $d->formattedValue(),
+                                'requires_id' => (bool) $d->requires_id,
+                                'required_id_label' => $d->requiredIdSummary() ?: \App\Models\Discount::inferRequiredIdLabel($d->name),
+                                'is_senior' => $d->isSeniorCitizen(),
+                                'is_pwd' => $d->isPwd(),
+                                'applies_to' => (string) $d->applies_to,
+                            ])
+                            ->all();
                     @endphp
+                    <script>window.modifyGuestDiscounts = @json($modifyGuestDiscounts);</script>
 
                     <input type="hidden" name="new_accommodation_unit_id" id="modifyNewUnitId" value="" required>
                     {{-- Hidden catalog used by availability + add-room logic --}}
                     <div id="modifyUnitCatalog" class="hidden" aria-hidden="true">
                         @foreach($modifyRooms as $unit)
                             <button type="button" class="modify-unit-option" data-id="{{ $unit->id }}" data-type="room"
-                                data-capacity="{{ $unit->totalCapacityWithExtras() }}" data-available="{{ (int) $unit->is_available }}" data-hourly="{{ (int) $unit->allowsHourly() }}" data-hourly-rate="{{ $unit->hourlyRate() }}"
+                                data-capacity="{{ $unit->totalCapacityWithExtras() }}" data-max-adults="{{ $unit->adultLimit() }}" data-max-children="{{ $unit->childLimit() }}" data-extra-capacity="{{ $unit->extraGuestLimit() }}" data-extra-max-age="{{ $unit->extraGuestMaxAge() ?? '' }}" data-available="{{ (int) $unit->is_available }}" data-hourly="{{ (int) $unit->allowsHourly() }}" data-hourly-rate="{{ $unit->hourlyRate() }}"
                                 data-price="{{ $unit->price_per_night }}" data-label="{{ $unit->unit_number }}"></button>
                         @endforeach
                         @foreach($modifyCottages as $unit)
                             <button type="button" class="modify-unit-option" data-id="{{ $unit->id }}" data-type="cottage"
-                                data-capacity="{{ $unit->totalCapacityWithExtras() }}" data-available="{{ (int) $unit->is_available }}" data-hourly="{{ (int) $unit->allowsHourly() }}" data-hourly-rate="{{ $unit->hourlyRate() }}"
+                                data-capacity="{{ $unit->totalCapacityWithExtras() }}" data-max-adults="{{ $unit->adultLimit() }}" data-max-children="{{ $unit->childLimit() }}" data-extra-capacity="{{ $unit->extraGuestLimit() }}" data-extra-max-age="{{ $unit->extraGuestMaxAge() ?? '' }}" data-available="{{ (int) $unit->is_available }}" data-hourly="{{ (int) $unit->allowsHourly() }}" data-hourly-rate="{{ $unit->hourlyRate() }}"
                                 data-price="{{ $unit->price_per_night }}" data-label="{{ $unit->unit_number }}"></button>
                         @endforeach
                     </div>
@@ -2152,17 +2183,33 @@
                         </div>
                     </div>
 
-                    <section id="modifyPartyEditor" class="hidden space-y-3" aria-labelledby="modifyPartyTitle">
-                        <h4 id="modifyPartyTitle" class="text-sm font-bold mb-1">Accommodations and guests</h4>
-                        <div data-party-stays class="space-y-2"></div>
-                        <label data-party-add-row class="text-xs font-bold">Add accommodation
-                            <select class="form-select mt-1 text-sm" data-party-add aria-label="Add accommodation"></select>
-                        </label>
-                        <div class="space-y-2">
-                            <h5 class="text-xs font-bold mb-0">Guest assignments</h5>
-                            <div data-party-guests class="space-y-1.5"></div>
+                    <section id="modifyPartyEditor" class="hidden space-y-4 pt-1" aria-labelledby="modifyPartyTitle">
+                        <div class="space-y-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <h4 id="modifyPartyTitle" class="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-0">Accommodations</h4>
+                            </div>
+                            <div data-party-stays class="space-y-3"></div>
+                            <label data-party-add-row class="block text-xs font-bold text-slate-700 pt-1 mb-0">Add accommodation <span class="font-semibold text-slate-400">(optional)</span>
+                                <select class="form-select mt-1.5 text-sm rounded-xl" data-party-add aria-label="Add accommodation"></select>
+                            </label>
                         </div>
-                        <p data-party-error role="status" class="text-xs text-rose-700 font-semibold mb-0" hidden></p>
+
+                        <div class="space-y-2.5 pt-3 border-t border-slate-200/80">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <h5 class="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-0">Guest Assignments</h5>
+                                    <span data-party-guest-count class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600"></span>
+                                </div>
+                                <button type="button" data-party-add-guest
+                                    class="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-800 transition">
+                                    <i class="bi bi-person-plus-fill"></i> Add Guest
+                                </button>
+                            </div>
+                            <div data-party-guests class="space-y-2.5"></div>
+                        </div>
+
+                        <div data-party-error role="status"
+                            class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800" hidden></div>
                     </section>
 
                     <div id="modifyChangeSection" class="hidden">
@@ -2228,8 +2275,8 @@
                             cottage to switch.</p>
                     </div>
 
-                    <div id="modifyAddRoomBlock" class="hidden">
-                        <label class="block text-xs font-bold text-slate-700 mb-2">Add another room <span
+                    <div id="modifyAddRoomBlock" class="hidden pt-2 border-t border-slate-200/80">
+                        <label id="modifyAddRoomHeading" class="block text-xs font-bold text-slate-700 mb-2">Add another room <span
                                 class="font-semibold text-slate-400">(optional)</span></label>
                         <div class="modify-pick-row" id="modifyAddPickRow">
                             <div class="modify-dd" data-modify-dd="add-room">
@@ -2571,17 +2618,17 @@
                     </div>
                 </div>
 
-                <div class="modify-footer shrink-0 border-t border-slate-100 bg-white">
-                    <div id="modifyPriceDiffBox" class="modify-price-box space-y-2 mx-5 sm:mx-6 mt-3 mb-0">
-                        <div class="flex items-end justify-between gap-3">
-                            <div>
+                <div class="modify-footer shrink-0 border-t border-slate-200 bg-white">
+                    <div id="modifyPriceDiffBox" class="modify-price-box space-y-2">
+                        <div class="flex items-start justify-between gap-4">
+                            <div class="min-w-0 flex-1">
                                 <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Estimated
                                     stay total</span>
                                 <span class="text-xl font-black text-slate-900" id="modifyNewTotalDisplay">₱0.00</span>
-                                <span class="text-[11px] text-slate-500 block mt-0.5" id="modifyBreakdownHint">Stay +
+                                <span class="text-[11px] text-slate-500 block mt-1 leading-snug" id="modifyBreakdownHint">Stay +
                                     activities</span>
                             </div>
-                            <div class="text-right">
+                            <div class="text-right shrink-0">
                                 <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 block"
                                     id="modifyDiffLabel">Due now</span>
                                 <span class="text-xl font-black text-slate-700" id="modifyDiffAmount">₱0.00</span>
@@ -2590,12 +2637,12 @@
                         <ul class="mb-0 ps-0 list-none text-[11px] text-slate-600 space-y-0.5 border-t border-black/5 pt-2"
                             id="modifyFeeLines"></ul>
                     </div>
-                    <div class="modify-actions flex gap-2 px-5 sm:px-6 py-4">
+                    <div class="modify-actions flex gap-2.5">
                         <button type="button" id="modifyBackBtn"
                             class="hidden flex-1 btn btn-light rounded-xl font-bold text-sm py-2.5"
                             onclick="handleModifyBackClick()">Continue Editing</button>
                         <button type="button" id="modifySubmitBtn"
-                            class="flex-1 bg-ocean-600 hover:bg-ocean-800 text-white font-bold text-sm py-2.5 rounded-xl shadow"
+                            class="flex-1 bg-ocean-600 hover:bg-ocean-800 text-white font-bold text-sm py-2.5 rounded-xl shadow disabled:opacity-50 disabled:cursor-not-allowed"
                             onclick="handleModifyConfirmClick()">Review Changes</button>
                     </div>
                 </div>
@@ -3721,7 +3768,20 @@
                 }
                 if (propEl) {
                     const propLines = Array.isArray(pf.lines) ? pf.lines.map((l) => `<div>${esc(l.label)}: <strong>${fmtC(l.amount_centavos)}</strong></div>`).join('') : '';
-                    propEl.innerHTML = `<div class="text-sky-700 font-bold">${esc(propDates)}</div>${propLines}`;
+                    let guestSummaryHtml = '';
+                    if (modifyPartyEditor && typeof modifyPartyEditor.summary === 'function') {
+                        const gs = modifyPartyEditor.summary();
+                        const gItems = [];
+                        if (gs.added.length) gItems.push(`<div class="text-emerald-700">+ New guests: ${esc(gs.added.join('; '))}</div>`);
+                        if (gs.transferred.length) gItems.push(`<div class="text-sky-700">⇄ Transferred: ${esc(gs.transferred.join('; '))}</div>`);
+                        if (gs.edited.length) gItems.push(`<div class="text-indigo-700">✎ Edited: ${esc(gs.edited.join(', '))}</div>`);
+                        if (gs.removed.length) gItems.push(`<div class="text-rose-700">− Removed: ${esc(gs.removed.join(', '))}</div>`);
+                        if (gs.newDiscounts.length) gItems.push(`<div class="text-amber-700">★ Declared discounts: ${esc(gs.newDiscounts.join('; '))}</div>`);
+                        if (gItems.length) {
+                            guestSummaryHtml = `<div class="mt-2 pt-2 border-t border-slate-100 space-y-0.5 text-[11px]">${gItems.join('')}</div>`;
+                        }
+                    }
+                    propEl.innerHTML = `<div class="text-sky-700 font-bold">${esc(propDates)}</div>${propLines}${guestSummaryHtml}`;
                 }
                 if (finEl) {
                     const rows = [];
@@ -3898,6 +3958,16 @@
             document.getElementById('modifyPartyEditor').classList.toggle('hidden', !active);
             document.getElementById('modifyChangeSection').classList.toggle('hidden', active || !modifyMeta.can_change);
             document.querySelectorAll('[data-modify-dd="add-room"], [data-modify-dd="add-cottage"], #modifyAddRoomHint').forEach(el => el.classList.toggle('hidden', active));
+            const addHeading = document.getElementById('modifyAddRoomHeading');
+            const addPickRow = document.getElementById('modifyAddPickRow');
+            if (addHeading) {
+                addHeading.innerHTML = active
+                    ? 'Activities <span class="font-semibold text-slate-400">(optional)</span>'
+                    : 'Add another room <span class="font-semibold text-slate-400">(optional)</span>';
+            }
+            if (addPickRow) {
+                addPickRow.style.gridTemplateColumns = active ? '1fr' : '';
+            }
             if (modifyStep !== 'edit' || modifySubmitting) return;
             document.getElementById('modifySubmitBtn').disabled = active
                 && Boolean(modifyPartyEditor.error() || !modifyQuoteToken || !modifyPartyQuoteMatches());
@@ -3958,7 +4028,14 @@
                     const qtEl = document.getElementById('modifyQuoteToken');
                     if (qtEl) qtEl.value = '';
                     const parsed = window.TalisayTourist ? window.TalisayTourist.parseApiError(res.status, data) : { message: data?.message };
-                    if (parsed.message) showModifyInlineError(parsed.message);
+                    if (parsed.message) {
+                        showModifyInlineError(parsed.message);
+                        const hintEl = document.getElementById('modifyBreakdownHint');
+                        if (hintEl) {
+                            hintEl.textContent = parsed.message;
+                            hintEl.className = 'text-[11px] font-semibold text-rose-700 block mt-1 leading-snug';
+                        }
+                    }
                     syncModifyPartyControls();
                     return { ok: false, fallback: false, message: parsed.message || '' };
                 }
@@ -3986,7 +4063,11 @@
             if (pf.verified_payments_centavos != null) parts.push('Verified Paid ' + fmtC(pf.verified_payments_centavos));
             if (pf.remaining_balance_centavos != null) parts.push('Remaining Balance ' + fmtC(pf.remaining_balance_centavos));
             if (pf.overpayment_centavos > 0) parts.push('Overpayment ' + fmtC(pf.overpayment_centavos));
-            document.getElementById('modifyBreakdownHint').textContent = parts.join(' · ');
+            const hintEl = document.getElementById('modifyBreakdownHint');
+            if (hintEl) {
+                hintEl.textContent = parts.join(' · ');
+                hintEl.className = 'text-[11px] text-slate-500 block mt-1 leading-snug';
+            }
 
             const lines = [];
             if (pf.promotion_discount_centavos > 0) lines.push('Applied Promotion: −' + fmtC(pf.promotion_discount_centavos));
@@ -4259,14 +4340,22 @@
             if ((meta.can_change || meta.can_add_room) && meta.guest_roster && meta.group_units?.every(unit => unit.unit_id)
                 && typeof window.createBookingChangeParty === 'function') {
                 const catalog = [...document.querySelectorAll('#modifyUnitCatalog .modify-unit-option')].map(el => ({
-                    id: Number(el.dataset.id), name: el.dataset.label, capacity: Number(el.dataset.capacity),
-                    available: el.dataset.available === '1', hourly: el.dataset.hourly === '1',
+                    id: Number(el.dataset.id),
+                    name: el.dataset.label,
+                    type: el.dataset.type || 'room',
+                    capacity: Number(el.dataset.capacity),
+                    max_adults: Number(el.dataset.maxAdults || el.dataset.capacity || 1),
+                    max_children: Number(el.dataset.maxChildren || 0),
+                    extra_capacity: Number(el.dataset.extraCapacity || 0),
+                    extra_max_age: el.dataset.extraMaxAge === '' || el.dataset.extraMaxAge === undefined ? null : Number(el.dataset.extraMaxAge),
+                    available: el.dataset.available === '1',
+                    hourly: el.dataset.hourly === '1',
                     rate: Number(meta.stay_type === 'hour' ? el.dataset.hourlyRate : el.dataset.price),
                 }));
                 modifyPartyEditor = window.createBookingChangeParty(document.getElementById('modifyPartyEditor'), meta, catalog, () => {
                     showModifyInlineError('');
                     recalculateModifyTotals();
-                });
+                }, window.modifyGuestDiscounts || []);
             }
             recalculateModifyTotals();
             clearModifySubmitLock();
@@ -4672,10 +4761,21 @@
             syncModifyPartyControls();
             if (modifyPartyEditor && !currentModifyStateSnapshot().extend_on) {
                 if (modifyStep === 'edit' && !modifyPartyQuoteMatches()) {
+                    const partyErr = modifyPartyEditor.error();
+                    const hintEl = document.getElementById('modifyBreakdownHint');
                     document.getElementById('modifyNewTotalDisplay').textContent = '—';
                     document.getElementById('modifyFeeLines').replaceChildren();
                     document.getElementById('modifyDiffAmount').textContent = '—';
-                    document.getElementById('modifyBreakdownHint').textContent = 'Amounts update once the accommodation and guest assignments are valid.';
+                    if (partyErr) {
+                        hintEl.textContent = partyErr;
+                        hintEl.className = 'text-[11px] font-semibold text-rose-700 block mt-1 leading-snug';
+                    } else if (modifyHasUnsavedChanges()) {
+                        hintEl.textContent = 'Calculating updated total, discounts, and remaining balance…';
+                        hintEl.className = 'text-[11px] text-slate-500 block mt-1 leading-snug';
+                    } else {
+                        hintEl.textContent = 'Modify accommodations, guests, dates, or activities to preview updated totals.';
+                        hintEl.className = 'text-[11px] text-slate-500 block mt-1 leading-snug';
+                    }
                     scheduleModifyBackendPreview();
                 }
                 return;
@@ -4790,18 +4890,44 @@
                         modifyLastPreviewSelection || buildModifyContractSelection(),
                         { quote_token: modifyQuoteToken, idempotency_key: modifyIdempotencyKey }
                     );
-                    res = await fetch(`/tourist/bookings/${targetId}/modify`, {
-                        method: 'POST',
-                        headers: {
-                            'Accept': 'application/json',
-                            'Content-Type': 'application/json',
-                            'X-CSRF-TOKEN': csrfToken,
-                            'Idempotency-Key': modifyIdempotencyKey,
-                            'X-Requested-With': 'XMLHttpRequest',
-                        },
-                        credentials: 'same-origin',
-                        body: JSON.stringify(bodyPayload),
-                    });
+                    const proofMap = modifyPartyEditor && typeof modifyPartyEditor.proofFiles === 'function'
+                        ? modifyPartyEditor.proofFiles()
+                        : new Map();
+                    if (proofMap.size > 0) {
+                        const fd = new FormData();
+                        Object.entries(bodyPayload).forEach(([k, v]) => {
+                            if (v === undefined || v === null) return;
+                            if (typeof v === 'object') fd.append(k, JSON.stringify(v));
+                            else fd.append(k, String(v));
+                        });
+                        proofMap.forEach((file, guestKey) => {
+                            fd.append(`guest_proofs[${guestKey}]`, file, file.name);
+                        });
+                        res = await fetch(`/tourist/bookings/${targetId}/modify`, {
+                            method: 'POST',
+                            headers: {
+                                'Accept': 'application/json',
+                                'X-CSRF-TOKEN': csrfToken,
+                                'Idempotency-Key': modifyIdempotencyKey,
+                                'X-Requested-With': 'XMLHttpRequest',
+                            },
+                            credentials: 'same-origin',
+                            body: fd,
+                        });
+                    } else {
+                        res = await fetch(`/tourist/bookings/${targetId}/modify`, {
+                            method: 'POST',
+                            headers: {
+                                'Accept': 'application/json',
+                                'Content-Type': 'application/json',
+                                'X-CSRF-TOKEN': csrfToken,
+                                'Idempotency-Key': modifyIdempotencyKey,
+                                'X-Requested-With': 'XMLHttpRequest',
+                            },
+                            credentials: 'same-origin',
+                            body: JSON.stringify(bodyPayload),
+                        });
+                    }
                 } else {
                     // Legacy modify/extension fallback: strip contract keys so controller routes to legacy handler
                     const formData = new FormData(form);

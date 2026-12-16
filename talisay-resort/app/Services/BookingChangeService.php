@@ -60,12 +60,12 @@ class BookingChangeService
         ];
     }
 
-    public function commit(Booking $booking, User $guest, string $token, string $key, array $selection): array
+    public function commit(Booking $booking, User $guest, string $token, string $key, array $selection, array $proofPaths = []): array
     {
         $this->authorize($booking, $guest);
         $selection = $this->selection($selection);
 
-        return DB::transaction(function () use ($booking, $guest, $token, $key, $selection) {
+        return DB::transaction(function () use ($booking, $guest, $token, $key, $selection, $proofPaths) {
             $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
             $hash = hash('sha256', $token);
             $quote = BookingChangeQuote::where('booking_id', $booking->id)->where('user_id', $guest->id)
@@ -93,9 +93,14 @@ class BookingChangeService
             }
 
             $this->lockInventory($booking, $selection);
-            $plan = $this->plan($booking, $selection, true);
+            $plan = $this->plan($booking, $selection, true, $proofPaths, true);
             if (! hash_equals($quote->plan_hash, $this->hash($plan))) {
                 throw new Conflict('stale_quote', 'The reservation or its price changed. Review the new quote.');
+            }
+
+            $storedSelection = $selection;
+            if ($proofPaths !== []) {
+                $storedSelection['guest_proof_paths'] = $proofPaths;
             }
 
             $required = $plan['proposed']['financials']['additional_deposit_centavos'];
@@ -133,6 +138,7 @@ class BookingChangeService
                     ],
                 ];
                 $quote->update([
+                    'selection' => $storedSelection,
                     'idempotency_key' => $key, 'deposit_payment_id' => $payment->id,
                     'result' => $result, 'expires_at' => now()->addHours(24),
                 ]);
@@ -141,7 +147,7 @@ class BookingChangeService
             }
 
             $result = $this->apply($booking, $plan);
-            $quote->update(['idempotency_key' => $key, 'result' => $result]);
+            $quote->update(['selection' => $storedSelection, 'idempotency_key' => $key, 'result' => $result]);
 
             return $result;
         }, 3);
@@ -162,7 +168,8 @@ class BookingChangeService
 
             try {
                 $this->lockInventory($booking, $quote->selection);
-                $plan = $this->plan($booking, $quote->selection, true);
+                $storedProofs = is_array($quote->selection['guest_proof_paths'] ?? null) ? $quote->selection['guest_proof_paths'] : [];
+                $plan = $this->plan($booking, $this->selection($quote->selection), true, $storedProofs, true);
             } catch (Conflict|ValidationException $e) {
                 $plan = null;
             }
@@ -205,7 +212,7 @@ class BookingChangeService
         }, 3);
     }
 
-    private function plan(Booking $booking, array $selection, bool $locked = false): array
+    private function plan(Booking $booking, array $selection, bool $locked = false, array $proofPaths = [], bool $requireProofFiles = false): array
     {
         if ($booking->isSpecialResort() || ! $booking->isGroupLead()
             || ! in_array($booking->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID], true)
@@ -258,6 +265,26 @@ class BookingChangeService
         }
         $hasLegacyClaims = ! $modern && $items->contains(fn (Booking $item) => $item->discountClaims->isNotEmpty());
         $roster = ($modern || $hasLegacyClaims) ? $this->party->roster($items) : [];
+        $newClaimsByGuest = [];
+        $editedGuestKeys = [];
+        $addedGuestKeys = [];
+        if ($modern && ! empty($selection['guest_details'])) {
+            $mergedDetails = $this->party->mergeDetails(
+                $roster,
+                $selection['guest_details'],
+                $items,
+                $proofPaths,
+                $requireProofFiles,
+                $selection['guest_assignments']
+            );
+            $roster = $mergedDetails['roster'];
+            $newClaimsByGuest = $mergedDetails['new_claims'];
+            $editedGuestKeys = $mergedDetails['edited_keys'];
+            $addedGuestKeys = $mergedDetails['added_keys'];
+        } elseif ($modern) {
+            // Still ensure no new:* guest was submitted in guest_assignments without guest_details
+            $this->party->mergeDetails($roster, [], $items, $proofPaths, $requireProofFiles, $selection['guest_assignments']);
+        }
         $legacyAssignments = $hasLegacyClaims
             ? collect($roster)->mapWithKeys(function (array $guest, string $key) use ($allocations) {
                 $mapped = $allocations->first(fn (array $row) => $row['source']?->id === $guest['booking_id']);
@@ -272,7 +299,12 @@ class BookingChangeService
         $claims = $modern
             ? $this->party->claims($items, $roster, $selection['guest_assignments'], $withdrawnClaims)
             : ($hasLegacyClaims ? $this->party->claims($items, $roster, $legacyAssignments, $withdrawnClaims) : collect());
-        $partyChanged = $modern && collect($roster)->contains(fn (array $guest, string $key) => $guest['unit_id'] !== $selection['guest_assignments'][$key]);
+        $partyChanged = $modern && (
+            ! empty($addedGuestKeys)
+            || ! empty($editedGuestKeys)
+            || ! empty($newClaimsByGuest)
+            || collect($roster)->contains(fn (array $guest, string $key) => $guest['unit_id'] !== $selection['guest_assignments'][$key])
+        );
         $unitChanged = $allocations->contains(fn (array $row) => $row['source']?->accommodation_unit_id !== $row['unit_id']) || $removed->isNotEmpty();
         $activities = $this->activities($booking, $selection['activity_ids'], $modern ? count(array_filter($selection['guest_assignments'])) : null);
         if (! $unitChanged && ! $partyChanged && ! $reschedule && $selection['activity_ids'] === null) {
@@ -305,7 +337,11 @@ class BookingChangeService
 
             $usePartyPricing = $modern || ($hasLegacyClaims && $item && isset($parties[$unitId]));
             $originalParty = $usePartyPricing ? array_filter($roster, fn (array $guest) => $guest['booking_id'] === $item?->id) : [];
-            $sameParty = ! $usePartyPricing || (! array_diff_key($originalParty, $party['guests']) && ! array_diff_key($party['guests'], $originalParty));
+            $sameParty = ! $usePartyPricing || (
+                ! array_diff_key($originalParty, $party['guests'])
+                && ! array_diff_key($party['guests'], $originalParty)
+                && ! array_intersect($editedGuestKeys, array_keys($party['guests']))
+            );
             $unchangedCharge = $item && $item->accommodation_unit_id === $unitId && $item->id === $target?->id && $sameParty
                 && $duration === ($booking->isHourly() ? (int) $item->hours_count : (int) $item->nights_count)
                 && ($index !== 0 || $selection['activity_ids'] === null);
@@ -327,20 +363,38 @@ class BookingChangeService
             $deposit += $itemDeposit;
             $data = $item ? $item->financialSummary(false)['financials'] : null;
             $this->appendLines($proposed, $target, $unit, $price, $data, $usePartyPricing && $price ? $claimPolicy : null, $claimUpdates);
+            $unitNewClaims = [];
+            if ($modern && $party) {
+                foreach (array_keys($party['guests']) as $gk) {
+                    if (isset($newClaimsByGuest[$gk])) {
+                        $unitNewClaims[$gk] = $newClaimsByGuest[$gk];
+                        $proposed['pending_discounts'][] = [
+                            'claim_id' => null,
+                            'booking_id' => $target?->id,
+                            'guest_key' => $gk,
+                            'discount_name' => $newClaimsByGuest[$gk]['discount_name'],
+                            'holder_name' => $newClaimsByGuest[$gk]['holder_name'],
+                            'status' => BookingDiscountClaim::STATUS_PENDING,
+                            'additional_savings_centavos' => null,
+                            'review_reason' => 'Newly declared discount awaiting verification',
+                        ];
+                    }
+                }
+            }
             $scheduled = [
                 'booking_id' => $target?->id, 'unit_id' => $unitId, 'guests_count' => $guests, 'activities' => $extras,
                 'deposit' => $itemDeposit, 'breakdown' => $price?->toArray(), 'recheck_claims' => ! $usePartyPricing && ! $unchangedCharge && $item
                     && ($item->accommodation_unit_id !== $unitId || $duration !== (int) ($booking->isHourly() ? $item->hours_count : $item->nights_count)),
             ];
             if ($modern) {
-                $scheduled += ['party' => $party, 'claim_updates' => $claimUpdates, 'claim_policy' => $claimPolicy, 'promotion_id' => $promotionId];
+                $scheduled += ['party' => $party, 'claim_updates' => $claimUpdates, 'claim_policy' => $claimPolicy, 'promotion_id' => $promotionId, 'new_claims' => $unitNewClaims];
             } elseif ($usePartyPricing && $price) {
                 $scheduled += ['claim_updates' => $claimUpdates, 'claim_policy' => $claimPolicy, 'promotion_id' => $promotionId];
             }
             $schedules[] = $scheduled;
         }
 
-        if ($reschedule || ($modern && $unitChanged)) {
+        if ($reschedule || ($modern && ($unitChanged || $partyChanged))) {
             foreach (CarbonPeriod::create($in, '1 day', Carbon::parse($out)->subDay()) as $day) {
                 $occupied = Booking::active()->occupyingDate($day->toDateString())->whereKeyNot($items->modelKeys());
                 $used = $locked ? $occupied->lockForUpdate()->get(['id', 'guests_count'])->sum('guests_count') : $occupied->sum('guests_count');
@@ -697,28 +751,86 @@ class BookingChangeService
             }
         }
 
+        $newClaims = $row['new_claims'] ?? [];
+        $createdNewClaims = [];
         $index = 0;
         foreach ($party['guests'] as $key => $guest) {
             $index++;
+            $createdClaim = null;
+            if (isset($newClaims[$key])) {
+                $nc = $newClaims[$key];
+                $createdClaim = $item->discountClaims()->create([
+                    'discount_id' => $nc['discount_id'],
+                    'discount_name' => $nc['discount_name'],
+                    'discount_value' => $nc['discount_value'],
+                    'discount_applies_to' => $nc['discount_applies_to'],
+                    'holder_name' => $nc['holder_name'],
+                    'id_number' => $nc['id_number'],
+                    'proof_path' => $nc['proof_path'],
+                    'computed_amount' => 0,
+                    'status' => BookingDiscountClaim::STATUS_PENDING,
+                ]);
+                $createdNewClaims[] = $createdClaim;
+            }
+
             if ($guest['id'] !== null) {
-                BookingGuest::whereKey($guest['id'])->update([
-                    'booking_id' => $item->id, 'guest_index' => $index,
-                    'booking_discount_claim_id' => $guest['claim_id'] ?? $links[$key] ?? null,
+                $updates = [
+                    'booking_id' => $item->id,
+                    'guest_index' => $index,
+                    'booking_discount_claim_id' => $createdClaim?->id ?? $guest['claim_id'] ?? $links[$key] ?? null,
+                ];
+                if ($createdClaim) {
+                    $updates['discount_id'] = $createdClaim->discount_id;
+                }
+                if (! empty($guest['edited'])) {
+                    $updates['first_name'] = $guest['first_name'];
+                    $updates['middle_name'] = $guest['middle_name'];
+                    $updates['last_name'] = $guest['last_name'];
+                    $updates['age'] = $guest['age'];
+                    $updates['guest_category'] = $guest['guest_category'];
+                }
+                BookingGuest::whereKey($guest['id'])->update($updates);
+            } elseif (! empty($guest['is_new']) || ! empty($guest['edited'])) {
+                $item->guests()->create([
+                    'guest_index' => $index,
+                    'is_primary' => false,
+                    'first_name' => $guest['first_name'] ?: 'Guest',
+                    'middle_name' => $guest['middle_name'] ?? null,
+                    'last_name' => $guest['last_name'] ?: (string) $index,
+                    'age' => $guest['age'],
+                    'guest_category' => $guest['guest_category'] ?? BookingGuest::CATEGORY_ADULT,
+                    'discount_id' => $createdClaim?->discount_id ?? null,
+                    'booking_discount_claim_id' => $createdClaim?->id ?? null,
                 ]);
             }
         }
-        if ($row['breakdown']) {
-            $claims = $item->discountClaims()->whereIn('id', array_keys($row['claim_updates']))->get();
-            $item->discount_id = $row['promotion_id'];
-            $item->discount_verification_status = $claims->contains('status', BookingDiscountClaim::STATUS_PENDING)
-                ? BookingDiscountClaim::STATUS_PENDING : ($claims->contains('status', BookingDiscountClaim::STATUS_APPROVED) ? BookingDiscountClaim::STATUS_APPROVED : null);
-            $labels = $claims->where('computed_amount', '>', 0)->pluck('discount_name');
-            if (($row['claim_policy']['promotion_discount_centavos'] ?? 0) > 0 && $row['promotion_id']) {
-                $labels->prepend(\App\Models\Discount::find($row['promotion_id'])?->name);
+        if ($row['breakdown'] || $createdNewClaims !== []) {
+            $claimIds = array_merge(array_keys($row['claim_updates']), array_map(fn ($c) => $c->id, $createdNewClaims));
+            $claims = $item->discountClaims()->whereIn('id', $claimIds)->get();
+            if ($row['breakdown']) {
+                $item->discount_id = $row['promotion_id'];
             }
-            $item->discount_label = $labels->filter()->unique()->implode(' + ') ?: null;
+            $item->discount_verification_status = $claims->contains('status', BookingDiscountClaim::STATUS_PENDING)
+                ? BookingDiscountClaim::STATUS_PENDING
+                : ($claims->contains('status', BookingDiscountClaim::STATUS_APPROVED) ? BookingDiscountClaim::STATUS_APPROVED : null);
+            if ($row['breakdown']) {
+                $labels = $claims->where('computed_amount', '>', 0)->pluck('discount_name');
+                if (($row['claim_policy']['promotion_discount_centavos'] ?? 0) > 0 && $row['promotion_id']) {
+                    $labels->prepend(\App\Models\Discount::find($row['promotion_id'])?->name);
+                }
+                $item->discount_label = $labels->filter()->unique()->implode(' + ') ?: null;
+            }
         }
         $item->save();
+
+        if ($createdNewClaims !== []) {
+            \App\Models\NotificationModel::notifyAdminsAndStaff(
+                'discount',
+                'Discount ID Verification Needed',
+                count($createdNewClaims).' new guest discount '.(count($createdNewClaims) === 1 ? 'claim' : 'claims').' submitted on modified reservation '.$item->displayReference().'.',
+                ['booking_id' => $item->id]
+            );
+        }
     }
 
     private function applyClaimUpdatesOnly(Booking $item, array $row): void
@@ -835,6 +947,31 @@ class BookingChangeService
             }
             $selection['guest_assignments'] = array_map(fn ($id) => $id === null ? null : (int) $id, $assignments);
             ksort($selection['guest_assignments']);
+            if (! empty($data['guest_details']) && is_array($data['guest_details'])) {
+                $normalizedDetails = [];
+                foreach ($data['guest_details'] as $k => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+                    $gk = (string) ($row['guest_key'] ?? $k);
+                    if ($gk === '') {
+                        continue;
+                    }
+                    $normalizedDetails[$gk] = [
+                        'guest_key' => $gk,
+                        'first_name' => trim((string) ($row['first_name'] ?? '')),
+                        'middle_name' => isset($row['middle_name']) && trim((string) $row['middle_name']) !== '' ? trim((string) $row['middle_name']) : null,
+                        'last_name' => trim((string) ($row['last_name'] ?? '')),
+                        'age' => isset($row['age']) && $row['age'] !== '' ? (int) $row['age'] : null,
+                        'discount_id' => ! empty($row['discount_id']) ? (int) $row['discount_id'] : null,
+                        'id_number' => isset($row['id_number']) && trim((string) $row['id_number']) !== '' ? trim((string) $row['id_number']) : null,
+                    ];
+                }
+                ksort($normalizedDetails);
+                if ($normalizedDetails !== []) {
+                    $selection['guest_details'] = $normalizedDetails;
+                }
+            }
         }
 
         return $selection;
@@ -843,11 +980,23 @@ class BookingChangeService
     private function hash(array $plan): string
     {
         // Exclude raw payment transaction log (which changes when the staged deposit Payment is created/uploaded)
-        // while still hashing verified_payments_centavos, totals, discounts, fees, and revision state.
+        // and uploaded proof filenames (which are stored at commit time after JSON preview)
+        // while still hashing verified_payments_centavos, totals, discounts, fees, guest details, and revision state.
         unset(
             $plan['current']['financials']['payment_transactions'],
             $plan['proposed']['financials']['payment_transactions']
         );
+        if (isset($plan['schedules']) && is_array($plan['schedules'])) {
+            foreach ($plan['schedules'] as &$sched) {
+                if (isset($sched['new_claims']) && is_array($sched['new_claims'])) {
+                    foreach ($sched['new_claims'] as &$nc) {
+                        unset($nc['proof_path']);
+                    }
+                    unset($nc);
+                }
+            }
+            unset($sched);
+        }
 
         return hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR));
     }
