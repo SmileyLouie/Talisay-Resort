@@ -334,8 +334,9 @@ class WebRefundController extends Controller
 
         DB::transaction(function () use ($refundRequest, $data, $request) {
             $refundRequest = RefundRequest::query()->lockForUpdate()->findOrFail($refundRequest->id);
-            if ($refundRequest->status !== RefundRequest::STATUS_REJECTED) {
-                throw ValidationException::withMessages(['refund' => 'Only declined refund requests can be reopened.']);
+            if (! in_array($refundRequest->status, [RefundRequest::STATUS_REJECTED, 'failed'], true)
+                || filled($refundRequest->payout_reference) || $refundRequest->completed_at || $refundRequest->refunded_at) {
+                throw ValidationException::withMessages(['refund' => 'Only declined or failed requests with no recorded payout can be reopened.']);
             }
 
             AuditLog::log('refund_request_reopened', $refundRequest, [

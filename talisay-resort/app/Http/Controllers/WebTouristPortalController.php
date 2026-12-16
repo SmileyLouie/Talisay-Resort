@@ -1617,6 +1617,8 @@ class WebTouristPortalController extends WebControllers
             'guests.*.last_name'    => 'nullable|string|max:80',
             'guests.*.age'          => 'nullable|integer|min:0|max:120',
             'guests.*.discount_id'  => 'nullable|integer|exists:discounts,id',
+            'guests.*.assigned_unit_id' => 'nullable|integer|exists:accommodation_units,id',
+            'booker_is_staying'    => 'sometimes|boolean',
             'guests.*.id_number'    => 'nullable|string|max:80',
             'guests.*.proof_image'  => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
         ]);
@@ -1711,7 +1713,8 @@ class WebTouristPortalController extends WebControllers
 
             $manifest[] = [
                 'guest_index'    => $displayIdx,
-                'is_primary'     => $displayIdx === 1,
+                'is_primary'     => $displayIdx === 1 && $request->boolean('booker_is_staying', true),
+                'assigned_unit_id' => isset($gRow['assigned_unit_id']) ? (int) $gRow['assigned_unit_id'] : null,
                 'first_name'     => $first !== '' ? $first : 'Guest',
                 'middle_name'    => $middle !== '' ? $middle : null,
                 'last_name'      => $last !== '' ? $last : "#{$displayIdx}",

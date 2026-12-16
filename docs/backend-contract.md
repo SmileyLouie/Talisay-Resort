@@ -130,3 +130,37 @@ The contract fixtures can be used independently of the test database. The API an
 Use a disposable MySQL 8 instance bound to `127.0.0.1:33417` with an empty schema named `talisay_phase2_test`. The standalone harness `php tests/Integration/MySqlReservationConcurrency.php` refuses other schemas and resets only that isolated schema. Set the application environment to testing, database connection to MySQL and broadcaster to `log`. It runs two independent PHP workers against the same room and two independent payout requests carrying the same reference. It checks for one winning reservation, one conflicting reservation, one completed payout and one cash-flow outflow. The existing legacy migration index names were shortened where MySQL disallows names longer than 64 characters.
 
 Phase 2 verification on MySQL 8.0.42 passed 99 focused tests and 864 assertions. The standalone MySQL concurrency harness passed both races. The full SQLite suite passed 377 tests and 2,890 assertions. Database migrations were applied only on the isolated test instance. Manual frontend and printable-layout integration are outside these results.
+
+## Phase 2 completion review
+
+Backend review starts at `9e79525`. The comparison uses admin `cc3ceb3` and tourist `0f6a014`, both originally audited at backend `2b61a02`. The three branch diffs touch disjoint file paths. No branches were merged during this review.
+
+| Surface | Verified backend endpoint |
+| --- | --- |
+| Financial details and receipts | `GET /api/bookings/{booking}`, `GET /api/bookings/{booking}/receipt?format=financials`, `GET /tourist/bookings/{booking}/receipt`. Ordinary API receipt downloads still return a PDF. |
+| Modification and rescheduling | `POST /api/bookings/{booking}/modify/preview` and `.../modify`, plus the equivalent `/tourist/bookings` routes. Reschedule dates are part of the quote. An additional deposit uses existing proof and staff-verification routes. |
+| Cancellation | Guest `POST /api/bookings/{booking}/cancel` or `POST /tourist/bookings/{booking}/cancel`, and staff `POST /bookings/{booking}/cancellation-requests/{request}/approve` or `.../decline`. |
+| Refunds | `GET /refunds`, `POST /refunds/{request}/approve`, `.../reject`, `.../mark-refunded`, and `.../reopen`. Guest overpayment review uses `POST /api/bookings/{booking}/refund` or its tourist equivalent. |
+| Fee settings and discount review | `POST /file-maintenance/policies/settings`, `POST /bookings/{booking}/discount-claims/{claim}/verify`, and `POST /bookings/{booking}/discount-claims/approve-all`. |
+| Eligibility and availability | `GET /booking/availability`, `GET /tourist/accommodations/{unit}/check-availability`, and `GET /api/bookings/{booking}/actions` or its tourist equivalent. |
+
+The public v1 names and shapes remain compatible. The completion fixes preserve fractional pesos when converting to centavos, include settled change deposits when calculating cancellation refunds, freeze the cancellation fee and retained amount, and keep one open change deposit per reservation. The tourist form’s explicit room assignments now drive per-room party counts and discount claim ownership. The fee settings form can clear all applicable modification types.
+
+Phase 3 browser checks must include the shared-room admin approval form. At `cc3ceb3`, its approve button submits the decision without `qualifying_amount_centavos` or the required basis note. The backend keeps these claims pending. Wire both inputs into the per-claim form and keep bulk approval limited to eligible claims. At `0f6a014`, the receipt’s registered-guest section queries the lead booking only. Render the roster across the active booking group when showing the group receipt. Connect a guest overpayment action to the existing refund request route if it is exposed in the tourist UI.
+
+The old `finance.refunds.*` screens reference unregistered route names. The active `/refunds` queue is the supported workflow. A separate finance refund console and automatic shared-occupancy discount projections remain outside the verified endpoint set. Unknown statutory savings continue to return null pending staff review.
+
+### Migration and rollout checklist
+
+Apply the following on the authorized integration database, after backup and before browser testing:
+
+- `2026_12_16_130000_create_cancellation_requests_table.php`
+- `2026_12_16_131000_create_booking_change_quotes_table.php`
+- `2026_12_16_132000_add_discount_verification_basis.php`
+- `2026_12_16_133000_create_refund_payout_references_table.php`
+
+Once Phase 3 is authorized, start `revision/integration` from the reviewed backend head and integrate the pinned admin and tourist commits there. The review confirmed that the paths changed by those commits do not overlap the backend or each other. Check the admin basis fields, the printable group roster, the stale-quote and deposit redirects, and the existing refund queue before requesting a merge to main.
+
+Management still needs to approve the shared-occupancy Senior/PWD qualifying basis and confirm VAT registration and exemption treatment, the cancellation fee basis and treatment of any amount above collected funds, which changes should incur a fee, and the deposit verification policy. The backend keeps shared-room deductions pending without a verified basis, caps retained cancellation fees at collectible funds, and waits for an additional deposit to be verified before applying the quoted change.
+
+Final review verification: 379 SQLite tests and 2,922 assertions passed. The isolated MySQL 8.0.42 run passed 46 focused tests and 503 assertions. The two-worker MySQL harness again produced one reservation and one availability conflict for the same room, plus one payout and one cash-flow entry for the same payout reference. The tourist commit's standalone Node suite passed 20 tests. MySQL migrations ran only in the isolated schema. No integration or main merge was performed.

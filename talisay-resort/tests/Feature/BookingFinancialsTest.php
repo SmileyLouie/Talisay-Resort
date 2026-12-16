@@ -14,6 +14,15 @@ class BookingFinancialsTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_centavo_conversion_keeps_fractional_pesos_for_decimal_and_float_inputs(): void
+    {
+        $financials = \App\Services\Pricing\BookingFinancials::class;
+        $this->assertSame(1875, $financials::centavos(18.75));
+        $this->assertSame(1875, $financials::centavos('18.75'));
+        $this->assertSame(101, $financials::centavos(1.005));
+        $this->assertSame(-101, $financials::centavos(-1.005));
+    }
+
     public function test_group_summary_reconciles_verified_money_and_ignores_pending_receipts(): void
     {
         $user = User::factory()->create(['role' => 'tourist']);

@@ -14,7 +14,9 @@ class BookingFinancials
 {
     public static function centavos(string|float|int|null $pesos): int
     {
-        return BigDecimal::of($pesos ?? 0)->multipliedBy(100)->toScale(0, RoundingMode::HalfUp)->toInt();
+        $decimal = is_float($pesos) ? BigDecimal::fromFloatShortest($pesos) : BigDecimal::of($pesos ?? 0);
+
+        return $decimal->multipliedBy(100)->toScale(0, RoundingMode::HalfUp)->toInt();
     }
 
     public function balances(int $total, int $verified, int $refunded, int $deposit): array
@@ -39,12 +41,7 @@ class BookingFinancials
         $items = $group ? $booking->groupSiblings() : collect([$booking]);
         $items = $booking->newCollection($items->all());
         $items->loadMissing(['payment', 'activities', 'discountClaims', 'guests', 'accommodationUnit']);
-        $fundedIds = $items->modelKeys();
-        if ($group && $booking->group_reference_no) {
-            $fundedIds = [...$fundedIds, ...Booking::where('group_reference_no', $booking->group_reference_no)
-                ->where('policy_snapshot->removed_by_modification', true)->pluck('id')->all()];
-        }
-        $payments = Payment::whereIn('booking_id', $fundedIds)->get();
+        $payments = Payment::whereIn('booking_id', $this->fundedBookingIds($booking, $group, $items->modelKeys()))->get();
         $requests = RefundRequest::whereIn('booking_id', $items->pluck('id'))->get();
         $verified = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountCollected()));
         $refunded = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountRefunded()));
@@ -94,8 +91,12 @@ class BookingFinancials
         }
 
         $decision = $group && $booking->status === Booking::STATUS_CANCELLED ? $booking->cancellationRequest() : null;
-        if ($decision?->settlement_centavos !== null) {
-            $total = $decision->settlement_centavos;
+        if ($group && $booking->status === Booking::STATUS_CANCELLED) {
+            $total = $decision?->settlement_centavos ?? $booking->policy_snapshot['cancellation_settlement_centavos'] ?? $total;
+            if ($requests->contains(fn (RefundRequest $request) => $request->is_force_majeure_override
+                && in_array($request->status, [RefundRequest::STATUS_APPROVED, RefundRequest::STATUS_PROCESSING, RefundRequest::STATUS_REFUNDED], true))) {
+                $total = 0;
+            }
             $summary['cancellation_settlement_centavos'] = $total;
             $summary['lines'] = [$this->line($booking, 'cancellation_settlement', 'Cancellation settlement', 1, $total, $total)];
         }
@@ -121,6 +122,17 @@ class BookingFinancials
                 default => 'unpaid',
             },
         ];
+    }
+
+    public function fundedBookingIds(Booking $booking, bool $group, ?array $ids = null): array
+    {
+        $ids ??= $group ? $booking->groupSiblings()->pluck('id')->all() : [$booking->id];
+        if ($group && $booking->group_reference_no) {
+            $ids = [...$ids, ...Booking::where('group_reference_no', $booking->group_reference_no)
+                ->where('policy_snapshot->removed_by_modification', true)->pluck('id')->all()];
+        }
+
+        return array_values(array_unique($ids));
     }
 
     public function depositFor(Booking $booking, int $total): int

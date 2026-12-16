@@ -55,6 +55,10 @@ class RefundPolicyAndQueueFlowTest extends TestCase
                 'reschedule_applies_to' => 'both',
                 'refund_processing_days' => '2–4 business days',
                 'refund_admin_fee_percent' => 5,
+                'modification_fee_percent' => '2.25',
+                'reschedule_fee_percent' => '2.50',
+                'cancellation_fee_percent' => '1.25',
+                'modification_fee_types' => ['downgrade'],
                 'refund_allow_force_majeure' => '1',
                 'refund_methods_enabled' => ['gcash', 'gotyme', 'cash'],
             ])
@@ -66,6 +70,14 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSee('2–4 business days')
             ->assertSee('5% refund processing fee')
             ->assertSee('GCash, GoTyme, Cash at Front Desk');
+
+        $this->assertSame(['downgrade'], json_decode(SystemSetting::get('modification_fee_types'), true));
+        $this->post(route('maintenance.policies.settings'), [
+            'cancellation_policy_applies_to' => 'both', 'cancellation_window_days' => 3,
+            'reschedule_enabled' => '1', 'reschedule_min_days_before' => 1, 'reschedule_applies_to' => 'both',
+            'modification_fee_percent' => '2.25', 'reschedule_fee_percent' => '2.50', 'cancellation_fee_percent' => '1.25',
+        ])->assertSessionHasNoErrors();
+        $this->assertSame([], json_decode(SystemSetting::get('modification_fee_types'), true));
     }
 
     public function test_guest_cancellation_creates_refund_request_and_admin_can_approve_and_mark_refunded_with_cashflow(): void
@@ -295,5 +307,14 @@ class RefundPolicyAndQueueFlowTest extends TestCase
             ->assertSessionHasNoErrors();
         $this->assertSame(RefundRequest::STATUS_PENDING, $rejectReq->fresh()->status);
         $this->assertSame($originalReservationStatus, $booking->fresh()->status);
+
+        $rejectReq->update(['status' => 'failed', 'payout_reference' => 'CHECK-PAYOUT-FIRST']);
+        $this->post(route('refunds.reopen', $rejectReq), ['admin_notes' => 'Review retry'])
+            ->assertSessionHasErrors('refund');
+        $this->assertSame('failed', $rejectReq->fresh()->status);
+        $rejectReq->update(['payout_reference' => null]);
+        $this->post(route('refunds.reopen', $rejectReq), ['admin_notes' => 'No disbursement found'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(RefundRequest::STATUS_PENDING, $rejectReq->fresh()->status);
     }
 }

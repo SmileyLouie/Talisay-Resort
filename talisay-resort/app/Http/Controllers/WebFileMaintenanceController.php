@@ -223,8 +223,9 @@ class WebFileMaintenanceController extends Controller
                 SystemSetting::set($fee, (string) round((float) $data[$fee], 2));
             }
         }
-        if (isset($data['modification_fee_types'])) {
-            SystemSetting::set('modification_fee_types', json_encode($data['modification_fee_types'], JSON_THROW_ON_ERROR));
+        if (isset($data['modification_fee_types'])
+            || isset($data['modification_fee_percent'], $data['reschedule_fee_percent'], $data['cancellation_fee_percent'])) {
+            SystemSetting::set('modification_fee_types', json_encode($data['modification_fee_types'] ?? [], JSON_THROW_ON_ERROR));
         }
         SystemSetting::set('refund_allow_force_majeure', $request->boolean('refund_allow_force_majeure', true) ? '1' : '0');
         SystemSetting::set('max_reschedules_per_booking', (string) ((int) ($data['max_reschedules_per_booking'] ?? 1)));

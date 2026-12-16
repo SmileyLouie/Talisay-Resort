@@ -481,10 +481,20 @@ class BookingService
             $adults = max(1, (int) ($data['guests_count'] ?? 1));
             $children = 0;
         }
-        $parties = self::splitParty($units, $adults, $children);
+        $manifest = collect($data['guest_manifest'] ?? []);
+        $explicitAssignments = $manifest->contains(fn (array $guest) => ! empty($guest['assigned_unit_id']));
+        $rosters = $explicitAssignments
+            ? $this->assignedGuestRosters($units, $manifest->all(), $adults, $children)
+            : [];
+        $parties = $explicitAssignments
+            ? array_map(fn ($guests) => [
+                collect($guests)->where('guest_category', \App\Models\BookingGuest::CATEGORY_ADULT)->count(),
+                collect($guests)->where('guest_category', '!=', \App\Models\BookingGuest::CATEGORY_ADULT)->count(),
+            ], $rosters)
+            : self::splitParty($units, $adults, $children);
         $note = trim((string) ($data['special_requests'] ?? ''));
 
-        $bookings = DB::transaction(function () use ($units, $parties, $data, $note, $adults, $children) {
+        $bookings = DB::transaction(function () use ($units, $parties, $data, $note, $adults, $children, $rosters) {
             AccommodationUnit::whereKey(collect($units)->pluck('id')->all())->orderBy('id')->lockForUpdate()->get();
             $perUnitOverrides = [];
             $perUnitDiscountMeta = [];
@@ -507,6 +517,15 @@ class BookingService
                 }
                 foreach ($groupClaimsInput as $cIdx => $claimRow) {
                     $targetUnitIdx = $cIdx % count($units);
+                    if ($rosters !== []) {
+                        $guestIndex = (int) ($claimRow['guest_index'] ?? 0);
+                        $targetUnitIdx = collect($rosters)->search(fn (array $guests) => collect($guests)->contains(
+                            fn (array $guest) => $guest['guest_index'] === $guestIndex
+                        ), true);
+                        if ($targetUnitIdx === false) {
+                            throw new BookingConflictException('Attach each discount claim to the guest who qualifies.');
+                        }
+                    }
                     $perUnitClaims[$targetUnitIdx][] = $claimRow;
                 }
                 foreach ($units as $idx => $u) {
@@ -686,7 +705,7 @@ class BookingService
                     'children' => $c,
                     'activity_ids' => $i === 0 ? ($data['activity_ids'] ?? []) : [],
                     'activity_people' => $i === 0 ? ($data['activity_people'] ?? []) : [],
-                    'guest_manifest' => $i === 0 ? ($data['guest_manifest'] ?? []) : [],
+                    'guest_manifest' => $rosters[$i] ?? ($i === 0 ? ($data['guest_manifest'] ?? []) : []),
                     'special_requests' => mb_substr(trim('Party: '.$party.'. '.$note), 0, 1000),
                 ]);
                 if (array_key_exists($i, $perUnitCustomDown)) {
@@ -777,6 +796,59 @@ class BookingService
      *
      * @throws BookingConflictException
      */
+    private function assignedGuestRosters(array $units, array $guests, int $adults, int $children): array
+    {
+        if (count($guests) !== $adults + $children) {
+            throw new BookingConflictException('Enter a guest for every person in the declared party.');
+        }
+
+        $byUnit = collect($guests)->groupBy('assigned_unit_id');
+        $unitIds = collect($units)->pluck('id');
+        if ($byUnit->keys()->diff($unitIds)->isNotEmpty()) {
+            throw new BookingConflictException('Assign every guest to a selected accommodation.');
+        }
+
+        $knownChildren = collect($guests)->filter(fn (array $guest) => isset($guest['age']) && $guest['age'] < 18)->count();
+        $unassignedChildren = $children - $knownChildren;
+        $rosters = [];
+        foreach ($units as $unit) {
+            $roster = $byUnit->get($unit->id, collect())->all();
+            $hasAdult = collect($roster)->contains(fn (array $guest) => ($guest['age'] ?? 0) >= 18);
+            foreach ($roster as &$guest) {
+                if (! isset($guest['age']) && ! $hasAdult) {
+                    $guest['guest_category'] = \App\Models\BookingGuest::CATEGORY_ADULT;
+                    $guest['keep_adult_assignment'] = true;
+                    $hasAdult = true;
+                }
+            }
+            unset($guest);
+            if (! $hasAdult) {
+                throw new BookingConflictException("Assign at least one adult to {$unit->unit_number}.");
+            }
+            $rosters[] = $roster;
+        }
+
+        foreach ($rosters as $i => &$roster) {
+            foreach ($roster as &$guest) {
+                if ($unassignedChildren > 0 && ! isset($guest['age']) && empty($guest['keep_adult_assignment']) && empty($guest['discount_id'])) {
+                    $guest['guest_category'] = \App\Models\BookingGuest::CATEGORY_CHILD;
+                    $unassignedChildren--;
+                }
+            }
+            unset($guest);
+            $adultCount = collect($roster)->where('guest_category', \App\Models\BookingGuest::CATEGORY_ADULT)->count();
+            if ($problem = $units[$i]->partyProblem($adultCount, count($roster) - $adultCount, array_column($roster, 'age'))) {
+                throw new BookingConflictException($problem);
+            }
+        }
+        unset($roster);
+        if ($unassignedChildren !== 0) {
+            throw new BookingConflictException('The guest ages and accommodation assignments must match the declared party.');
+        }
+
+        return $rosters;
+    }
+
     public static function splitParty(array $units, int $adults, int $children): array
     {
         $count = count($units);
@@ -1066,6 +1138,10 @@ class BookingService
         ]);
 
         $fresh = $booking->fresh(['payment', 'accommodationUnit', 'user']);
+        $fresh->update(['policy_snapshot' => array_replace($fresh->policy_snapshot ?? [], [
+            'cancellation_settlement_centavos' => BookingFinancials::centavos($previewBefore['kept']),
+            'cancellation_fee_snapshot' => $previewBefore['fee_snapshot'] ?? null,
+        ])]);
         $fresh->syncDerivedStatuses(true);
 
         if (RefundRequest::ready() && ($previewBefore['paid'] ?? 0) > 0 && (($previewBefore['refund'] ?? 0) > 0 || ! empty($refundPayout['request_force_majeure']))) {
@@ -1132,18 +1208,14 @@ class BookingService
      */
     public function previewCancellation(Booking $booking, bool $groupScope = true): array
     {
-        $payment = $booking->payment()->first();
-        $payments = $payment ? collect([$payment]) : collect();
-        if ($groupScope && $payment && $booking->isGroupLead()) {
-            $payments = $payments->concat($payment->groupPayments()->filter(
-                fn (Payment $other) => $other->booking?->status !== Booking::STATUS_CANCELLED
-            ));
-        }
-        $paid = round($payments->sum(fn (Payment $item) => $item->amountCollected()), 2);
-        $completed = round($payments->sum(fn (Payment $item) => $item->amountRefunded()), 2);
+        $group = $groupScope && $booking->isGroupLead();
+        $ids = app(BookingFinancials::class)->fundedBookingIds($booking, $group);
+        $payments = Payment::whereIn('booking_id', $ids)->get();
+        $paid = $payments->sum(fn (Payment $item) => BookingFinancials::centavos($item->amountCollected())) / 100.0;
+        $completed = $payments->sum(fn (Payment $item) => BookingFinancials::centavos($item->amountRefunded())) / 100.0;
         $net = max(0, round($paid - $completed, 2));
 
-        if (! $payment || $paid <= 0) {
+        if ($paid <= 0) {
             return [
                 'paid' => 0.0,
                 'percent' => 0,
@@ -1173,10 +1245,15 @@ class BookingService
         $grossRefund = round($paid * $percent / 100, 2);
         $feePct = ResortPolicy::refundAdminFeePercent();
         $processingFee = ($grossRefund > 0 && $feePct > 0) ? round($grossRefund * ($feePct / 100), 2) : 0.0;
-        $nonFeeBasis = BookingFinancials::centavos($booking->total_amount)
-            - (int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
-            - (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0);
-        $cancellationFee = ResortPolicy::feeCentavos('cancellation', $nonFeeBasis) / 100;
+        $chargedItems = $group ? $booking->groupSiblings() : collect([$booking]);
+        $nonFeeBasis = $chargedItems->sum(function (Booking $item): int {
+            [$grossAccommodation] = app(DiscountClaimPricing::class)->chargeBases($item);
+
+            return max(0, $grossAccommodation - BookingFinancials::centavos($item->discount_amount));
+        });
+        $quotedFee = ResortPolicy::feeCentavos('cancellation', $nonFeeBasis);
+        $refundableBeforeFee = max(0, BookingFinancials::centavos(round($grossRefund - $processingFee - $completed, 2)));
+        $cancellationFee = min($quotedFee, $refundableBeforeFee) / 100;
         $refund = max(0.0, round($grossRefund - $processingFee - $completed - $cancellationFee, 2));
         $kept = round(max(0, $net - $refund), 2);
 
@@ -1193,6 +1270,11 @@ class BookingService
         return compact('paid', 'percent', 'refund', 'kept', 'rule') + [
             'processing_fee' => $processingFee,
             'cancellation_fee' => $cancellationFee,
+            'fee_snapshot' => [
+                'type' => 'cancellation', 'rate' => ResortPolicy::feePercent('cancellation'),
+                'basis_centavos' => $nonFeeBasis, 'quoted_centavos' => $quotedFee,
+                'amount_centavos' => BookingFinancials::centavos($cancellationFee),
+            ],
             'message' => $message,
         ];
     }
@@ -1234,10 +1316,10 @@ class BookingService
         $metadata['refund_amount'] = $preview['refund'];
         $metadata['kept_amount'] = $preview['kept'];
         $metadata['refund_rule'] = $preview['rule'];
-        $metadata['amount_collected'] = $preview['paid'];
+        $metadata['amount_collected'] = $payment->amountCollected();
 
         $changes = ['metadata' => $metadata];
-        if ($preview['rule'] === 'unpaid' && $payment->status === 'pending') {
+        if ($payment->status === 'pending' && $metadata['amount_collected'] <= 0) {
             $changes['status'] = 'failed';
         }
 

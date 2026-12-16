@@ -74,7 +74,8 @@ class CancellationRequestService
                 }
                 $ids = $lead->groupSiblings()->pluck('id')->sort()->values();
                 Booking::whereKey($ids)->orderBy('id')->lockForUpdate()->get();
-                Payment::whereIn('booking_id', $ids)->orderBy('id')->lockForUpdate()->get();
+                $fundedIds = app(BookingFinancials::class)->fundedBookingIds($lead, true, $ids->all());
+                Payment::whereIn('booking_id', $fundedIds)->orderBy('id')->lockForUpdate()->get();
                 $lead->unsetRelation('payment');
                 if ($lead->groupSiblings()->contains(fn (Booking $item) => ! in_array($item->status, [Booking::STATUS_PENDING, Booking::STATUS_PAID], true))) {
                     throw new InvalidBookingTransitionException('One of the reserved accommodations can no longer be cancelled.');

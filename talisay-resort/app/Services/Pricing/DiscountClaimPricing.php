@@ -67,7 +67,7 @@ class DiscountClaimPricing
         $value = max(0, (float) $claim->discount_value);
         $amount = $claim->discount_type === Discount::TYPE_FIXED
             ? BookingFinancials::centavos($value)
-            : BigDecimal::of($basis)->multipliedBy(min(100, $value))->dividedBy(100, 0, RoundingMode::HalfUp)->toInt();
+            : BigDecimal::of($basis)->multipliedBy(BigDecimal::fromFloatShortest(min(100, $value)))->dividedBy(100, 0, RoundingMode::HalfUp)->toInt();
         $cap = BookingFinancials::centavos($claim->max_discount_amount);
 
         return min($basis, $cap > 0 ? $cap : $basis, $amount);

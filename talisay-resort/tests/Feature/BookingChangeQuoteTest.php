@@ -57,6 +57,9 @@ class BookingChangeQuoteTest extends TestCase
             ->assertOk()->assertJsonPath('financials.reschedule_fee_centavos', 5000);
         $this->assertSame(1, $booking->fresh()->reschedule_count);
         $this->assertSame(2, Booking::count());
+        SystemSetting::set('reschedule_fee_percent', '12.99');
+        $this->assertSame(5000, $booking->fresh()->financialSummary()['financials']['reschedule_fee_centavos']);
+        $this->assertSame('5', $booking->fresh()->policy_snapshot['change_fee_history'][0]['rate']);
     }
 
     public function test_change_requiring_deposit_stages_until_staff_verifies_it(): void
@@ -71,6 +74,10 @@ class BookingChangeQuoteTest extends TestCase
         $paymentId = $this->postJson($endpoint, $selection + ['quote_token' => $quote])
             ->assertAccepted()->assertJsonPath('status', 'awaiting_payment')->json('payment_id');
 
+        $newToken = $this->postJson("$endpoint/preview", $selection)->assertOk()->json('quote_token');
+        $this->postJson($endpoint, $selection + ['quote_token' => $newToken])
+            ->assertConflict()->assertJsonPath('code', 'duplicate_submission');
+        $this->assertSame(2, Payment::count());
         $this->assertNotSame($unit->id, $booking->fresh()->accommodation_unit_id);
         $payment = Payment::findOrFail($paymentId);
         $payment->update(['proof_path' => 'payments/test-receipt.jpg', 'transaction_id' => '0123456789012']);
@@ -78,6 +85,21 @@ class BookingChangeQuoteTest extends TestCase
         $this->assertSame($unit->id, $booking->fresh()->accommodation_unit_id);
         $this->assertSame(75000, $booking->fresh()->financialSummary()['financials']['verified_payments_centavos']);
         $this->assertSame(500.0, $original->fresh()->amountCollected());
+
+        SystemSetting::set('cancellation_fee_percent', '1.25');
+        $preview = app(BookingService::class)->previewCancellation($booking->fresh());
+        $this->assertSame(18.75, $preview['cancellation_fee'], json_encode($preview));
+        app(BookingService::class)->cancel($booking->fresh(), 'Guest cancelled amended stay');
+        $summary = $booking->fresh()->financialSummary()['financials'];
+        $this->assertSame(75000, $summary['verified_payments_centavos']);
+        $this->assertSame(1875, $summary['cancellation_settlement_centavos'], json_encode($booking->fresh()->policy_snapshot['cancellation_fee_snapshot']));
+        $this->assertSame(73125, $summary['refund_due_centavos']);
+        $this->assertSame('731.25', $booking->refundRequests()->sole()->refund_amount);
+        $this->assertSame(500.0, $original->fresh()->amountCollected());
+
+        SystemSetting::set('cancellation_fee_percent', '0');
+        $this->assertSame(1875, $booking->fresh()->policy_snapshot['cancellation_fee_snapshot']['amount_centavos']);
+        $this->assertSame(1875, $booking->fresh()->financialSummary()['financials']['cancellation_settlement_centavos']);
     }
 
     public function test_downgrade_keeps_verified_collection_and_allows_one_overpayment_request(): void

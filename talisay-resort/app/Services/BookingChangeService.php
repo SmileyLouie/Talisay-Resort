@@ -82,6 +82,13 @@ class BookingChangeService
                 throw new Conflict('stale_quote', 'The quote expired. Review the latest amount before confirming.');
             }
 
+            $hasOpenDeposit = BookingChangeQuote::where('booking_id', $booking->id)
+                ->whereKeyNot($quote->id)->where('expires_at', '>', now())
+                ->whereIn('deposit_payment_id', Payment::query()->where('status', 'pending')->select('id'))->exists();
+            if ($hasOpenDeposit) {
+                throw new Conflict('duplicate_submission', 'This reservation already has a change awaiting its deposit.');
+            }
+
             $this->lockInventory($booking, $selection);
             $plan = $this->plan($booking, $selection, true);
             if (! hash_equals($quote->plan_hash, $this->hash($plan))) {
