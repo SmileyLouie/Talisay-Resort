@@ -618,7 +618,33 @@
                 @php
                     $rcFundedIds = app(\App\Services\Pricing\BookingFinancials::class)->fundedBookingIds($booking, true, $groupBookings->pluck('id')->all());
                     $rcAllPayments = \App\Models\Payment::whereIn('booking_id', $rcFundedIds)->orderBy('id')->get();
+                    $rcFinAdj = is_array($fin['financial_adjustments'] ?? null) ? $fin['financial_adjustments'] : [];
+                    $rcOrigTotalCents = isset($fin['original_booking_total_centavos']) ? (int) $fin['original_booking_total_centavos'] : null;
+                    $rcOrigTotal = $rcOrigTotalCents !== null ? round($rcOrigTotalCents / 100, 2) : $bookingTotal;
                 @endphp
+                @if(!empty($rcFinAdj) || abs($rcOrigTotal - $bookingTotal) > 0.009)
+                    <div class="rc-card">
+                        <span class="rc-kicker">Original Billing &amp; Financial Adjustments</span>
+                        <div class="rc-line">
+                            <div class="desc">Original Booking Total</div>
+                            <div class="amt">₱{{ number_format($rcOrigTotal, 2) }}</div>
+                        </div>
+                        @foreach($rcFinAdj as $adj)
+                            @php $adjD = (int) ($adj['delta_centavos'] ?? 0); @endphp
+                            <div class="rc-line">
+                                <div class="desc">
+                                    {{ $adj['label'] ?? 'Financial adjustment' }}
+                                    <small>₱{{ number_format(((int) ($adj['previous']['booking_total_centavos'] ?? 0)) / 100, 2) }} → ₱{{ number_format(((int) ($adj['updated']['booking_total_centavos'] ?? 0)) / 100, 2) }}@if(!empty($adj['reason'])) · {{ $adj['reason'] }}@endif</small>
+                                </div>
+                                <div class="amt">{{ $adjD >= 0 ? '+' : '−' }}₱{{ number_format(abs($adjD) / 100, 2) }}</div>
+                            </div>
+                        @endforeach
+                        <div class="rc-line">
+                            <div class="desc"><strong>Updated Booking Total</strong></div>
+                            <div class="amt"><strong>₱{{ number_format($bookingTotal, 2) }}</strong></div>
+                        </div>
+                    </div>
+                @endif
                 @if($rcAllPayments->count() > 1)
                     <div class="rc-card">
                         <span class="rc-kicker">Individual Payment Transactions</span>

@@ -1074,6 +1074,9 @@
                         const reschFeeC = Number.isFinite(f.reschedule_fee_centavos) ? f.reschedule_fee_centavos : 0;
                         const cancelSettleC = Number.isFinite(f.cancellation_settlement_centavos) ? f.cancellation_settlement_centavos : 0;
                         const bookingTotalC = Number.isFinite(f.booking_total_centavos) ? f.booking_total_centavos : Math.round(totalRaw * 100);
+                        const origTotalC = Number.isFinite(f.original_booking_total_centavos) ? f.original_booking_total_centavos : bookingTotalC;
+                        const finAdjustments = Array.isArray(f.financial_adjustments) ? f.financial_adjustments : [];
+                        const payTransactions = Array.isArray(f.payment_transactions) ? f.payment_transactions : [];
                         const reqDepC = Number.isFinite(f.required_deposit_centavos) ? f.required_deposit_centavos : Math.round(downpaymentRaw * 100);
                         const verifiedPaidC = Number.isFinite(f.verified_payments_centavos) ? f.verified_payments_centavos : Math.round(paidRaw * 100);
                         const completedRefC = Number.isFinite(f.completed_refunds_centavos) ? f.completed_refunds_centavos : 0;
@@ -1184,9 +1187,14 @@
                             </div>` : '')}
 
                             <div style="display:flex;justify-content:space-between;margin-top:4px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.28);font-weight:700;color:#0f172a;">
-                                <span>${isCancelled ? 'Final Settlement Total' : 'Booking Total'}</span>
+                                <span>${isCancelled ? 'Final Settlement Total' : (finAdjustments.length > 0 ? 'Updated Booking Total' : 'Booking Total')}</span>
                                 <strong>${fmtCents(bookingTotalC)}</strong>
                             </div>
+                            ${(finAdjustments.length > 0 || origTotalC !== bookingTotalC) ? `
+                            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#475569;">
+                                <span>Original Booking Total</span>
+                                <span>${fmtCents(origTotalC)}</span>
+                            </div>` : ''}
                             ${reqDepC > 0 && reqDepC < bookingTotalC && !isCancelled ? `
                             <div style="display:flex;justify-content:space-between;color:#0369a1;font-size:12px;">
                                 <span>Required Down Payment${downpaymentPct > 0 && downpaymentPct < 100 ? ` (${downpaymentPct}%)` : ''}</span>
@@ -1220,6 +1228,32 @@
                             <div style="display:flex;justify-content:space-between;color:#7e22ce;font-weight:700;font-size:12.5px;">
                                 <span>Overpayment (Customer Credit)</span>
                                 <strong>${fmtCents(overpayC)}</strong>
+                            </div>` : ''}
+                            ${(finAdjustments.length > 0 || payTransactions.length > 1) ? `
+                            <div style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.45);display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:#334155;">
+                                ${finAdjustments.length > 0 ? `
+                                <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#475569;">Financial Adjustments (${finAdjustments.length})</div>
+                                ${finAdjustments.map((adj) => {
+                                    const d = Number(adj.delta_centavos || 0);
+                                    const pC = Number(adj.previous?.booking_total_centavos || 0);
+                                    const uC = Number(adj.updated?.booking_total_centavos || 0);
+                                    const sign = d >= 0 ? '+' : '−';
+                                    const clr = d < 0 ? '#047857' : (d > 0 ? '#b45309' : '#475569');
+                                    return `<div style="display:flex;justify-content:space-between;gap:8px;background:#ffffff;border:1px solid #e2e8f0;border-radius:7px;padding:4px 7px;">
+                                        <div><strong>${escapeBookingHtml(adj.label || 'Adjustment')}</strong><div style="font-size:10.5px;color:#64748b;">${fmtCents(pC)} → ${fmtCents(uC)}${adj.reason ? ' · ' + escapeBookingHtml(adj.reason) : ''}</div></div>
+                                        <strong style="color:${clr};white-space:nowrap;">${sign}${fmtCents(Math.abs(d))}</strong>
+                                    </div>`;
+                                }).join('')}` : ''}
+                                ${payTransactions.length > 1 ? `
+                                <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#475569;margin-top:2px;">Payment Transactions (${payTransactions.length})</div>
+                                ${payTransactions.map((tx) => {
+                                    const amtC = Number(tx.collected_centavos || 0) > 0 ? Number(tx.collected_centavos) : Number(tx.amount_centavos || 0);
+                                    const lbl = tx.kind === 'modification_deposit' ? 'Modification Deposit' : 'Reservation Payment';
+                                    return `<div style="display:flex;justify-content:space-between;gap:8px;">
+                                        <span>${lbl} (${escapeBookingHtml(String(tx.gateway || '').toUpperCase())}${tx.reference ? ' · ' + escapeBookingHtml(tx.reference) : ''})</span>
+                                        <strong>${fmtCents(amtC)} · ${escapeBookingHtml(String(tx.status || '').replace(/_/g, ' '))}</strong>
+                                    </div>`;
+                                }).join('')}` : ''}
                             </div>` : ''}
                             ${refundDueC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#b45309;font-weight:700;font-size:12.5px;">

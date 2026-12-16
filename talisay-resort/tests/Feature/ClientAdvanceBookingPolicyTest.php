@@ -266,21 +266,23 @@ class ClientAdvanceBookingPolicyTest extends TestCase
         );
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
 
-        // Even with zero discounts in DB, the optional Discount dropdown is visible
+        // Even with zero promotions in DB, the optional Reservation Promotions dropdown is visible
         $this->actingAs($admin)
             ->get(route('bookings.index'))
             ->assertOk()
             ->assertSee('manualDiscountSelect')
-            ->assertSee('No discount (optional)');
+            ->assertSee('Reservation Promotions (Optional)')
+            ->assertSee('No promotion');
 
-        // Create a 20% Senior Citizen Discount and apply it to a Manual Booking
+        // Create a 20% reservation-wide commercial promotion and apply it to a Manual Booking
         $discount = Discount::create([
-            'name' => 'Senior Citizen Discount',
+            'name' => 'Early Bird Promo',
             'type' => Discount::TYPE_PERCENT,
             'value' => 20,
             'applies_to' => 'all',
             'min_amount' => 0,
-            'requires_id' => true,
+            'requires_id' => false,
+            'discount_scope' => Discount::SCOPE_ENTIRE_BOOKING,
             'is_active' => true,
         ]);
 

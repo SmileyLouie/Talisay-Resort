@@ -119,6 +119,52 @@ class BookingFinancials
             ? $summary['overpayment_centavos']
             : 0;
 
+        // Immutable original booking total (including any units later removed by modification) & itemized audit trail
+        $leadItem = $items->first() ?? $booking;
+        $auditItems = $group && $booking->group_reference_no
+            ? Booking::where('group_reference_no', $booking->group_reference_no)->orderBy('id')->get()
+            : $items;
+        $origTotal = 0;
+        $hasOrigSnapshot = false;
+        foreach ($auditItems as $auditItem) {
+            if ($auditItem->policy_snapshot['added_by_modification'] ?? false) {
+                continue;
+            }
+            $origSnap = is_array($auditItem->policy_snapshot['original_billing_snapshot'] ?? null)
+                ? $auditItem->policy_snapshot['original_billing_snapshot']
+                : null;
+            if ($origSnap !== null && array_key_exists('total_centavos', $origSnap)) {
+                $origTotal += (int) $origSnap['total_centavos'];
+                $hasOrigSnapshot = true;
+            } elseif (! ($auditItem->policy_snapshot['removed_by_modification'] ?? false)) {
+                $origTotal += self::centavos($auditItem->total_amount);
+            }
+        }
+        $summary['original_booking_total_centavos'] = $hasOrigSnapshot ? $origTotal : $total;
+        $summary['financial_adjustments'] = is_array($leadItem->policy_snapshot['financial_adjustments'] ?? null)
+            ? array_values($leadItem->policy_snapshot['financial_adjustments'])
+            : [];
+        $summary['payment_transactions'] = $payments->sortBy('id')->values()->map(function (Payment $p) {
+            $collected = self::centavos($p->amountCollected());
+            $refundedC = self::centavos($p->amountRefunded());
+            $isChange = ! empty(($p->metadata ?? [])['booking_change_quote_id']);
+
+            return [
+                'id' => (int) $p->id,
+                'booking_id' => (int) $p->booking_id,
+                'kind' => $isChange ? 'modification_deposit' : 'reservation_payment',
+                'gateway' => (string) ($p->gateway ?? ''),
+                'reference' => $p->guestReference() ?: ($p->transaction_id ?: null),
+                'amount_centavos' => self::centavos($p->amount),
+                'collected_centavos' => $collected,
+                'refunded_centavos' => $refundedC,
+                'status' => ($p->status === 'success' || $collected > 0)
+                    ? 'verified'
+                    : ($p->status === 'failed' ? 'declined' : (($p->proof_path || $p->guestReference()) ? 'awaiting_verification' : 'pending')),
+                'created_at' => $p->created_at?->toIso8601String(),
+            ];
+        })->all();
+
         return [
             'financials' => $summary,
             'reservation_status' => match ($booking->status) {

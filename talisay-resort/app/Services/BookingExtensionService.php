@@ -539,6 +539,11 @@ class BookingExtensionService
                 ]);
             }
 
+            $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+            $auditTrail->ensureOriginalSnapshot($booking);
+            $booking->refresh();
+            $beforeFinancials = app(\App\Services\Pricing\BookingFinancials::class)->forBooking($booking)['financials'];
+
             $nights = max(1, (int) $booking->checkInDate()->diffInDays($extension->extension_end));
             $booking->update([
                 'check_out_date' => $end,
@@ -549,6 +554,16 @@ class BookingExtensionService
                     .'Extended to '.$end
                     .($isTransfer ? ' (extension on '.$unit->unit_number.')' : '')),
             ]);
+
+            $afterFinancials = app(\App\Services\Pricing\BookingFinancials::class)->forBooking($booking->fresh())['financials'];
+            $auditTrail->recordAdjustment(
+                $booking->fresh(),
+                'extension',
+                'Stay extended to '.$end.' (+'.$extension->additional_nights.' '.($extension->additional_nights === 1 ? 'night' : 'nights').')',
+                $beforeFinancials,
+                $afterFinancials,
+                ['reason' => 'Confirmed booking extension #'.$extension->id]
+            );
 
             // Same-unit extensions need the booking's unit occupancy to cover new dates —
             // primary accommodation_unit_id already points at the unit, so extending checkout is enough.

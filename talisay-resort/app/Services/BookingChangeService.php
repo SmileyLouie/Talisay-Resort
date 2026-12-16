@@ -493,6 +493,11 @@ class BookingChangeService
     {
         $group = $lead->group_reference_no ?: $lead->reference_no;
         $modern = isset($plan['removed_guests']);
+        $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+        foreach ($lead->groupSiblings() as $existingSibling) {
+            $auditTrail->ensureOriginalSnapshot($existingSibling);
+        }
+        $lead->refresh();
         $lead->update(['group_reference_no' => $group]);
         $dates = $lead->groupSiblings()->flatMap(fn (Booking $item) => $item->occupiedDates())->all();
         foreach ($plan['removed_ids'] as $id) {
@@ -511,19 +516,35 @@ class BookingChangeService
         }
 
         if ($modern) {
-            BookingDiscountClaim::whereKey($plan['withdrawn_claim_ids'])->update([
-                'status' => BookingDiscountClaim::STATUS_REJECTED, 'computed_amount' => 0,
-                'rejection_reason' => 'Guest removed from reservation.',
-            ]);
+            foreach (BookingDiscountClaim::whereKey($plan['withdrawn_claim_ids'])->get() as $withdrawnClaim) {
+                $withdrawnBasis = $auditTrail->appendClaimHistory(
+                    $withdrawnClaim,
+                    'withdrawn',
+                    $withdrawnClaim->verification_basis,
+                    0,
+                    0,
+                    auth()->id(),
+                    BookingDiscountClaim::STATUS_REJECTED,
+                    $withdrawnClaim->booking_id
+                );
+                $withdrawnClaim->update([
+                    'status' => BookingDiscountClaim::STATUS_REJECTED,
+                    'computed_amount' => 0,
+                    'verification_basis' => $withdrawnBasis,
+                    'rejection_reason' => 'Guest removed from reservation.',
+                ]);
+            }
             BookingGuest::whereKey(array_filter(array_column($plan['removed_guests'], 'id')))->delete();
         }
 
         foreach ($plan['schedules'] as $row) {
+            $isNewAddedUnit = ! $row['booking_id'];
             $item = $row['booking_id'] ? Booking::findOrFail($row['booking_id']) : new Booking([
                 'reference_no' => Booking::generateReferenceNo(), 'booking_type' => 'regular',
                 'booking_source' => $lead->booking_source, 'user_id' => $lead->user_id, 'status' => $lead->status,
                 'stay_type' => $lead->stay_type, 'hour_start' => $lead->hour_start, 'hours_count' => $lead->hours_count,
                 'time_slot' => $lead->time_slot, 'hold_expires_at' => $lead->hold_expires_at,
+                'policy_snapshot' => ['added_by_modification' => true],
             ]);
             $row['booking_id'] ??= 0;
             $snapshot = $row['breakdown'];
@@ -585,8 +606,23 @@ class BookingChangeService
                 $item->activities()->createMany(collect($row['activities'])->map(fn (array $a) => \Illuminate\Support\Arr::only($a, ['resort_activity_id', 'title', 'price', 'quantity']))->all());
             }
             if ($row['recheck_claims']) {
-                $item->discountClaims()->where('status', BookingDiscountClaim::STATUS_APPROVED)
-                    ->update(['status' => BookingDiscountClaim::STATUS_PENDING, 'computed_amount' => 0, 'verification_basis' => null]);
+                foreach ($item->discountClaims()->where('status', BookingDiscountClaim::STATUS_APPROVED)->get() as $recheckClaim) {
+                    $recheckBasis = $auditTrail->appendClaimHistory(
+                        $recheckClaim,
+                        'recheck_required',
+                        ['review_reason' => 'Reservation changed — eligibility re-verification required'],
+                        0,
+                        0,
+                        auth()->id(),
+                        BookingDiscountClaim::STATUS_PENDING,
+                        $item->id
+                    );
+                    $recheckClaim->update([
+                        'status' => BookingDiscountClaim::STATUS_PENDING,
+                        'computed_amount' => 0,
+                        'verification_basis' => $recheckBasis,
+                    ]);
+                }
                 $item->update([
                     'policy_snapshot' => array_replace($item->policy_snapshot ?? [], [
                         'statutory_discount_centavos' => 0,
@@ -603,20 +639,58 @@ class BookingChangeService
         foreach (array_unique($dates) as $date) {
             CapacitySchedule::recalculateForDate($date);
         }
-        AuditLog::log('booking_change_committed', $lead, $plan['current'], $plan['proposed']);
 
-        return ['status' => 'committed', 'booking_id' => $lead->id, 'message' => 'Reservation updated.'] + $lead->fresh()->financialSummary();
+        $oldDuration = $lead->isHourly() ? (int) $lead->hours_count : (int) Carbon::parse($plan['current']['check_in'])->diffInDays(Carbon::parse($plan['current']['check_out']));
+        $adjType = match (true) {
+            $plan['reschedule'] && $plan['duration'] > $oldDuration => 'extension',
+            $plan['reschedule'] && $plan['duration'] < $oldDuration => 'shortened_stay',
+            $plan['reschedule'] => 'reschedule',
+            default => 'modification',
+        };
+        $adjLabel = match ($adjType) {
+            'extension' => 'Stay extended ('.$oldDuration.' → '.$plan['duration'].' nights)',
+            'shortened_stay' => 'Stay shortened ('.$oldDuration.' → '.$plan['duration'].' nights)',
+            'reschedule' => 'Reservation rescheduled',
+            default => 'Reservation modified',
+        };
+        $freshLead = $lead->fresh();
+        $afterSummary = $freshLead->financialSummary();
+        $auditTrail->recordAdjustment(
+            $freshLead,
+            $adjType,
+            $adjLabel,
+            $plan['current']['financials'],
+            $afterSummary['financials'],
+            ['reason' => $verifiedDeposit ? 'Applied after additional deposit verification' : null]
+        );
+
+        AuditLog::log('booking_change_committed', $freshLead, $plan['current'], $plan['proposed']);
+
+        return ['status' => 'committed', 'booking_id' => $freshLead->id, 'message' => 'Reservation updated.'] + $freshLead->fresh()->financialSummary();
     }
 
     private function applyParty(Booking $item, array $row): void
     {
         $party = $row['party'];
         $item->special_requests = Booking::applyPartyToNotes($item->special_requests, $party['adults'], $party['children']);
+        $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+        $taxExCents = (int) ($row['claim_policy']['tax_exemption_centavos'] ?? 0);
         $links = [];
         foreach ($row['claim_updates'] as $id => $update) {
-            BookingDiscountClaim::whereKey($id)->firstOrFail()->update([
+            $claim = BookingDiscountClaim::whereKey($id)->firstOrFail();
+            $basisWithHistory = $auditTrail->appendClaimHistory(
+                $claim,
+                'recalculated_by_modification',
+                $update['verification_basis'],
+                BookingFinancials::centavos($update['computed_amount']),
+                $taxExCents,
+                $claim->verified_by,
+                $update['status'],
+                $item->id
+            );
+            $claim->update([
                 'booking_id' => $item->id, 'status' => $update['status'],
-                'verification_basis' => $update['verification_basis'], 'computed_amount' => $update['computed_amount'],
+                'verification_basis' => $basisWithHistory, 'computed_amount' => $update['computed_amount'],
             ]);
             if ($update['guest_key'] !== null) {
                 $links[$update['guest_key']] ??= $id;
@@ -649,11 +723,24 @@ class BookingChangeService
 
     private function applyClaimUpdatesOnly(Booking $item, array $row): void
     {
+        $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+        $taxExCents = (int) ($row['claim_policy']['tax_exemption_centavos'] ?? 0);
         foreach ($row['claim_updates'] as $id => $update) {
-            BookingDiscountClaim::whereKey($id)->firstOrFail()->update([
+            $claim = BookingDiscountClaim::whereKey($id)->firstOrFail();
+            $basisWithHistory = $auditTrail->appendClaimHistory(
+                $claim,
+                'recalculated_by_modification',
+                $update['verification_basis'],
+                BookingFinancials::centavos($update['computed_amount']),
+                $taxExCents,
+                $claim->verified_by,
+                $update['status'],
+                $item->id
+            );
+            $claim->update([
                 'booking_id' => $item->id,
                 'status' => $update['status'],
-                'verification_basis' => $update['verification_basis'],
+                'verification_basis' => $basisWithHistory,
                 'computed_amount' => $update['computed_amount'],
             ]);
         }
@@ -755,6 +842,13 @@ class BookingChangeService
 
     private function hash(array $plan): string
     {
+        // Exclude raw payment transaction log (which changes when the staged deposit Payment is created/uploaded)
+        // while still hashing verified_payments_centavos, totals, discounts, fees, and revision state.
+        unset(
+            $plan['current']['financials']['payment_transactions'],
+            $plan['proposed']['financials']['payment_transactions']
+        );
+
         return hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR));
     }
 

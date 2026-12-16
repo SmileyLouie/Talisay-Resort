@@ -696,12 +696,24 @@
                                         </div>
                                     @endif
 
-                                    @if($tbAllPayments->count() > 1 || $tbCommittedQuotes->isNotEmpty())
+                                    @php
+                                        $tbFinAdjustments = is_array($fin['financial_adjustments'] ?? null) ? $fin['financial_adjustments'] : [];
+                                        $tbOrigTotalCents = isset($fin['original_booking_total_centavos']) ? (int) $fin['original_booking_total_centavos'] : null;
+                                        $tbOrigTotal = $tbOrigTotalCents !== null ? round($tbOrigTotalCents / 100, 2) : $bookingTotal;
+                                        $tbHasAdjustments = ! empty($tbFinAdjustments) || abs($tbOrigTotal - $bookingTotal) > 0.009;
+                                    @endphp
+                                    @if($tbAllPayments->count() > 1 || $tbCommittedQuotes->isNotEmpty() || $tbHasAdjustments)
                                         <details class="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-700">
                                             <summary class="cursor-pointer font-bold text-slate-800 select-none">
-                                                Payment Transactions ({{ $tbAllPayments->count() }})@if($tbCommittedQuotes->isNotEmpty()) · Completed Adjustments ({{ $tbCommittedQuotes->count() }})@endif
+                                                Payment Transactions ({{ $tbAllPayments->count() }})@if(!empty($tbFinAdjustments)) · Financial Adjustments ({{ count($tbFinAdjustments) }})@elseif($tbCommittedQuotes->isNotEmpty()) · Completed Adjustments ({{ $tbCommittedQuotes->count() }})@endif
                                             </summary>
                                             <div class="mt-2 space-y-1.5">
+                                                @if($tbHasAdjustments)
+                                                    <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] bg-white rounded-lg border border-slate-200/80 px-2.5 py-1.5">
+                                                        <span class="text-slate-600">Original Booking Total: <strong class="text-slate-900">₱{{ number_format($tbOrigTotal, 2) }}</strong></span>
+                                                        <span class="text-slate-600">Updated Total: <strong class="text-slate-900">₱{{ number_format($bookingTotal, 2) }}</strong></span>
+                                                    </div>
+                                                @endif
                                                 @foreach($tbAllPayments as $txPay)
                                                     @php
                                                         $txCollected = round((float) $txPay->amountCollected(), 2);
@@ -730,7 +742,37 @@
                                                         </div>
                                                     </div>
                                                 @endforeach
-                                                @if($tbCommittedQuotes->isNotEmpty())
+                                                @if(!empty($tbFinAdjustments))
+                                                    <div class="pt-1 border-t border-slate-200 space-y-1.5">
+                                                        <div class="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">Itemized Financial Adjustments</div>
+                                                        @foreach($tbFinAdjustments as $adj)
+                                                            @php
+                                                                $adjDelta = (int) ($adj['delta_centavos'] ?? 0);
+                                                                $adjPrev = (int) ($adj['previous']['booking_total_centavos'] ?? 0);
+                                                                $adjUpd = (int) ($adj['updated']['booking_total_centavos'] ?? 0);
+                                                            @endphp
+                                                            <div class="rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-[11px] space-y-0.5">
+                                                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                                                    <span class="font-bold text-slate-800">{{ $adj['label'] ?? 'Financial adjustment' }}</span>
+                                                                    <span class="font-bold {{ $adjDelta < 0 ? 'text-emerald-700' : ($adjDelta > 0 ? 'text-amber-700' : 'text-slate-600') }}">
+                                                                        {{ $adjDelta >= 0 ? '+' : '−' }}₱{{ number_format(abs($adjDelta) / 100, 2) }}
+                                                                    </span>
+                                                                </div>
+                                                                <div class="text-slate-500">
+                                                                    Total: ₱{{ number_format($adjPrev / 100, 2) }} → ₱{{ number_format($adjUpd / 100, 2) }}
+                                                                    @if(!empty($adj['reason'])) · {{ $adj['reason'] }}@endif
+                                                                </div>
+                                                                @if(!empty($adj['items']))
+                                                                    <div class="text-[10.5px] text-slate-600 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                                                                        @foreach($adj['items'] as $aItem)
+                                                                            <span>{{ $aItem['label'] }}: ₱{{ number_format(($aItem['previous_centavos'] ?? 0) / 100, 2) }} → ₱{{ number_format(($aItem['updated_centavos'] ?? 0) / 100, 2) }}</span>
+                                                                        @endforeach
+                                                                    </div>
+                                                                @endif
+                                                            </div>
+                                                        @endforeach
+                                                    </div>
+                                                @elseif($tbCommittedQuotes->isNotEmpty())
                                                     <div class="pt-1 border-t border-slate-200 space-y-1">
                                                         <div class="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">Completed Reservation Adjustments</div>
                                                         @foreach($tbCommittedQuotes as $cq)

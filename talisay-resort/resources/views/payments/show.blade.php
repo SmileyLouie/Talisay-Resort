@@ -241,6 +241,50 @@
                 </div>
             @endif
 
+            @php
+                $payFinSummary = $booking && method_exists($booking, 'financialSummary') ? ($booking->financialSummary(true)['financials'] ?? null) : null;
+                $payFinAdj = is_array($payFinSummary['financial_adjustments'] ?? null) ? $payFinSummary['financial_adjustments'] : [];
+                $payOrigCents = isset($payFinSummary['original_booking_total_centavos']) ? (int) $payFinSummary['original_booking_total_centavos'] : null;
+                $payTxList = is_array($payFinSummary['payment_transactions'] ?? null) ? $payFinSummary['payment_transactions'] : [];
+            @endphp
+            @if(!empty($payFinAdj) || count($payTxList) > 1)
+                <div style="margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid #e2e8f0;background:#f8fafc;font-size:12px;color:#334155;">
+                    @if($payOrigCents !== null && (!empty($payFinAdj) || $payOrigCents !== (int) ($payFinSummary['booking_total_centavos'] ?? 0)))
+                        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #e2e8f0;">
+                            <span>Original Booking Total: <strong>₱{{ number_format($payOrigCents / 100, 2) }}</strong></span>
+                            <span>Updated Total: <strong>₱{{ number_format(((int) ($payFinSummary['booking_total_centavos'] ?? 0)) / 100, 2) }}</strong></span>
+                        </div>
+                    @endif
+                    @if(!empty($payFinAdj))
+                        <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#475569;margin-bottom:5px;">Itemized Financial Adjustments ({{ count($payFinAdj) }})</div>
+                        <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:{{ count($payTxList) > 1 ? '8px' : '0' }};">
+                            @foreach($payFinAdj as $adj)
+                                @php $adjD = (int) ($adj['delta_centavos'] ?? 0); @endphp
+                                <div style="display:flex;justify-content:space-between;gap:8px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                                    <div>
+                                        <strong>{{ $adj['label'] ?? 'Adjustment' }}</strong>
+                                        <div style="font-size:11px;color:#64748b;">
+                                            ₱{{ number_format(((int) ($adj['previous']['booking_total_centavos'] ?? 0)) / 100, 2) }} → ₱{{ number_format(((int) ($adj['updated']['booking_total_centavos'] ?? 0)) / 100, 2) }}
+                                            @if(!empty($adj['reason'])) · {{ $adj['reason'] }}@endif
+                                        </div>
+                                    </div>
+                                    <strong style="color:{{ $adjD < 0 ? '#047857' : ($adjD > 0 ? '#b45309' : '#475569') }};white-space:nowrap;">{{ $adjD >= 0 ? '+' : '−' }}₱{{ number_format(abs($adjD) / 100, 2) }}</strong>
+                                </div>
+                            @endforeach
+                        </div>
+                    @endif
+                    @if(count($payTxList) > 1)
+                        <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#475569;margin-bottom:4px;">Individual Payment Transactions ({{ count($payTxList) }})</div>
+                        @foreach($payTxList as $ptx)
+                            <div style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed #e2e8f0;">
+                                <span>{{ ($ptx['kind'] ?? '') === 'modification_deposit' ? 'Modification Deposit' : 'Reservation Payment' }} ({{ strtoupper((string) ($ptx['gateway'] ?? '')) }}@if(!empty($ptx['reference'])) · {{ $ptx['reference'] }}@endif)</span>
+                                <strong>₱{{ number_format(((int) (($ptx['collected_centavos'] ?? 0) > 0 ? $ptx['collected_centavos'] : ($ptx['amount_centavos'] ?? 0))) / 100, 2) }} · {{ ucfirst(str_replace('_', ' ', (string) ($ptx['status'] ?? ''))) }}</strong>
+                            </div>
+                        @endforeach
+                    @endif
+                </div>
+            @endif
+
             <div class="manual-row">
                 <label>Method</label>
                 <div class="detail-value">

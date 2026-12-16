@@ -361,8 +361,27 @@
             @if($cancelSettlement > 0.009)
             <tr><td colspan="3" style="text-align:right;">Cancellation Settlement Charge:</td><td style="text-align:right;">PHP {{ number_format($cancelSettlement, 2) }}</td></tr>
             @endif
+            @if($bookingTotal > 0 || $resKey === 'cancelled')
+            @php
+                $pdfFinAdj = is_array($fin['financial_adjustments'] ?? null) ? $fin['financial_adjustments'] : [];
+                $pdfOrigTotal = isset($fin['original_booking_total_centavos']) ? round(((int) $fin['original_booking_total_centavos']) / 100, 2) : $bookingTotal;
+            @endphp
+            @if(!empty($pdfFinAdj) || abs($pdfOrigTotal - $bookingTotal) > 0.009)
+            <tr>
+                <td colspan="3" style="text-align:right;color:#475569;">Original Booking Total:</td>
+                <td style="text-align:right;color:#475569;">PHP {{ number_format($pdfOrigTotal, 2) }}</td>
+            </tr>
+            @foreach($pdfFinAdj as $adj)
+                @php $pdfAdjD = (int) ($adj['delta_centavos'] ?? 0); @endphp
+                <tr>
+                    <td colspan="3" style="text-align:right;color:#475569;">Adjustment · {{ $adj['label'] ?? 'Adjustment' }}:</td>
+                    <td style="text-align:right;color:#475569;">{{ $pdfAdjD >= 0 ? '+' : '-' }}PHP {{ number_format(abs($pdfAdjD) / 100, 2) }}</td>
+                </tr>
+            @endforeach
+            @endif
+            @endif
             <tr class="total-row">
-                <td colspan="3" style="text-align:right;">{{ $resKey === 'cancelled' ? 'FINAL SETTLEMENT:' : 'BOOKING TOTAL:' }}</td>
+                <td colspan="3" style="text-align:right;">{{ $resKey === 'cancelled' ? 'FINAL SETTLEMENT:' : (!empty($pdfFinAdj ?? []) ? 'UPDATED BOOKING TOTAL:' : 'BOOKING TOTAL:') }}</td>
                 <td style="text-align:right;">PHP {{ number_format($bookingTotal, 2) }}</td>
             </tr>
             <tr>

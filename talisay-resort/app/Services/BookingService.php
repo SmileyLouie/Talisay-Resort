@@ -344,11 +344,21 @@ class BookingService
 
             $this->saveActivities($booking, $addons);
             app(PriceBreakdownService::class)->persist($booking, $breakdown);
+            app(\App\Services\Pricing\FinancialAuditTrail::class)->ensureOriginalSnapshot($booking);
 
             if ($hasImmediateApprovedClaims) {
+                $beforeImmediate = $booking->financialSummary(true)['financials'];
                 $this->recalculateBookingFromClaims($booking);
                 $booking->refresh();
                 $total = (float) $booking->total_amount;
+                app(\App\Services\Pricing\FinancialAuditTrail::class)->recordAdjustment(
+                    $booking,
+                    'discount_verification',
+                    'Front-desk discount verified at booking',
+                    $beforeImmediate,
+                    $booking->financialSummary(true)['financials'],
+                    ['actor_id' => $data['created_by'] ?? auth()->id()]
+                );
             }
 
             $method = $data['payment_method'];
@@ -1131,6 +1141,11 @@ class BookingService
     public function cancel(Booking $booking, ?string $reason, string $auditAction = 'booking_cancelled', array $refundPayout = []): Booking
     {
         $cleanReason = trim((string) ($reason ?: 'Cancelled'));
+        $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+        foreach ($booking->groupSiblings() as $sib) {
+            $auditTrail->ensureOriginalSnapshot($sib);
+        }
+        $beforeCancelFin = $booking->financialSummary(true)['financials'];
         $previewBefore = $this->previewCancellation($booking);
         $booking = $this->changeStatus($booking, Booking::STATUS_CANCELLED, [
             'reason' => $cleanReason,
@@ -1143,6 +1158,14 @@ class BookingService
             'cancellation_fee_snapshot' => $previewBefore['fee_snapshot'] ?? null,
         ])]);
         $fresh->syncDerivedStatuses(true);
+        $auditTrail->recordAdjustment(
+            $fresh,
+            'cancellation',
+            'Reservation cancelled',
+            $beforeCancelFin,
+            $fresh->fresh()->financialSummary(true)['financials'],
+            ['reason' => $cleanReason]
+        );
 
         if (RefundRequest::ready() && ($previewBefore['paid'] ?? 0) > 0 && (($previewBefore['refund'] ?? 0) > 0 || ! empty($refundPayout['request_force_majeure']))) {
             $payment = $fresh->payment;
@@ -3982,6 +4005,10 @@ class BookingService
 
         DB::transaction(function () use ($booking, $decision, $note, $by) {
             $booking = Booking::whereKey($booking->id)->lockForUpdate()->first();
+            $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+            $auditTrail->ensureOriginalSnapshot($booking);
+            $booking->refresh();
+            $beforeFinancials = app(\App\Services\Pricing\BookingFinancials::class)->forBooking($booking)['financials'];
             if ($decision === 'approved') {
                 $appliedAmount = round((float) ($booking->discount_amount ?? 0), 2);
                 $newTotal = round((float) $booking->total_amount, 2);
@@ -4064,6 +4091,16 @@ class BookingService
                                 'policy_snapshot'              => $snapshot,
                                 'price_breakdown'              => $priceBreakdown,
                             ]);
+
+                            $afterFinancials = app(\App\Services\Pricing\BookingFinancials::class)->forBooking($booking->fresh())['financials'];
+                            $auditTrail->recordAdjustment(
+                                $booking->fresh(),
+                                'discount_verification',
+                                'Discount approved: '.($booking->discount_label ?: $discountModel->name),
+                                $beforeFinancials,
+                                $afterFinancials,
+                                ['reason' => $note, 'actor_id' => $by?->id, 'actor_name' => $by?->name]
+                            );
 
                             if ($booking->payment) {
                                 $pay = $booking->payment;
@@ -4212,9 +4249,19 @@ class BookingService
             if (! $booking->isActive() || $booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
                 throw new InvalidBookingTransitionException('This reservation is unavailable for discount review.');
             }
+            $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+            $auditTrail->ensureOriginalSnapshot($booking);
+            $beforeFin = $booking->financialSummary(true)['financials'];
+
             $basis = $decision === BookingDiscountClaim::STATUS_APPROVED
                 ? app(DiscountClaimPricing::class)->basis($booking, $claim, $qualifyingAmount, $note)
                 : null;
+            $priorHistory = is_array($claim->verification_basis['approval_history'] ?? null)
+                ? $claim->verification_basis['approval_history']
+                : [];
+            if ($basis !== null && $priorHistory !== []) {
+                $basis['approval_history'] = $priorHistory;
+            }
             $claim->update([
                 'verification_basis' => $basis,
                 'status'           => $decision,
@@ -4225,6 +4272,35 @@ class BookingService
 
             $this->recalculateBookingFromClaims($booking);
 
+            $freshClaim = $claim->fresh();
+            $freshBooking = $booking->fresh();
+            $taxExCents = (int) ($freshBooking->policy_snapshot['tax_exemption_centavos'] ?? 0);
+            $updatedBasis = $auditTrail->appendClaimHistory(
+                $freshClaim,
+                $decision === BookingDiscountClaim::STATUS_APPROVED ? 'approved' : 'rejected',
+                $freshClaim->verification_basis,
+                BookingFinancials::centavos($freshClaim->computed_amount),
+                $taxExCents,
+                $by?->id,
+                $decision,
+                $freshBooking->id
+            );
+            $freshClaim->update(['verification_basis' => $updatedBasis]);
+
+            $afterFin = $freshBooking->financialSummary(true)['financials'];
+            if ($afterFin['booking_total_centavos'] !== $beforeFin['booking_total_centavos']
+                || $afterFin['tax_exemption_centavos'] !== $beforeFin['tax_exemption_centavos']
+                || $afterFin['statutory_discount_centavos'] !== $beforeFin['statutory_discount_centavos']) {
+                $auditTrail->recordAdjustment(
+                    $freshBooking,
+                    'discount_verification',
+                    ($decision === BookingDiscountClaim::STATUS_APPROVED ? 'Approved ' : 'Declined ').$freshClaim->discount_name,
+                    $beforeFin,
+                    $afterFin,
+                    ['reason' => $note, 'actor' => $by]
+                );
+            }
+
             AuditLog::log(
                 $decision === BookingDiscountClaim::STATUS_APPROVED ? 'discount_claim_approved' : 'discount_claim_rejected',
                 $booking,
@@ -4233,9 +4309,9 @@ class BookingService
                     'claim_id'        => $claim->id,
                     'discount_name'   => $claim->discount_name,
                     'holder_name'     => $claim->holder_name,
-                    'verification_basis' => $claim->verification_basis,
-                    'computed_amount' => (float) $claim->fresh()->computed_amount,
-                    'booking_total'   => (float) $booking->fresh()->total_amount,
+                    'verification_basis' => $freshClaim->verification_basis,
+                    'computed_amount' => (float) $freshClaim->computed_amount,
+                    'booking_total'   => (float) $freshBooking->total_amount,
                     'by'              => $by?->name,
                     'note'            => $note,
                 ]
@@ -4264,6 +4340,55 @@ class BookingService
     }
 
     /**
+     * Explicitly correct a previously miscalculated reservation billing by recording
+     * a transparent billing_correction adjustment (previous vs. updated values)
+     * without overwriting the immutable original snapshot or historical payments.
+     */
+    public function correctBilling(Booking $booking, string $reason, ?User $by = null): Booking
+    {
+        $cleanReason = trim($reason);
+        if ($cleanReason === '') {
+            throw new InvalidBookingTransitionException('Provide a clear reason for the billing correction.');
+        }
+
+        return DB::transaction(function () use ($booking, $cleanReason, $by) {
+            $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
+            $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+            $auditTrail->ensureOriginalSnapshot($booking);
+            $beforeFin = $booking->financialSummary(true)['financials'];
+
+            $this->recalculateBookingFromClaims($booking, true);
+            $fresh = $booking->fresh(['discountClaims', 'payment']);
+
+            foreach ($fresh->discountClaims->where('status', BookingDiscountClaim::STATUS_APPROVED) as $claim) {
+                $updatedBasis = $auditTrail->appendClaimHistory(
+                    $claim,
+                    'billing_correction',
+                    $claim->verification_basis,
+                    BookingFinancials::centavos($claim->computed_amount),
+                    (int) ($fresh->policy_snapshot['tax_exemption_centavos'] ?? 0),
+                    $by?->id,
+                    $claim->status,
+                    $fresh->id
+                );
+                $claim->update(['verification_basis' => $updatedBasis]);
+            }
+
+            $afterFin = $fresh->financialSummary(true)['financials'];
+            $auditTrail->recordAdjustment(
+                $fresh,
+                'billing_correction',
+                'Explicit billing correction',
+                $beforeFin,
+                $afterFin,
+                ['reason' => $cleanReason, 'actor' => $by]
+            );
+
+            return $fresh->fresh(['payment', 'discountClaims', 'accommodationUnit']);
+        }, 3);
+    }
+
+    /**
      * Approve every pending discount claim on a booking in one action.
      */
     public function approveAllDiscountClaims(Booking $booking, ?User $by = null): Booking
@@ -4273,6 +4398,10 @@ class BookingService
             if (! $booking->isActive() || $booking->cancellationRequest()?->status === \App\Models\CancellationRequest::PENDING) {
                 throw new InvalidBookingTransitionException('This reservation is unavailable for discount review.');
             }
+            $auditTrail = app(\App\Services\Pricing\FinancialAuditTrail::class);
+            $auditTrail->ensureOriginalSnapshot($booking);
+            $beforeFin = $booking->financialSummary(true)['financials'];
+
             $pending = $booking->discountClaims()
                 ->where('status', BookingDiscountClaim::STATUS_PENDING)
                 ->get();
@@ -4288,11 +4417,37 @@ class BookingService
             }
 
             $this->recalculateBookingFromClaims($booking);
+            $freshBooking = $booking->fresh(['discountClaims']);
+            foreach ($pending as $claim) {
+                $freshClaim = $claim->fresh();
+                $updatedBasis = $auditTrail->appendClaimHistory(
+                    $freshClaim,
+                    'approved',
+                    $freshClaim->verification_basis,
+                    BookingFinancials::centavos($freshClaim->computed_amount),
+                    (int) ($freshBooking->policy_snapshot['tax_exemption_centavos'] ?? 0),
+                    $by?->id,
+                    BookingDiscountClaim::STATUS_APPROVED,
+                    $freshBooking->id
+                );
+                $freshClaim->update(['verification_basis' => $updatedBasis]);
+            }
+            $afterFin = $freshBooking->financialSummary(true)['financials'];
+            if ($pending->isNotEmpty()) {
+                $auditTrail->recordAdjustment(
+                    $freshBooking,
+                    'discount_verification',
+                    'Approved all pending discount claims',
+                    $beforeFin,
+                    $afterFin,
+                    ['actor' => $by]
+                );
+            }
 
             AuditLog::log('discount_claims_approved_all', $booking, null, [
                 'approved_count' => $pending->count(),
-                'discount_total' => (float) $booking->fresh()->discount_amount,
-                'booking_total'  => (float) $booking->fresh()->total_amount,
+                'discount_total' => (float) $freshBooking->discount_amount,
+                'booking_total'  => (float) $freshBooking->total_amount,
                 'by'             => $by?->name,
             ]);
         });
@@ -4319,7 +4474,7 @@ class BookingService
      * Recalculate a booking's discount_amount, VAT, total_amount, and payment balance
      * from its booking_discount_claims rows.
      */
-    private function recalculateBookingFromClaims(Booking $booking): void
+    private function recalculateBookingFromClaims(Booking $booking, bool $preserveVerifiedPayments = false): void
     {
         $booking->loadMissing(['accommodationUnit', 'activities', 'payment']);
         $claims = $booking->discountClaims()->orderBy('id')->get();
@@ -4408,6 +4563,11 @@ class BookingService
             $pay = $booking->payment;
             $meta = is_array($pay->metadata) ? $pay->metadata : [];
             $collected = round((float) $pay->amountCollected(), 2);
+            if ($preserveVerifiedPayments && ($pay->status === 'success' || $collected > 0)) {
+                $booking->syncDerivedStatuses(true);
+
+                return;
+            }
             $meta['stay_total'] = $newTotal;
             $meta['discount_approved_amount'] = $totalDiscount;
             $meta['tax_exemption_amount'] = $approval['tax_exemption_centavos'] / 100;

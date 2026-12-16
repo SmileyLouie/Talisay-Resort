@@ -186,6 +186,12 @@ class PriceBreakdownService
      */
     public function persist(Booking $booking, PriceBreakdown $breakdown, string $sourceType = 'booking', ?int $sourceId = null): void
     {
+        // Preserve an immutable 'original_booking' breakdown copy the first time this booking is persisted.
+        if ($sourceType === 'booking' && $sourceId === null
+            && ! BookingPriceBreakdown::query()->where('booking_id', $booking->id)->where('source_type', 'original_booking')->exists()) {
+            $this->persist($booking, $breakdown, 'original_booking', null);
+        }
+
         BookingPriceBreakdown::query()
             ->where('booking_id', $booking->id)
             ->where('source_type', $sourceType)
