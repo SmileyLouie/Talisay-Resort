@@ -328,6 +328,19 @@ class ResortPolicy
 
     // ── Reschedule Anti-Abuse & No-Show Policy ─────────────────────────────────
 
+    public static function feePercent(string $type): string
+    {
+        $stored = SystemSetting::get($type.'_fee_percent', '0');
+
+        return is_numeric($stored) && $stored >= 0 && $stored <= 100 ? (string) $stored : '0';
+    }
+
+    public static function feeCentavos(string $type, int $basis): int
+    {
+        return \Brick\Math\BigDecimal::of(max(0, $basis))->multipliedBy(self::feePercent($type))
+            ->dividedBy(100, 0, \Brick\Math\RoundingMode::HalfUp)->toInt();
+    }
+
     public static function maxReschedulesPerBooking(): int
     {
         return max(0, min(10, (int) SystemSetting::get('max_reschedules_per_booking', 1)));

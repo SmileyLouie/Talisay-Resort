@@ -198,6 +198,11 @@ class WebFileMaintenanceController extends Controller
             'reschedule_applies_to'          => 'required|in:room,cottage,both',
             'refund_processing_days'         => 'nullable|string|max:80',
             'refund_admin_fee_percent'       => 'nullable|numeric|min:0|max:50',
+            'reschedule_fee_percent'         => 'sometimes|required|numeric|min:0|max:100',
+            'modification_fee_percent'       => 'sometimes|required|numeric|min:0|max:100',
+            'cancellation_fee_percent'       => 'sometimes|required|numeric|min:0|max:100',
+            'modification_fee_types'         => 'sometimes|array',
+            'modification_fee_types.*'       => 'string|distinct|in:upgrade,downgrade,add_unit,remove_unit,activity',
             'refund_allow_force_majeure'     => 'nullable|boolean',
             'refund_methods_enabled'         => 'nullable|array',
             'refund_methods_enabled.*'       => 'in:gcash,gotyme,bank,cash,resort_credit',
@@ -213,6 +218,14 @@ class WebFileMaintenanceController extends Controller
         SystemSetting::set('reschedule_applies_to', $data['reschedule_applies_to']);
         SystemSetting::set('refund_processing_days', trim((string) ($data['refund_processing_days'] ?? '3–5 business days')) ?: '3–5 business days');
         SystemSetting::set('refund_admin_fee_percent', (string) round((float) ($data['refund_admin_fee_percent'] ?? 0), 2));
+        foreach (['reschedule_fee_percent', 'modification_fee_percent', 'cancellation_fee_percent'] as $fee) {
+            if (isset($data[$fee])) {
+                SystemSetting::set($fee, (string) round((float) $data[$fee], 2));
+            }
+        }
+        if (isset($data['modification_fee_types'])) {
+            SystemSetting::set('modification_fee_types', json_encode($data['modification_fee_types'], JSON_THROW_ON_ERROR));
+        }
         SystemSetting::set('refund_allow_force_majeure', $request->boolean('refund_allow_force_majeure', true) ? '1' : '0');
         SystemSetting::set('max_reschedules_per_booking', (string) ((int) ($data['max_reschedules_per_booking'] ?? 1)));
         SystemSetting::set('rescheduled_booking_refundable', $request->boolean('rescheduled_booking_refundable', false) ? '1' : '0');

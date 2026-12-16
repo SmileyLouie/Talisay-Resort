@@ -81,6 +81,8 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
     Route::get('/my-bookings', [BookingController::class, 'myBookings']);
     Route::post('/bookings', [BookingController::class, 'store']);
     Route::post('/bookings/special-resort', [BookingController::class, 'storeSpecial']);
+    Route::get('/bookings/{booking}/actions', \App\Http\Controllers\BookingActionsController::class);
+    Route::post('/bookings/{booking}/modify/preview', [\App\Http\Controllers\BookingChangeController::class, 'preview'])->middleware('throttle:30,1');
     Route::post('/bookings/{booking}/modify', [BookingController::class, 'modify']);
     Route::get('/bookings/{booking}', [BookingController::class, 'show']);
     Route::patch('/bookings/{booking}/status', [BookingController::class, 'update']);

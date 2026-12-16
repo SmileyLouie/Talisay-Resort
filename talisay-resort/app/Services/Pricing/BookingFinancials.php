@@ -39,8 +39,12 @@ class BookingFinancials
         $items = $group ? $booking->groupSiblings() : collect([$booking]);
         $items = $booking->newCollection($items->all());
         $items->loadMissing(['payment', 'activities', 'discountClaims', 'guests', 'accommodationUnit']);
-        $payments = Payment::whereIn('booking_id', $items->modelKeys())
-            ->get();
+        $fundedIds = $items->modelKeys();
+        if ($group && $booking->group_reference_no) {
+            $fundedIds = [...$fundedIds, ...Booking::where('group_reference_no', $booking->group_reference_no)
+                ->where('policy_snapshot->removed_by_modification', true)->pluck('id')->all()];
+        }
+        $payments = Payment::whereIn('booking_id', $fundedIds)->get();
         $requests = RefundRequest::whereIn('booking_id', $items->pluck('id'))->get();
         $verified = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountCollected()));
         $refunded = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountRefunded()));
@@ -121,6 +125,11 @@ class BookingFinancials
 
     public function depositFor(Booking $booking, int $total): int
     {
+        $policy = $booking->policy_snapshot ?? [];
+        if (isset($policy['change_deposit_centavos']) && ($policy['change_deposit_basis_centavos'] ?? 0) > 0) {
+            return BigDecimal::of($policy['change_deposit_centavos'])->multipliedBy($total)
+                ->dividedBy($policy['change_deposit_basis_centavos'], 0, RoundingMode::HalfUp)->toInt();
+        }
         $payment = $booking->payment;
         if (! $payment || $payment->isCashStyle()) {
             return 0;
@@ -154,7 +163,17 @@ class BookingFinancials
         $summary['statutory_discount_centavos'] += $statutory;
         $summary['tax_added_centavos'] += $tax;
 
-        $gross = $billed + $discount - $tax;
+        $fees = 0;
+        foreach (['modification_fee', 'reschedule_fee'] as $kind) {
+            $fee = (int) ($booking->policy_snapshot[$kind.'_centavos'] ?? 0);
+            if ($fee > 0) {
+                $fees += $fee;
+                $summary[$kind.'_centavos'] += $fee;
+                $summary['lines'][] = $this->line($booking, $kind, ucfirst(str_replace('_', ' ', $kind)), 1, $fee, $fee);
+            }
+        }
+
+        $gross = $billed + $discount - $tax - $fees;
         $snapshotLines = collect($snapshot['lines'] ?? [])->where('item_category', '!=', 'tax');
         if ($snapshotLines->isNotEmpty() && $snapshotLines->sum(fn (array $line) => self::centavos($line['line_subtotal'])) === $gross) {
             foreach ($snapshotLines as $line) {

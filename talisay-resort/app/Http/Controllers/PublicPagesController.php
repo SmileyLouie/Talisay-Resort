@@ -332,9 +332,13 @@ class PublicPagesController extends Controller
         ]);
     }
 
-    public function bookingAvailability()
+    public function bookingAvailability(Request $request, \App\Services\BookingAvailability $availability)
     {
         $all = AccommodationUnit::query()->get();
+        $selection = $request->filled('check_in') ? $availability->selection($request) : null;
+        $perUnit = $selection ? ['availability' => $all->mapWithKeys(
+            fn (AccommodationUnit $unit) => [$unit->id => $availability->unit($unit, $selection)]
+        )] : [];
         $units = $all->mapWithKeys(fn ($unit) => [
             (string) $unit->id => Booking::getBookedDateRangesForUnit($unit->id),
         ]);
@@ -352,6 +356,7 @@ class PublicPagesController extends Controller
         $downPct = $downEnabled ? \App\Support\BookingRules::downPaymentPercent() : 0;
 
         return response()->json([
+            ...$perUnit,
             'units' => $units,
             'unitStatuses' => $unitStatuses,
             'exclusiveBusy' => Booking::exclusiveBlockedRanges(),

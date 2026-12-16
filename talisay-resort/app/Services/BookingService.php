@@ -24,6 +24,7 @@ use App\Models\ResortActivity;
 use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\Finance\CashFlowService;
+use App\Services\Pricing\BookingFinancials;
 use App\Services\Pricing\PriceBreakdownService;
 use App\Support\BookingRules;
 use App\Support\Pricing\PriceBreakdown;
@@ -1170,7 +1171,11 @@ class BookingService
         $grossRefund = round($paid * $percent / 100, 2);
         $feePct = ResortPolicy::refundAdminFeePercent();
         $processingFee = ($grossRefund > 0 && $feePct > 0) ? round($grossRefund * ($feePct / 100), 2) : 0.0;
-        $refund = max(0.0, round($grossRefund - $processingFee - $completed, 2));
+        $nonFeeBasis = BookingFinancials::centavos($booking->total_amount)
+            - (int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+            - (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0);
+        $cancellationFee = ResortPolicy::feeCentavos('cancellation', $nonFeeBasis) / 100;
+        $refund = max(0.0, round($grossRefund - $processingFee - $completed - $cancellationFee, 2));
         $kept = round(max(0, $net - $refund), 2);
 
         if ($percent >= 100) {
@@ -1185,6 +1190,7 @@ class BookingService
 
         return compact('paid', 'percent', 'refund', 'kept', 'rule') + [
             'processing_fee' => $processingFee,
+            'cancellation_fee' => $cancellationFee,
             'message' => $message,
         ];
     }
@@ -2891,6 +2897,10 @@ class BookingService
 
     public function approvePayment(Payment $payment): Payment
     {
+        if (! empty($payment->metadata['booking_change_quote_id'])) {
+            return app(BookingChangeService::class)->verifyDeposit($payment);
+        }
+
         if ($payment->status !== 'pending') {
             throw new InvalidBookingTransitionException('Payment is not in pending status.');
         }

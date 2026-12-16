@@ -1115,7 +1115,7 @@ class Booking extends Model
      * @param int|null $excludeBookingId
      * @return Booking|null
      */
-    public static function getConflictingBooking($unitId, $checkInDate, $checkOutDate, $excludeBookingId = null, ?string $hourStart = null, ?int $hours = null): ?self
+    public static function getConflictingBooking($unitId, $checkInDate, $checkOutDate, $excludeBookingId = null, ?string $hourStart = null, ?int $hours = null, bool $locked = false): ?self
     {
         $cin = \Carbon\Carbon::parse($checkInDate)->format('Y-m-d');
         $cout = \Carbon\Carbon::parse($checkOutDate)->format('Y-m-d');
@@ -1126,7 +1126,8 @@ class Booking extends Model
         $query = self::whereIn('status', self::ACTIVE_STATUSES)
             ->where(function ($q) use ($unitId) {
                 $q->where('accommodation_unit_id', $unitId)
-                  ->orWhere('booking_type', 'special_resort');
+                  ->orWhere('booking_type', 'special_resort')
+                  ->orWhereHas('allocations', fn ($allocations) => $allocations->where('accommodation_unit_id', $unitId)->where('status', 'active'));
             })
             ->where(function ($q) use ($cin, $cout) {
                 $q->where(function ($inner) use ($cin, $cout) {
@@ -1141,7 +1142,10 @@ class Booking extends Model
             });
 
         if ($excludeBookingId) {
-            $query->where('id', '!=', $excludeBookingId);
+            $query->whereKeyNot($excludeBookingId);
+        }
+        if ($locked) {
+            $query->lockForUpdate();
         }
 
         if ($hourStart) {
@@ -1164,10 +1168,12 @@ class Booking extends Model
         ])->get()->first(function (self $existing) use ($unitId, $cin, $requestedStart, $requestedEnd, $hourStart, $cout, $checkOutAt) {
             $allocs = $existing->allocations;
             if ($allocs && $allocs->isNotEmpty() && ! $existing->isSpecialResort()) {
-                return $allocs->contains(function ($allocation) use ($unitId, $cin, $cout) {
+                return $allocs->contains(function ($allocation) use ($unitId, $requestedStart, $requestedEnd, $hourStart, $checkOutAt) {
+                    $start = $allocation->start_date->copy()->startOfDay();
+                    $end = $hourStart ? $checkOutAt($allocation->end_date->toDateString()) : $allocation->end_date->copy()->startOfDay();
+
                     return (int) $allocation->accommodation_unit_id === (int) $unitId
-                        && $allocation->start_date->format('Y-m-d') < $cout
-                        && $allocation->end_date->format('Y-m-d') > $cin;
+                        && $start->lt($requestedEnd) && $end->gt($requestedStart);
                 });
             }
 

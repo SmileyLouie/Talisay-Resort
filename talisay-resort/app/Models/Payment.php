@@ -159,6 +159,10 @@ class Payment extends Model
      */
     public function groupPayments()
     {
+        if (! empty($this->metadata['booking_change_quote_id'])) {
+            return collect();
+        }
+
         $ids = array_map('intval', (array) ($this->metadata['group_payment_ids'] ?? []));
         if ($ids !== []) {
             return static::with('booking')->whereIn('id', $ids)->orderBy('id')->get();

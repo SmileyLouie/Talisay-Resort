@@ -461,6 +461,12 @@ class WebTouristPortalController extends WebControllers
 
     public function modifyBooking(Request $request, Booking $booking)
     {
+        if ($request->hasAny(['quote_token', 'idempotency_key', 'remove_booking_ids']) || $request->hasHeader('Idempotency-Key')) {
+            return app(\App\Http\Controllers\BookingChangeController::class)->commit(
+                $request, $booking, app(\App\Services\BookingChangeService::class)
+            );
+        }
+
         Gate::authorize('modify', $booking);
 
         $paymentTiming = $request->input('payment_timing');
@@ -1313,10 +1319,16 @@ class WebTouristPortalController extends WebControllers
 
     public function checkAvailability(Request $request, AccommodationUnit $unit)
     {
-        $hourly = $request->query('stay_type') === 'hour';
-        $hours = max(1, min(12, (int) $request->query('hours', 1)));
+        $hourly = $request->query('stay_type') === 'hour' || $request->filled('hour_start');
+        $hours = max(1, min(12, (int) $request->query('hours_count', $request->query('hours', 1))));
         $hourStart = (string) $request->query('hour_start', '');
-        $excludeId = $request->filled('exclude_booking_id') ? (int) $request->query('exclude_booking_id') : null;
+        $id = $request->query('booking_id', $request->query('exclude_booking_id'));
+        $excludeId = [];
+        if ($id !== null) {
+            $editing = Booking::findOrFail($id);
+            Gate::authorize('modify', $editing);
+            $excludeId = $editing->groupSiblings()->pluck('id')->all();
+        }
         if ($hourly && preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $hourStart)) {
             $startAt = \Carbon\Carbon::parse($request->query('check_in', now()->format('Y-m-d')) . ' ' . $hourStart);
             $endAt = $startAt->copy()->addHours($hours);
@@ -1336,7 +1348,8 @@ class WebTouristPortalController extends WebControllers
             $conflict = Booking::getConflictingBooking($unit->id, $checkIn, $checkOut, $excludeId);
         }
 
-        $isAvailable = ($conflict === null) && $unit->is_available;
+        $isAvailable = ($conflict === null) && $unit->is_available
+            && ! $unit->isBlockedOnDates($checkIn, $checkOut) && (! $hourly || $unit->allowsHourly());
         $activityIds = array_filter(array_map('intval', (array) $request->query('activity_ids', [])));
         $activityPeople = [];
         foreach ((array) $request->query('activity_people', []) as $id => $people) {
@@ -1357,6 +1370,8 @@ class WebTouristPortalController extends WebControllers
 
         return response()->json([
             'available'        => $isAvailable,
+            'code'             => $isAvailable ? null : 'room_unavailable',
+            'message'          => $isAvailable ? null : "{$unit->unit_number} is unavailable for the selected dates.",
             'unit_id'          => $unit->id,
             'unit_name'        => $unit->unit_number,
             'check_in'         => $checkIn,
