@@ -114,7 +114,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                    @forelse($tasks->take(8) as $task)
+                    @forelse(($openTasks ?? $tasks)->take(8) as $task)
                         <tr>
                             <td>
                                 <strong>{{ $task->task_code }}</strong>

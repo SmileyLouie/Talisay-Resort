@@ -30,6 +30,17 @@ class CancellationRequestService
                 throw new InvalidBookingTransitionException($eligibility['reason']);
             }
 
+            // QA-18: Block cancellation submission while a modification deposit payment is awaiting verification
+            $hasOpenModificationDeposit = \App\Models\BookingChangeQuote::where('booking_id', $lead->id)
+                ->where('expires_at', '>', now())
+                ->whereIn('deposit_payment_id', Payment::query()->where('status', 'pending')->select('id'))
+                ->exists();
+            if ($hasOpenModificationDeposit) {
+                throw new InvalidBookingTransitionException(
+                    'A modification deposit for this reservation is awaiting verification. Wait for that payment to be verified or declined before requesting cancellation.'
+                );
+            }
+
             $existing = $lead->latestCancellationRequest()->where('status', CancellationRequest::PENDING)->first();
             if ($existing) {
                 return $existing;

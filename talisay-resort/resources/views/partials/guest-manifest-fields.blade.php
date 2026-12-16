@@ -259,15 +259,32 @@
 
             const ageVal = ageEl.value.trim() !== '' ? parseInt(ageEl.value, 10) : null;
             const isInfant = ageVal !== null && !Number.isNaN(ageVal) && ageVal <= FREE_AGE;
+            const underSeniorAge = ageVal !== null && !Number.isNaN(ageVal) && ageVal < 60;
             if (isInfant && classEl.value !== 'regular') {
                 classEl.value = 'regular';
             }
             classEl.disabled = isInfant;
 
+            const seniorOpt = classEl.querySelector('option[value="senior_citizen"]');
+            if (seniorOpt) {
+                seniorOpt.disabled = underSeniorAge && classEl.value !== 'senior_citizen';
+            }
+
             const chosenOpt = classEl.selectedOptions[0];
             const cls = classEl.value || 'regular';
             const mappedDiscId = chosenOpt?.dataset?.discountId || '';
             discHidden.value = mappedDiscId;
+
+            const rowErrEl = row.querySelector('.gm-row-err');
+            if (rowErrEl) {
+                if (cls === 'senior_citizen' && underSeniorAge) {
+                    rowErrEl.textContent = 'Guest #' + num + ': Senior Citizen discount requires age 60 or above.';
+                    rowErrEl.hidden = false;
+                } else if (rowErrEl.textContent && rowErrEl.textContent.includes('Senior Citizen discount requires age 60')) {
+                    rowErrEl.textContent = '';
+                    rowErrEl.hidden = true;
+                }
+            }
 
             if (isInfant) {
                 badge.textContent = 'Infant · Free (Age 0–' + FREE_AGE + ')';
@@ -383,7 +400,8 @@
         result.errors.forEach((err) => {
             if (err.index >= 0 && rows[err.index]) {
                 const errEl = rows[err.index].querySelector('.gm-row-err');
-                if (errEl && showErrors) {
+                const isLiveConflict = err.field === 'age' || /Senior Citizen discount requires age 60/i.test(String(err.message || ''));
+                if (errEl && (showErrors || isLiveConflict)) {
                     errEl.textContent = err.message;
                     errEl.hidden = false;
                 }

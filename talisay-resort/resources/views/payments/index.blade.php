@@ -191,15 +191,39 @@
                     $payChargeAmt = $payment->chargeAmount();
                     $payGroupTotal = $booking ? $booking->groupTotalAmount() : (float) $payment->amount;
                     $payGroupBal = $booking ? $booking->groupBalanceDue() : 0.0;
+                    $payMeta = is_array($payment->metadata) ? $payment->metadata : [];
+                    $payModQuote = ! empty($payMeta['booking_change_quote_id'])
+                        ? \App\Models\BookingChangeQuote::find((int) $payMeta['booking_change_quote_id'])
+                        : null;
+                    $payModProp = is_array($payModQuote?->result['proposed_summary'] ?? null)
+                        ? $payModQuote->result['proposed_summary']
+                        : null;
+                    $payModFin = is_array($payModQuote?->result['financials'] ?? null)
+                        ? $payModQuote->result['financials']
+                        : null;
+                    $payModProposedTotal = isset($payModFin['booking_total_centavos'])
+                        ? round(((int) $payModFin['booking_total_centavos']) / 100, 2)
+                        : null;
+                    $payModDates = ($payModProp && ! empty($payModProp['check_in']) && ! empty($payModProp['check_out']))
+                        ? (\Carbon\Carbon::parse($payModProp['check_in'])->format('m/d/Y') . ' – ' . \Carbon\Carbon::parse($payModProp['check_out'])->format('m/d/Y'))
+                        : null;
+                    $payModUnits = ($payModProp && ! empty($payModProp['units']) && is_array($payModProp['units']))
+                        ? collect($payModProp['units'])->map(fn ($u) => is_string($u) ? $u : ($u['unit_number'] ?? ''))->filter()->implode(', ')
+                        : null;
                 @endphp
                 <tr class="{{ $payment->status === 'pending' ? 'pay-row-pending' : '' }}">
                     <td>
                         <span class="res-ref">{{ $payDisplayRef }}</span>
-                        @if($payIsMulti)
+                        @if($payModQuote)
+                            <span class="res-note" style="display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;font-weight:700;color:#1d4ed8;">Modification Deposit</span>
+                        @elseif($payIsMulti)
                             <span class="res-note" style="display:inline-block;margin-left:4px;font-weight:700;color:#0369a1;">{{ $paySiblings->count() }} Units</span>
                         @endif
                         @if($booking)
                         <div class="res-note">{{ $payUnitsLabel }}@if($payVariantsLabel && $payVariantsLabel !== '—') · {{ $payVariantsLabel }}@endif</div>
+                        @endif
+                        @if($payModQuote && ($payModDates || $payModUnits))
+                        <div class="res-note" style="color:#1d4ed8;font-weight:600;">Proposed: {{ collect([$payModUnits, $payModDates])->filter()->implode(' · ') }}</div>
                         @endif
                     </td>
                     <td>
@@ -210,7 +234,9 @@
                     </td>
                     <td class="res-money">
                         <strong class="pay-amount">₱{{ number_format($payChargeAmt, 2) }}</strong>
-                        @if(($payment->metadata['payment_plan'] ?? null) === 'down')
+                        @if($payModQuote && $payModProposedTotal !== null)
+                        <div class="res-note" style="color:#1d4ed8;font-weight:600;">Current ₱{{ number_format($payGroupTotal, 2) }} → Proposed ₱{{ number_format($payModProposedTotal, 2) }}</div>
+                        @elseif(($payment->metadata['payment_plan'] ?? null) === 'down')
                         <div class="res-note">{{ (int) ($payment->metadata['down_payment_percent'] ?? 50) }}% down payment · Total ₱{{ number_format($payGroupTotal, 2) }}</div>
                         @elseif($payIsMulti && abs($payGroupTotal - $payChargeAmt) > 0.01)
                         <div class="res-note">Stay total ₱{{ number_format($payGroupTotal, 2) }}</div>
@@ -260,7 +286,7 @@
                         <div class="unit-actions">
                             @if($payment->status === 'pending' && $canVerify)
                             <form method="POST" action="{{ route('payments.approve', $payment) }}" class="m-0"
-                                  onsubmit="return confirm('Approve ₱{{ number_format($payChargeAmt, 2) }} for {{ $payDisplayRef }}?')">
+                                  onsubmit="return confirm('{{ $payModQuote ? 'Approve modification deposit ₱' . number_format($payChargeAmt, 2) . ' and apply proposed changes for ' . $payDisplayRef . '?' : 'Approve ₱' . number_format($payChargeAmt, 2) . ' for ' . $payDisplayRef . '?' }}')">
                                 @csrf
                                 <button type="submit" class="pay-approve" title="Approve payment">
                                     <i class="bi bi-check-lg"></i>

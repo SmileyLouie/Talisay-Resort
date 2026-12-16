@@ -269,12 +269,16 @@ class CapstoneRevisionsTest extends TestCase
             NotificationModel::where('user_id', $guest->id)->where('title', 'Room Upgraded')->exists()
         );
 
-        // Check-in & Check-out notifications
+        // Check-in & Check-out notifications (authorizing receivable override for the unpaid upgrade balance)
         $this->actingAs($admin)
             ->patch(route('bookings.update-status', $booking), ['status' => Booking::STATUS_CHECKED_IN])
             ->assertSessionHas('success');
         $this->actingAs($admin)
-            ->patch(route('bookings.update-status', $booking), ['status' => Booking::STATUS_CHECKED_OUT])
+            ->patch(route('bookings.update-status', $booking), [
+                'status' => Booking::STATUS_CHECKED_OUT,
+                'allow_unpaid_checkout' => true,
+                'override_reason' => 'Approved front-desk receivable settlement',
+            ])
             ->assertSessionHas('success');
 
         $this->assertTrue(

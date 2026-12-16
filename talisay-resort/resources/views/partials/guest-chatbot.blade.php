@@ -27,6 +27,20 @@
         font-size: 24px;
         transition: transform 0.2s;
     }
+    @media (max-width: 640px) {
+        .guest-chatbot-fab {
+            bottom: 14px;
+            right: 14px;
+            width: 46px;
+            height: 46px;
+        }
+        .guest-chatbot-fab i { font-size: 20px; }
+        .guest-chatbot-card {
+            bottom: 68px;
+            right: 12px;
+            max-width: calc(100vw - 24px);
+        }
+    }
 
     .guest-chatbot-card {
         position: fixed;

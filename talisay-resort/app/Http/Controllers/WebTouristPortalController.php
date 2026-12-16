@@ -1325,6 +1325,17 @@ class WebTouristPortalController extends WebControllers
         ] + $booking->financialSummary());
     }
 
+    public function bookingReceiptPdf(Request $request, Booking $booking)
+    {
+        Gate::authorize('view', $booking);
+        $booking->load(['accommodationUnit', 'activities', 'payment', 'user']);
+
+        return \Barryvdh\DomPDF\Facade\Pdf::loadView(
+            'pdf.receipt',
+            compact('booking') + $booking->financialSummary()
+        )->download("receipt-{$booking->displayReference()}.pdf");
+    }
+
     public function checkAvailability(Request $request, AccommodationUnit $unit)
     {
         $hourly = $request->query('stay_type') === 'hour' || $request->filled('hour_start');

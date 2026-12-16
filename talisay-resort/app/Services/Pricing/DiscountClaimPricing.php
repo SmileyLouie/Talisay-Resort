@@ -233,11 +233,71 @@ class DiscountClaimPricing
             throw new InvalidBookingTransitionException('Explain the calculation basis for the eligible charge amount.');
         }
         $selected ??= $maximum;
+        $allowMulti = $this->allowsProportionalMultiClaimant($booking);
+        $otherAllocated = $allowMulti ? $this->otherApprovedQualifyingCentavos($booking, $claim, $bucket) : 0;
+        $remainingMax = max(0, $maximum - $otherAllocated);
+        $effectiveMax = $allowMulti && $remainingMax > 0 ? $remainingMax : $maximum;
         if ($selected <= 0 || $selected > $maximum) {
             throw new InvalidBookingTransitionException('The verified eligible amount must be within the qualifying charge.');
         }
+        if ($allowMulti && $otherAllocated > 0 && $selected > $effectiveMax) {
+            throw new InvalidBookingTransitionException(
+                'The verified eligible amount exceeds the remaining un-discounted share (₱'.number_format($effectiveMax / 100, 2).') of this accommodation.'
+            );
+        }
 
         return ['amount_centavos' => $selected, 'bucket' => $bucket, 'guest_id' => $guest?->id, 'note' => $note];
+    }
+
+    private function allowsProportionalMultiClaimant(Booking $booking): bool
+    {
+        return $booking->accommodationUnit?->unit_type === 'cottage'
+            && max(1, (int) ($booking->guests_count ?? 1)) > 1;
+    }
+
+    private function claimantKey(Booking $booking, BookingDiscountClaim $claim): string
+    {
+        $guestId = $claim->verification_basis['guest_id'] ?? null;
+        if (! $guestId) {
+            $linked = $booking->guests->firstWhere('booking_discount_claim_id', $claim->id);
+            $guestId = $linked?->id;
+        }
+        if ($guestId) {
+            return 'guest:'.$guestId;
+        }
+        $idNum = mb_strtolower(trim((string) ($claim->id_number ?? '')));
+        if ($idNum !== '') {
+            return 'id:'.$idNum;
+        }
+        $holder = mb_strtolower(trim((string) ($claim->holder_name ?? '')));
+        if ($holder !== '') {
+            return 'holder:'.$holder;
+        }
+
+        return 'claim:'.$claim->id;
+    }
+
+    private function otherApprovedQualifyingCentavos(Booking $booking, BookingDiscountClaim $currentClaim, ?string $bucket): int
+    {
+        if (! $bucket) {
+            return 0;
+        }
+        $currentKey = $this->claimantKey($booking, $currentClaim);
+        $total = 0;
+        foreach ($booking->discountClaims as $other) {
+            if ((int) $other->id === (int) $currentClaim->id || $other->status !== BookingDiscountClaim::STATUS_APPROVED) {
+                continue;
+            }
+            if ($this->claimantKey($booking, $other) === $currentKey) {
+                continue;
+            }
+            $otherBucket = $this->bucket($booking, $other);
+            if ($otherBucket === $bucket || $otherBucket === 'all' || $bucket === 'all') {
+                $total += max(0, (int) ($other->verification_basis['amount_centavos'] ?? 0));
+            }
+        }
+
+        return $total;
     }
 
     public function chargeBases(Booking $booking): array
@@ -286,8 +346,10 @@ class DiscountClaimPricing
     }
 
     /**
-     * Evaluate approved claims vs reservation-wide promotion without stacking or multiplying by guest count.
-     * Each bucket ('stay', 'activity', or 'all') picks the single option yielding the highest customer savings.
+     * Evaluate approved claims vs reservation-wide promotion without stacking on the same guest/peso.
+     * - Single-occupant bookings allow at most 1 winning claim per bucket.
+     * - Multi-occupant bookings (guests_count > 1) sum distinct approved claimants' verified shares up to 100% of the bucket charge,
+     *   while still blocking the SAME guest from stacking multiple discounts and never exceeding 100% of the qualifying charge.
      */
     public function benefits(Booking $booking, iterable $claims, int $promotion, int $stay, int $activities): array
     {
@@ -308,7 +370,8 @@ class DiscountClaimPricing
                 : $promoCentavos;
         };
 
-        $best = ['stay' => null, 'activity' => null, 'all' => null];
+        $multiGuest = $this->allowsProportionalMultiClaimant($booking);
+        $bucketCandidates = ['stay' => [], 'activity' => [], 'all' => []];
 
         foreach ($claims as $claim) {
             if ($claim->status !== BookingDiscountClaim::STATUS_APPROVED || ! ($bucket = $this->bucket($booking, $claim))) {
@@ -333,10 +396,96 @@ class DiscountClaimPricing
                 $detail = $this->computeClaimBenefit($booking, $claim, min($maximum, (int) $basis));
             }
 
-            if ($detail['effective_savings_centavos'] > ($best[$bucket]['effective_savings_centavos'] ?? 0)) {
-                $best[$bucket] = $detail + ['id' => $claim->id];
+            $guestKey = $multiGuest ? $this->claimantKey($booking, $claim) : 'single';
+            $existing = $bucketCandidates[$bucket][$guestKey] ?? null;
+            if ($existing === null || $detail['effective_savings_centavos'] > $existing['effective_savings_centavos']) {
+                $bucketCandidates[$bucket][$guestKey] = $detail + [
+                    'id' => $claim->id,
+                    'claim' => $claim,
+                    'raw_basis' => $basis !== null ? min($maximum, (int) $basis) : null,
+                ];
             }
         }
+
+        $aggregateBucket = function (string $bucket, int $maximum) use ($booking, $bucketCandidates, $multiGuest): ?array {
+            $entries = array_values($bucketCandidates[$bucket]);
+            if ($entries === []) {
+                return null;
+            }
+            usort($entries, fn (array $a, array $b) => ($b['effective_savings_centavos'] <=> $a['effective_savings_centavos']) ?: ($a['id'] <=> $b['id']));
+
+            if (! $multiGuest) {
+                $win = $entries[0];
+
+                return [
+                    'chosen' => [$win['id'] => $win['statutory_discount_centavos']],
+                    'chosen_details' => [$win['id'] => $win],
+                    'statutory_discount_centavos' => $win['statutory_discount_centavos'],
+                    'exempt_statutory_discount_centavos' => $win['is_vat_exempt'] ? $win['statutory_discount_centavos'] : 0,
+                    'tax_exemption_centavos' => $win['tax_exemption_centavos'],
+                    'vat_waived_centavos' => $win['vat_waived_centavos'],
+                    'exempt_qualifying_centavos' => $win['exempt_qualifying_centavos'],
+                    'vat_exempt_sales_centavos' => $win['vat_exempt_sales_centavos'],
+                    'effective_savings_centavos' => $win['effective_savings_centavos'],
+                ];
+            }
+
+            $remaining = max(0, $maximum);
+            $agg = [
+                'chosen' => [],
+                'chosen_details' => [],
+                'statutory_discount_centavos' => 0,
+                'exempt_statutory_discount_centavos' => 0,
+                'tax_exemption_centavos' => 0,
+                'vat_waived_centavos' => 0,
+                'exempt_qualifying_centavos' => 0,
+                'vat_exempt_sales_centavos' => 0,
+                'effective_savings_centavos' => 0,
+            ];
+
+            foreach ($entries as $entry) {
+                if ($entry['raw_basis'] === null) {
+                    if ($agg['chosen'] !== []) {
+                        continue;
+                    }
+                    $detail = $entry;
+                    $consumed = $maximum;
+                } else {
+                    if ($remaining <= 0) {
+                        break;
+                    }
+                    $alloc = min($remaining, $entry['raw_basis']);
+                    if ($alloc <= 0) {
+                        continue;
+                    }
+                    $detail = $alloc === $entry['raw_basis']
+                        ? $entry
+                        : $this->computeClaimBenefit($booking, $entry['claim'], $alloc);
+                    $consumed = $alloc;
+                }
+
+                $remaining = max(0, $remaining - $consumed);
+                $agg['chosen'][$entry['id']] = $detail['statutory_discount_centavos'];
+                $agg['chosen_details'][$entry['id']] = $detail;
+                $agg['statutory_discount_centavos'] += $detail['statutory_discount_centavos'];
+                if ($detail['is_vat_exempt']) {
+                    $agg['exempt_statutory_discount_centavos'] += $detail['statutory_discount_centavos'];
+                }
+                $agg['tax_exemption_centavos'] += $detail['tax_exemption_centavos'];
+                $agg['vat_waived_centavos'] += $detail['vat_waived_centavos'];
+                $agg['exempt_qualifying_centavos'] += $detail['exempt_qualifying_centavos'];
+                $agg['vat_exempt_sales_centavos'] += $detail['vat_exempt_sales_centavos'];
+                $agg['effective_savings_centavos'] += $detail['effective_savings_centavos'];
+            }
+
+            return $agg['chosen'] === [] ? null : $agg;
+        };
+
+        $best = [
+            'stay' => $aggregateBucket('stay', $stay),
+            'activity' => $aggregateBucket('activity', $activities),
+            'all' => $aggregateBucket('all', $gross),
+        ];
 
         $chosen = [];
         $chosenDetails = [];
@@ -352,13 +501,15 @@ class DiscountClaimPricing
         foreach (['stay' => $promoStay, 'activity' => $promoActivity] as $bucket => $promo) {
             if ($best[$bucket] && $best[$bucket]['effective_savings_centavos'] > $promoSavings($promo)) {
                 $win = $best[$bucket];
-                $chosen[$win['id']] = $win['statutory_discount_centavos'];
-                $chosenDetails[$win['id']] = $win;
+                foreach ($win['chosen'] as $cid => $amt) {
+                    $chosen[$cid] = $amt;
+                }
+                foreach ($win['chosen_details'] as $cid => $det) {
+                    $chosenDetails[$cid] = $det;
+                }
                 $promotionDiscount -= $promo;
                 $statutoryDiscount += $win['statutory_discount_centavos'];
-                if ($win['is_vat_exempt']) {
-                    $exemptStatutoryDiscount += $win['statutory_discount_centavos'];
-                }
+                $exemptStatutoryDiscount += $win['exempt_statutory_discount_centavos'];
                 $taxExemption += $win['tax_exemption_centavos'];
                 $vatWaived += $win['vat_waived_centavos'];
                 $exemptQualifying += $win['exempt_qualifying_centavos'];
@@ -369,11 +520,11 @@ class DiscountClaimPricing
 
         if ($best['all'] && $best['all']['effective_savings_centavos'] > $splitSavings) {
             $win = $best['all'];
-            $chosen = [$win['id'] => $win['statutory_discount_centavos']];
-            $chosenDetails = [$win['id'] => $win];
+            $chosen = $win['chosen'];
+            $chosenDetails = $win['chosen_details'];
             $promotionDiscount = 0;
             $statutoryDiscount = $win['statutory_discount_centavos'];
-            $exemptStatutoryDiscount = $win['is_vat_exempt'] ? $win['statutory_discount_centavos'] : 0;
+            $exemptStatutoryDiscount = $win['exempt_statutory_discount_centavos'];
             $taxExemption = $win['tax_exemption_centavos'];
             $vatWaived = $win['vat_waived_centavos'];
             $exemptQualifying = $win['exempt_qualifying_centavos'];
@@ -475,6 +626,10 @@ class DiscountClaimPricing
 
         $guestsCount = max(1, (int) ($booking->guests_count ?? 1));
         $isMixedOccupancy = $guestsCount > 1;
+        $allowMulti = $this->allowsProportionalMultiClaimant($booking);
+        $otherAllocated = $allowMulti ? $this->otherApprovedQualifyingCentavos($booking, $claim, $bucket) : 0;
+        $remainingMax = max(0, $maximum - $otherAllocated);
+        $effectiveMax = $allowMulti && $otherAllocated > 0 ? $remainingMax : $maximum;
         $hasGuests = $booking->guests->isNotEmpty();
         $guestAssigned = ! $hasGuests || $booking->guests->contains('booking_discount_claim_id', $claim->id);
         $canReview = $booking->isActive()
@@ -511,7 +666,7 @@ class DiscountClaimPricing
             'tax_pricing_method' => $tax['pricing_method'],
             'accommodation_price_centavos' => $stay,
             'additional_charges_centavos' => $activities,
-            'max_qualifying_centavos' => $maximum,
+            'max_qualifying_centavos' => $effectiveMax,
             'qualifying_charge_centavos' => $isMixedOccupancy ? $qualifyingCentavos : $maximum,
             'current_booking_total_centavos' => $currentGroup['booking_total_centavos'],
             'total_paid_centavos' => $totalPaid,
@@ -560,6 +715,11 @@ class DiscountClaimPricing
 
         if ($selected <= 0 || $selected > $maximum) {
             throw new InvalidBookingTransitionException('The verified eligible amount must be within the qualifying charge.');
+        }
+        if ($allowMulti && $otherAllocated > 0 && $remainingMax > 0 && $selected > $remainingMax) {
+            throw new InvalidBookingTransitionException(
+                'The verified eligible amount exceeds the remaining un-discounted share (₱'.number_format($remainingMax / 100, 2).') of this accommodation.'
+            );
         }
 
         $claims = $booking->discountClaims->sortBy('id')->values();

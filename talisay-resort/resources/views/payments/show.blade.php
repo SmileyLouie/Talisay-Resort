@@ -981,7 +981,7 @@
                 </form>
                 @endif
                 <form method="POST" action="{{ route('payments.reject', $payment) }}" class="pay-resend"
-                      onsubmit="return confirm('Reject this booking? A pending booking is cancelled and its room or cottage is freed.')">
+                      onsubmit="return confirm('{{ $payChangeQuote ? 'Decline this modification payment? The original confirmed booking remains active and the proposed changes will not be applied.' : 'Reject this booking? A pending booking is cancelled and its room or cottage is freed.' }}')">
                     @csrf
                     <label for="declineReasonCode" class="manual-hint m-0">Rejection reason <span class="text-danger">*</span></label>
                     <select name="reason_code" id="declineReasonCode" class="form-select form-select-sm" required>
@@ -993,10 +993,10 @@
                     <input type="text" name="reason" maxlength="300" class="form-control form-control-sm" placeholder="Additional notes (optional)">
                     <button type="submit" class="btn-secondary-clean detail-danger w-100 justify-content-center">
                         <i class="bi bi-x-circle"></i>
-                        <span>Reject and cancel booking</span>
+                        <span>{{ $payChangeQuote ? 'Decline modification payment' : 'Reject and cancel booking' }}</span>
                     </button>
                 </form>
-                <span class="manual-hint m-0">Approving confirms the booking and notifies the guest.</span>
+                <span class="manual-hint m-0">{{ $payChangeQuote ? 'Approving verifies this deposit and applies the proposed reservation changes.' : 'Approving confirms the booking and notifies the guest.' }}</span>
                 @else
                 <p class="detail-muted mb-0">You can view this payment. Someone with payment verification access has to approve it.</p>
                 @endif
@@ -1124,9 +1124,19 @@
             <div class="detail-section mt-3">
                 <strong>Cash collections</strong>
                 @foreach(array_reverse($cashParts) as $row)
+                @php
+                    $cashByDisplay = null;
+                    if (!empty($row['by'])) {
+                        $cashByDisplay = is_numeric($row['by'])
+                            ? (\App\Models\User::find((int) $row['by'])?->name ?? 'Front desk')
+                            : (string) $row['by'];
+                    } elseif (!empty($row['by_id'])) {
+                        $cashByDisplay = \App\Models\User::find((int) $row['by_id'])?->name ?? 'Front desk';
+                    }
+                @endphp
                 <span class="manual-hint">₱{{ number_format((float) ($row['amount'] ?? 0), 2) }}
                     · {{ isset($row['at']) ? \Carbon\Carbon::parse($row['at'])->timezone(config('app.timezone'))->format('m/d/Y · g:i A') : '' }}
-                    {{ !empty($row['by']) ? ' · '.$row['by'] : '' }}
+                    {{ $cashByDisplay ? ' · '.$cashByDisplay : '' }}
                     {{ !empty($row['reference']) ? ' · ref '.$row['reference'] : '' }}
                 </span>
                 @endforeach

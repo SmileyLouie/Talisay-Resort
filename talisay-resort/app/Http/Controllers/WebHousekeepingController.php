@@ -41,6 +41,14 @@ class WebHousekeepingController extends Controller
         if ($request->filled('task_status')) {
             $tasksQuery->where('status', $request->query('task_status'));
         }
+        if ($request->filled('unit')) {
+            $unitId = $request->integer('unit');
+            $tasksQuery->where('accommodation_unit_id', $unitId);
+            $requestsQuery->where('accommodation_unit_id', $unitId);
+        }
+
+        $openTasksQuery = (clone $tasksQuery)->whereNotIn('status', ['approved', 'completed', 'rejected']);
+        $openTasks = $openTasksQuery->limit(12)->get();
 
         $requests = $requestsQuery->paginate(12, ['*'], 'requests_page')->withQueryString();
         $tasks = $tasksQuery->paginate(12, ['*'], 'tasks_page')->withQueryString();
@@ -84,6 +92,7 @@ class WebHousekeepingController extends Controller
             'map' => $map,
             'requests' => $requests,
             'tasks' => $tasks,
+            'openTasks' => $openTasks,
             'history' => $history,
             'staff' => $staff,
             'units' => $units,

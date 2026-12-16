@@ -366,8 +366,8 @@
                                                 ])->values()->all();
                                                 $guestUnitLabels = $rowIsMulti ? $rowSiblings->mapWithKeys(fn ($sb) => [$sb->id => $sb->accommodationUnit?->unit_number])->all() : [];
                                                 $rowGuestManifest = $rowSiblings->flatMap(fn ($sb) => $sb->guests ?? collect())->values()->map(fn ($g, $gi) => [
-                                                    'index' => (int) ($g->guest_index ?: ($gi + 1)),
-                                                    'name' => $g->full_name,
+                                                    'index' => $gi + 1,
+                                                    'name' => $g->fullName(),
                                                     'age' => $g->age,
                                                     'category' => $g->categoryLabel(),
                                                     'unit_label' => $guestUnitLabels[$g->booking_id] ?? null,
@@ -899,6 +899,17 @@
                                     selected.</span>
                             </div>
                         </div>
+                        @php
+                            $cfgOpenTime = \App\Support\BookingRules::openingTime();
+                            $cfgCloseTime = \App\Support\BookingRules::closingTime();
+                            $cfgCheckInTime = \App\Support\BookingRules::checkInTime();
+                            $cfgCheckOutTime = \App\Support\BookingRules::checkOutTime();
+                            $manilaNowClock = now('Asia/Manila')->format('H:i');
+                            $latestHourStart = \Carbon\Carbon::createFromFormat('H:i', $cfgCloseTime)->subHour()->format('H:i');
+                            $defaultHourlyStart = ($manilaNowClock >= $cfgOpenTime && $manilaNowClock <= $latestHourStart)
+                                ? $manilaNowClock
+                                : $cfgOpenTime;
+                        @endphp
                         <div class="manual-row" id="manualNightTimeRow">
                             <label for="manualCheckInTime">Time</label>
                             <div>
@@ -906,24 +917,28 @@
                                     <div>
                                         <input type="time" name="check_in_time" id="manualCheckInTime"
                                             class="form-control-clean"
-                                            value="{{ old('check_in_time', now()->format('H:i')) }}"
+                                            min="{{ $cfgOpenTime }}" max="{{ $cfgCloseTime }}"
+                                            value="{{ old('check_in_time', $cfgCheckInTime) }}"
                                             aria-label="Arrival / Check-in time"
                                             oninput="updateManualNightTimeHint();"
                                             onchange="updateManualNightTimeHint();">
-                                        <span class="manual-hint">Check-in / arrival time</span>
+                                        <span class="manual-hint">Check-in / arrival time ({{ \App\Support\BookingRules::display($cfgOpenTime) }} – {{ \App\Support\BookingRules::display($cfgCloseTime) }})</span>
                                     </div>
                                     <div>
                                         <input type="time" id="manualCheckOutTime"
                                             class="form-control-clean"
-                                            aria-label="Calculated check-out time"
+                                            value="{{ $cfgCheckOutTime }}"
+                                            aria-label="Standard check-out time"
                                             readonly tabindex="-1"
                                             style="background:#f8fafc;color:#475569;cursor:default;">
-                                        <span class="manual-hint">Check-out time (auto)</span>
+                                        <span class="manual-hint">Standard check-out time</span>
                                     </div>
                                 </div>
                                 <span class="manual-hint" id="manualNightTimeHint"
-                                    data-std-in="{{ \App\Support\BookingRules::checkInTime() }}"
-                                    data-std-out="{{ \App\Support\BookingRules::checkOutTime() }}"></span>
+                                    data-std-in="{{ $cfgCheckInTime }}"
+                                    data-std-out="{{ $cfgCheckOutTime }}"
+                                    data-open="{{ $cfgOpenTime }}"
+                                    data-close="{{ $cfgCloseTime }}"></span>
                             </div>
                         </div>
                         <div class="manual-row" id="manualHourRow" style="display: none;">
@@ -933,11 +948,13 @@
                                     <div>
                                         <input type="time" name="hour_start" id="manualHourStart"
                                             class="form-control-clean"
-                                            value="{{ old('hour_start', now()->format('H:i')) }}"
+                                            min="{{ $cfgOpenTime }}" max="{{ $latestHourStart }}"
+                                            value="{{ old('hour_start', $defaultHourlyStart) }}"
+                                            data-default-start="{{ $defaultHourlyStart }}"
                                             aria-label="Arrival / Start time"
                                             oninput="calculateManualTotal(); refreshManualAvailability(); updateManualHourHint();"
                                             onchange="calculateManualTotal(); refreshManualAvailability(); updateManualHourHint();">
-                                        <span class="manual-hint">Arrival / start time</span>
+                                        <span class="manual-hint">Arrival / start time ({{ \App\Support\BookingRules::display($cfgOpenTime) }} – {{ \App\Support\BookingRules::display($latestHourStart) }})</span>
                                     </div>
                                     <div>
                                         <select name="hours_count" id="manualHoursCount" class="form-select-clean"
@@ -2387,7 +2404,9 @@
                 const outEl = document.getElementById('manualCheckOutTime');
                 const hint = document.getElementById('manualNightTimeHint');
                 if (!inEl || !outEl || !hint) return;
-                const val = inEl.value || manualNowHHMM();
+                const stdInClock = hint.dataset.stdIn || '14:00';
+                const stdOutClock = hint.dataset.stdOut || '12:00';
+                const val = inEl.value || stdInClock;
                 if (!inEl.value) inEl.value = val;
 
                 const toMins = (c) => { const [h, m] = String(c || '00:00').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
@@ -2401,8 +2420,8 @@
                     return String(Math.floor(mod / 60)).padStart(2, '0') + ':' + String(mod % 60).padStart(2, '0');
                 };
 
-                const stdIn = toMins(hint.dataset.stdIn || '14:00');
-                const stdOut = toMins(hint.dataset.stdOut || '12:00');
+                const stdIn = toMins(stdInClock);
+                const stdOut = toMins(stdOutClock);
                 let stdNightMins = 1440 - stdIn + stdOut;
                 if (stdNightMins <= 0 || stdNightMins > 1440) stdNightMins = 22 * 60;
 
@@ -2414,6 +2433,17 @@
                     const d2 = new Date(coutStr + 'T00:00:00');
                     const diff = Math.round((d2 - d1) / 86400000);
                     if (diff >= 1) nights = diff;
+                }
+
+                if (val === stdInClock) {
+                    outEl.value = stdOutClock;
+                    let outDateLabel = '';
+                    if (coutStr) {
+                        const outDt = new Date(coutStr + 'T00:00:00');
+                        outDateLabel = `${String(outDt.getMonth() + 1).padStart(2, '0')}/${String(outDt.getDate()).padStart(2, '0')}/${outDt.getFullYear()} · `;
+                    }
+                    hint.textContent = `Standard check-in: ${fmt12(toMins(val))} · Standard check-out: ${outDateLabel}${fmt12(toMins(stdOutClock))}.`;
+                    return;
                 }
 
                 const totalStayMins = (nights - 1) * 1440 + stdNightMins;
@@ -2434,7 +2464,7 @@
             function syncManualHourOptions() {
                 const start = document.getElementById('manualHourStart');
                 if (start && !start.value) {
-                    start.value = manualNowHHMM();
+                    start.value = start.dataset.defaultStart || manualNowHHMM();
                 }
                 updateManualHourHint();
             }

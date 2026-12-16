@@ -147,6 +147,8 @@ Route::middleware('auth')->group(function () {
         // Bookings
         Route::get('/bookings', [WebBookingController::class, 'index'])->middleware('permission:bookings,view')->name('bookings.index');
         Route::get('/bookings/check-ins', [WebBookingController::class, 'checkIns'])->middleware('permission:bookings,view')->name('bookings.checkins');
+        Route::get('/bookings/calendar', [WebBookingController::class, 'calendar'])->middleware('permission:bookings,view')->name('bookings.calendar');
+        Route::get('/bookings/{booking}/receipt/pdf', [WebBookingController::class, 'receiptPdf'])->middleware('permission:bookings,view')->name('bookings.receipt.pdf');
         Route::post('/bookings/manual', [WebBookingController::class, 'manualStore'])->middleware('permission:bookings,create')->name('bookings.manual-store');
         Route::get('/bookings/unit-availability', [WebBookingController::class, 'unitAvailability'])->middleware('permission:bookings,create')->name('bookings.unit-availability');
         Route::post('/bookings/exclusive', [WebBookingController::class, 'storeExclusive'])->middleware('permission:bookings,create')->name('bookings.exclusive-store');
@@ -316,6 +318,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings', [WebTouristPortalController::class, 'storeBooking'])->name('bookings.store');
         Route::post('/bookings/special-resort', [WebTouristPortalController::class, 'storeSpecialResortBooking'])->name('bookings.special-resort');
         Route::get('/bookings/{booking}/receipt', [WebTouristPortalController::class, 'bookingReceipt'])->name('bookings.receipt');
+        Route::get('/bookings/{booking}/receipt/pdf', [WebTouristPortalController::class, 'bookingReceiptPdf'])->name('bookings.receipt.pdf');
         Route::post('/bookings/{booking}/refund', \App\Http\Controllers\BookingOverpaymentController::class)->name('bookings.refund');
         Route::get('/bookings/{booking}/actions', \App\Http\Controllers\BookingActionsController::class)->name('bookings.actions');
         Route::post('/bookings/{booking}/modify/preview', [\App\Http\Controllers\BookingChangeController::class, 'preview'])->middleware('throttle:30,1')->name('bookings.modify.preview');

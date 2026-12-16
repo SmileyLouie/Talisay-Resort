@@ -4,6 +4,18 @@
 @section('meta_description', 'Choose your dates, a room or cottage, and how to pay at ' . $resortInfo['name'] . '.')
 
 @section('content')
+    <style>
+        /* QA-26: Mobile 390px layout polish — stack check-in/check-out cleanly and clear floating chat button */
+        @media (max-width: 640px) {
+            .lp-book-page { padding-bottom: 84px !important; }
+            .lp-date-fields {
+                grid-template-columns: 1fr !important;
+                gap: 10px !important;
+            }
+            .lp-date-fields > * { min-width: 0; width: 100%; }
+            .lp-party-pick { grid-template-columns: 1fr !important; }
+        }
+    </style>
     <section class="lp-banner lp-banner-book" style="background-image:url('{{ $bannerImage }}')">
         <div class="lp-banner-box">
             <div class="lp-eyebrow">Reservations</div>
@@ -960,7 +972,13 @@
                         if (date.getTime() === today.getTime()) btn.title = 'Online reservations start tomorrow. Please select tomorrow or a later date.';
                         else if (date > maxDate) btn.title = 'Reservations can only be booked up to 1 year in advance.';
                     }
-                    if (closed && !past && exclusive) btn.title = 'Someone already booked this date, so the full resort is not free.';
+                    if (closed && !past) {
+                        btn.disabled = true;
+                        btn.setAttribute('aria-disabled', 'true');
+                        btn.title = exclusive
+                            ? 'Someone already booked this date, so the full resort is not free.'
+                            : 'Fully booked on this date.';
+                    }
                     if (resort) {
                         btn.classList.add('is-resort');
                         btn.insertAdjacentHTML('beforeend', '<i class="bi bi-lock-fill lp-day-lock" aria-hidden="true"></i>');

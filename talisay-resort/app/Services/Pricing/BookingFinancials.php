@@ -144,26 +144,94 @@ class BookingFinancials
         $summary['financial_adjustments'] = is_array($leadItem->policy_snapshot['financial_adjustments'] ?? null)
             ? array_values($leadItem->policy_snapshot['financial_adjustments'])
             : [];
-        $summary['payment_transactions'] = $payments->sortBy('id')->values()->map(function (Payment $p) {
+        $txEntries = [];
+        foreach ($payments->sortBy('id')->values() as $p) {
+            $meta = is_array($p->metadata) ? $p->metadata : [];
             $collected = self::centavos($p->amountCollected());
             $refundedC = self::centavos($p->amountRefunded());
-            $isChange = ! empty(($p->metadata ?? [])['booking_change_quote_id']);
+            $isChange = ! empty($meta['booking_change_quote_id']);
+            $status = ($p->status === 'success' || $collected > 0)
+                ? 'verified'
+                : ($p->status === 'failed' ? 'declined' : (($p->proof_path || $p->guestReference()) ? 'awaiting_verification' : 'pending'));
 
-            return [
-                'id' => (int) $p->id,
-                'booking_id' => (int) $p->booking_id,
-                'kind' => $isChange ? 'modification_deposit' : 'reservation_payment',
-                'gateway' => (string) ($p->gateway ?? ''),
-                'reference' => $p->guestReference() ?: ($p->transaction_id ?: null),
-                'amount_centavos' => self::centavos($p->amount),
-                'collected_centavos' => $collected,
-                'refunded_centavos' => $refundedC,
-                'status' => ($p->status === 'success' || $collected > 0)
-                    ? 'verified'
-                    : ($p->status === 'failed' ? 'declined' : (($p->proof_path || $p->guestReference()) ? 'awaiting_verification' : 'pending')),
-                'created_at' => $p->created_at?->toIso8601String(),
-            ];
-        })->all();
+            $balanceParts = is_array($meta['balance_payments'] ?? null) ? array_values($meta['balance_payments']) : [];
+            $cashParts = is_array($meta['cash_collections'] ?? null) ? array_values($meta['cash_collections']) : [];
+
+            if ($balanceParts !== [] && $status === 'verified') {
+                $balSumCents = 0;
+                foreach ($balanceParts as $bp) {
+                    $balSumCents += self::centavos($bp['amount'] ?? 0);
+                }
+                $initialCents = isset($meta['initial_amount'])
+                    ? self::centavos($meta['initial_amount'])
+                    : max(0, $collected - $balSumCents);
+                if ($initialCents > 0) {
+                    $txEntries[] = [
+                        'id' => (int) $p->id,
+                        'booking_id' => (int) $p->booking_id,
+                        'kind' => $isChange ? 'modification_deposit' : 'reservation_payment',
+                        'gateway' => (string) ($p->gateway ?? ''),
+                        'reference' => $p->guestReference() ?: ($p->transaction_id ?: null),
+                        'amount_centavos' => $initialCents,
+                        'collected_centavos' => $initialCents,
+                        'refunded_centavos' => $refundedC,
+                        'status' => 'verified',
+                        'created_at' => $p->created_at?->toIso8601String(),
+                    ];
+                }
+                foreach ($balanceParts as $idx => $bp) {
+                    $bpCents = self::centavos($bp['amount'] ?? 0);
+                    if ($bpCents <= 0) {
+                        continue;
+                    }
+                    $txEntries[] = [
+                        'id' => (int) $p->id,
+                        'booking_id' => (int) $p->booking_id,
+                        'kind' => 'balance_payment',
+                        'gateway' => (string) ($bp['method'] ?? $p->gateway ?? ''),
+                        'reference' => ! empty($bp['reference']) ? (string) $bp['reference'] : null,
+                        'amount_centavos' => $bpCents,
+                        'collected_centavos' => $bpCents,
+                        'refunded_centavos' => 0,
+                        'status' => 'verified',
+                        'created_at' => ! empty($bp['at']) ? (string) $bp['at'] : $p->updated_at?->toIso8601String(),
+                    ];
+                }
+            } elseif (count($cashParts) > 1 && $status === 'verified') {
+                foreach ($cashParts as $idx => $cc) {
+                    $ccCents = self::centavos($cc['amount'] ?? 0);
+                    if ($ccCents <= 0) {
+                        continue;
+                    }
+                    $txEntries[] = [
+                        'id' => (int) $p->id,
+                        'booking_id' => (int) $p->booking_id,
+                        'kind' => $idx === 0 ? 'reservation_payment' : 'balance_payment',
+                        'gateway' => 'cash',
+                        'reference' => ! empty($cc['reference']) ? (string) $cc['reference'] : ($idx === 0 ? ($p->transaction_id ?: null) : null),
+                        'amount_centavos' => $ccCents,
+                        'collected_centavos' => $ccCents,
+                        'refunded_centavos' => $idx === 0 ? $refundedC : 0,
+                        'status' => 'verified',
+                        'created_at' => ! empty($cc['at']) ? (string) $cc['at'] : $p->created_at?->toIso8601String(),
+                    ];
+                }
+            } else {
+                $txEntries[] = [
+                    'id' => (int) $p->id,
+                    'booking_id' => (int) $p->booking_id,
+                    'kind' => $isChange ? 'modification_deposit' : 'reservation_payment',
+                    'gateway' => (string) ($p->gateway ?? ''),
+                    'reference' => $p->guestReference() ?: ($p->transaction_id ?: null),
+                    'amount_centavos' => self::centavos($p->amount),
+                    'collected_centavos' => $collected,
+                    'refunded_centavos' => $refundedC,
+                    'status' => $status,
+                    'created_at' => $p->created_at?->toIso8601String(),
+                ];
+            }
+        }
+        $summary['payment_transactions'] = $txEntries;
 
         return [
             'financials' => $summary,

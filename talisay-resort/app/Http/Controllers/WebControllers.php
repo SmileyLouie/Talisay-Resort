@@ -66,7 +66,16 @@ class WebControllers extends Controller
         // Today: who comes in, who leaves, who is here, what came in (aligned 1:1 with Check-In & Out Monitoring, grouped by lead booking).
         $recentStays = Booking::query()
             ->leadOnly()
-            ->whereNotIn('status', [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED, Booking::STATUS_NO_SHOW])
+            ->whereIn('status', [
+                Booking::STATUS_PAID,
+                Booking::STATUS_CHECKED_IN,
+                Booking::STATUS_CHECKED_OUT,
+                Booking::STATUS_COMPLETED,
+            ])
+            ->where(function ($q) {
+                $q->where('booking_type', '!=', 'special_resort')
+                    ->orWhere('admin_approval_status', 'approved');
+            })
             ->whereRaw("$stayDate between ? and ?", [now()->subDays(365)->toDateString(), $today])
             ->get();
         $arrivals = $recentStays->filter(fn(Booking $b) => $b->arrivalAt()->isToday());
@@ -117,12 +126,13 @@ class WebControllers extends Controller
         $toVerifyTotal = round((float) $toVerify->sum('amount'), 2);
 
         $owing = Booking::query()
+            ->leadOnly()
             ->with('payment')
             ->whereIn('status', [Booking::STATUS_PAID, Booking::STATUS_CHECKED_IN, Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED])
             ->get()
-            ->filter(fn(Booking $b) => $b->balanceDue() > 0);
+            ->filter(fn(Booking $b) => $b->groupBalanceDue() > 0.005);
         $balanceDueCount = $owing->count();
-        $balanceDueTotal = round($owing->sum(fn(Booking $b) => $b->balanceDue()), 2);
+        $balanceDueTotal = round($owing->sum(fn(Booking $b) => $b->groupBalanceDue()), 2);
 
         $recentBookings = Booking::with(['user', 'accommodationUnit', 'payment', 'activities'])
             ->leadOnly()
@@ -152,12 +162,25 @@ class WebControllers extends Controller
             $pay = $b->payment;
             $balanceDue = $b->groupBalanceDue();
             $amountReceived = round((float) $sibs->sum(fn($sb) => (float) $sb->amountReceived()), 2);
+            $grpRefundSentAmt = round((float) $sibs->sum(fn($sb) => (float) ($sb->payment?->refundSent()['amount'] ?? 0)), 2);
+            $overpaidAmt = $b->status !== Booking::STATUS_CANCELLED
+                ? round(max(0.0, $amountReceived - $b->groupTotalAmount()), 2)
+                : 0.0;
             $payStateLabel = '—';
             $payStateClass = 'pending';
             if ($pay) {
-                if ($pay->refundState() === 'due') {
+                if ($b->status === Booking::STATUS_CANCELLED && $amountReceived <= 0 && $grpRefundSentAmt <= 0) {
+                    $payStateLabel = __('Unpaid (Cancelled)');
+                    $payStateClass = 'failed';
+                } elseif ($pay->refundState() === 'due') {
                     $payStateLabel = __('Refund due');
                     $payStateClass = 'pending';
+                } elseif ($grpRefundSentAmt > 0 && $pay->status === 'success') {
+                    $payStateLabel = __('Partial refund');
+                    $payStateClass = 'refunded';
+                } elseif ($overpaidAmt > 0.005) {
+                    $payStateLabel = __('Overpaid');
+                    $payStateClass = 'success';
                 } elseif ($pay->status === 'success' && $balanceDue > 0) {
                     $payStateLabel = __('Partially paid');
                     $payStateClass = 'partial';
@@ -169,6 +192,9 @@ class WebControllers extends Controller
                     $payStateClass = (string) $pay->status;
                 }
             }
+            $dashDisplayTotal = ($b->status === Booking::STATUS_CANCELLED)
+                ? ($grpRefundSentAmt > 0 ? round(max(0.0, $amountReceived), 2) : 0.0)
+                : $b->groupTotalAmount();
             $payMeta = is_array($pay?->metadata) ? $pay->metadata : [];
             $durationLabel = $b->isHourly()
                 ? ((int) ($b->hours_count ?: 1) . ' ' . ((int) ($b->hours_count ?: 1) === 1 ? 'hour' : 'hours'))
@@ -201,7 +227,9 @@ class WebControllers extends Controller
                     'title' => (string) ($act->title ?? $act->activity_name ?? 'Activity'),
                     'amount' => round((float) ($act->total_price ?? $act->price ?? 0), 2),
                 ])->values()->all(),
-                'total_amount' => $b->groupTotalAmount(),
+                'total_amount' => $dashDisplayTotal,
+                'refunded_amount' => $grpRefundSentAmt,
+                'overpaid_amount' => $overpaidAmt,
                 'discount_name' => (string) ($b->discount_name ?? ''),
                 'discount_amount' => round((float) $sibs->sum(fn($sb) => (float) ($sb->discount_amount ?? 0)), 2),
                 'tax_amount' => round((float) $sibs->sum(fn($sb) => (float) ($sb->tax_amount ?? 0)), 2),
@@ -640,6 +668,7 @@ class WebControllers extends Controller
             'accommodationUnit',
             'activities',
             'payment',
+            'guests',
             'extensions' => fn($q) => $q->open()->latest('id'),
             'scheduleRequests' => fn($q) => $q->open()->latest('id'),
             'holds' => fn($q) => $q->where('status', ReservationHold::STATUS_ACTIVE)->orderBy('hold_expiration'),
@@ -866,9 +895,32 @@ class WebControllers extends Controller
         ];
 
         $inHouseLeads = Booking::leadOnly()->where('status', Booking::STATUS_CHECKED_IN)->get();
+        $inHouseBookedTotal = (int) $inHouseLeads->sum(fn($b) => $b->groupGuestsCount());
+        $inHouseArrivedTotal = 0;
+        $hasPartialManifestArrival = false;
+        foreach ($inHouseLeads as $inLead) {
+            $bookedCnt = (int) $inLead->groupGuestsCount();
+            if (\App\Models\BookingGuest::ready()) {
+                $sibIds = $inLead->groupSiblings()->pluck('id')->all();
+                $manifestGuests = \App\Models\BookingGuest::whereIn('booking_id', $sibIds)->get(['id', 'checked_in_at']);
+                if ($manifestGuests->isNotEmpty()) {
+                    $arrivedCnt = $manifestGuests->whereNotNull('checked_in_at')->count();
+                    if ($arrivedCnt > 0) {
+                        $inHouseArrivedTotal += $arrivedCnt;
+                        if ($arrivedCnt < $bookedCnt) {
+                            $hasPartialManifestArrival = true;
+                        }
+                        continue;
+                    }
+                }
+            }
+            $inHouseArrivedTotal += $bookedCnt;
+        }
         $kpi = [
             'in_house' => $inHouseLeads->count(),
-            'in_house_guests' => (int) $inHouseLeads->sum(fn($b) => $b->groupGuestsCount()),
+            'in_house_guests' => $inHouseArrivedTotal,
+            'in_house_guests_booked' => $inHouseBookedTotal,
+            'in_house_partial_arrival' => $hasPartialManifestArrival,
             'ready_to_checkin' => count($readyIds),
             'checked_in_date' => Booking::leadOnly()->whereDate('checked_in_at', $selectedDate)->count(),
             'due_out' => count($dueOutIds),
@@ -1252,15 +1304,21 @@ class WebControllers extends Controller
         $effectiveCheckOutTime = null;
         if (!$hourly && $request->filled('check_in_time')) {
             $effectiveCheckInTime = (string) $request->input('check_in_time');
-            [$inH, $inM] = array_map('intval', explode(':', $effectiveCheckInTime));
-            [$stdInH, $stdInM] = array_map('intval', explode(':', \App\Support\BookingRules::checkInTime()));
-            [$stdOutH, $stdOutM] = array_map('intval', explode(':', \App\Support\BookingRules::checkOutTime()));
-            $stdNightMins = (24 * 60) - ($stdInH * 60 + $stdInM) + ($stdOutH * 60 + $stdOutM);
-            if ($stdNightMins <= 0 || $stdNightMins > 24 * 60) {
-                $stdNightMins = 22 * 60;
+            $stdInClock = \App\Support\BookingRules::checkInTime();
+            $stdOutClock = \App\Support\BookingRules::checkOutTime();
+            if ($effectiveCheckInTime === $stdInClock) {
+                $effectiveCheckOutTime = $stdOutClock;
+            } else {
+                [$inH, $inM] = array_map('intval', explode(':', $effectiveCheckInTime));
+                [$stdInH, $stdInM] = array_map('intval', explode(':', $stdInClock));
+                [$stdOutH, $stdOutM] = array_map('intval', explode(':', $stdOutClock));
+                $stdNightMins = (24 * 60) - ($stdInH * 60 + $stdInM) + ($stdOutH * 60 + $stdOutM);
+                if ($stdNightMins <= 0 || $stdNightMins > 24 * 60) {
+                    $stdNightMins = 22 * 60;
+                }
+                $outTotalMins = (($inH * 60 + $inM) + $stdNightMins) % (24 * 60);
+                $effectiveCheckOutTime = sprintf('%02d:%02d', intdiv($outTotalMins, 60), $outTotalMins % 60);
             }
-            $outTotalMins = (($inH * 60 + $inM) + $stdNightMins) % (24 * 60);
-            $effectiveCheckOutTime = sprintf('%02d:%02d', intdiv($outTotalMins, 60), $outTotalMins % 60);
         }
 
         $checkInNow = $request->boolean('check_in_now')
@@ -1475,6 +1533,8 @@ class WebControllers extends Controller
         try {
             $fresh = app(BookingService::class)->changeStatus($booking, Booking::STATUS_CHECKED_IN, [
                 'audit_action' => 'booking_checked_in_by_staff',
+                'allow_dirty_checkin' => $request->boolean('allow_dirty_checkin'),
+                'override_reason' => trim((string) $request->input('override_reason', '')),
             ]);
             app(BookingService::class)->notifyGuestOfStatus($fresh);
         } catch (InvalidBookingTransitionException | BookingConflictException $e) {
@@ -1489,6 +1549,8 @@ class WebControllers extends Controller
         try {
             $fresh = app(BookingService::class)->changeStatus($booking, Booking::STATUS_CHECKED_OUT, [
                 'audit_action' => 'booking_checked_out_by_staff',
+                'allow_unpaid_checkout' => $request->boolean('allow_unpaid_checkout'),
+                'override_reason' => trim((string) $request->input('override_reason', '')),
             ]);
             app(BookingService::class)->notifyGuestOfStatus($fresh);
         } catch (InvalidBookingTransitionException | BookingConflictException $e) {
@@ -1650,6 +1712,9 @@ class WebControllers extends Controller
         try {
             app(BookingService::class)->changeStatus($booking, $request->status, [
                 'reason' => $request->cancellation_reason,
+                'allow_unpaid_checkout' => $request->boolean('allow_unpaid_checkout'),
+                'allow_dirty_checkin' => $request->boolean('allow_dirty_checkin'),
+                'override_reason' => trim((string) $request->input('override_reason', '')),
             ]);
         } catch (InvalidBookingTransitionException $e) {
             return back()->with('error', $e->getMessage());
@@ -3282,6 +3347,15 @@ class WebControllers extends Controller
 
         $reservationRows = (clone $bookingQuery)->latest()->limit(100)->get();
 
+        $activeReportStays = (clone $bookingQuery)
+            ->whereIn('status', $stayStatuses)
+            ->get();
+        $vatTotal = round((float) $activeReportStays->sum('tax_amount'), 2);
+        $approvedDiscountsTotal = round((float) $activeReportStays->sum('discount_amount'), 2);
+        $receivablesTotal = round((float) $activeReportStays
+            ->filter(fn (Booking $b) => $b->isGroupLead())
+            ->sum(fn (Booking $b) => max(0.0, $b->groupBalanceDue())), 2);
+
         $cancelledBookings = (clone $bookingQuery)->where('status', Booking::STATUS_CANCELLED)->get();
         $cancelledAmount = (float) $cancelledBookings->sum('total_amount');
         $cancelledCount = $cancelledBookings->count();
@@ -3300,13 +3374,29 @@ class WebControllers extends Controller
             ->groupBy('status')
             ->pluck('aggregate', 'status');
 
-        // ── Phase 4: Guest Reports (High Priority) ─────────────────────
-        $currentlyStayingBookings = Booking::with(['user', 'accommodationUnit'])
-            ->listStage('check_in')
+        // ── Phase 4: Guest Reports (High Priority — aligned 1:1 with Check-In & Out Monitoring) ──
+        $currentlyStayingBookings = Booking::with(['user', 'accommodationUnit', 'guests'])
+            ->leadOnly()
+            ->where('status', Booking::STATUS_CHECKED_IN)
             ->orderBy('check_out_date')
             ->orderBy('id')
             ->get();
-        $currentlyStayingGuestCount = (int) $currentlyStayingBookings->sum('guests_count');
+        $currentlyStayingGuestCount = 0;
+        foreach ($currentlyStayingBookings as $csLead) {
+            $bookedCnt = (int) $csLead->groupGuestsCount();
+            if (\App\Models\BookingGuest::ready()) {
+                $sibIds = $csLead->groupSiblings()->pluck('id')->all();
+                $manifestGuests = \App\Models\BookingGuest::whereIn('booking_id', $sibIds)->get(['id', 'checked_in_at']);
+                if ($manifestGuests->isNotEmpty()) {
+                    $arrivedCnt = $manifestGuests->whereNotNull('checked_in_at')->count();
+                    if ($arrivedCnt > 0) {
+                        $currentlyStayingGuestCount += $arrivedCnt;
+                        continue;
+                    }
+                }
+            }
+            $currentlyStayingGuestCount += $bookedCnt;
+        }
 
         $monthStart = now('Asia/Manila')->startOfMonth()->toDateString();
         $monthEnd = now('Asia/Manila')->endOfMonth()->toDateString();
@@ -3418,6 +3508,9 @@ class WebControllers extends Controller
             'pendingAmount',
             'failedAmount',
             'refundedAmount',
+            'vatTotal',
+            'approvedDiscountsTotal',
+            'receivablesTotal',
             'totalBookings',
             'avgRating',
             'period',
@@ -3637,16 +3730,73 @@ class WebControllers extends Controller
 
     protected function reportRefundedTotal($from, $to, string $dateType): float
     {
-        $full = Payment::query()->where('status', 'refunded');
-        $this->applyReportPaymentDates($full, $from, $to, $dateType);
-        $fullTotal = (float) $full->sum('amount');
+        $payments = Payment::query()
+            ->where(function ($q) {
+                $q->where('status', 'refunded')
+                    ->orWhere(function ($sub) {
+                        $sub->where('status', 'success')->whereNotNull('metadata');
+                    });
+            })
+            ->with('booking')
+            ->get();
 
-        $partialQuery = Payment::query()->where('status', 'success');
-        $this->applyReportPaymentDates($partialQuery, $from, $to, $dateType);
-        $partial = (float) $partialQuery->get()
-            ->sum(fn(Payment $payment) => (float) ($payment->metadata['refund_amount'] ?? 0));
+        $total = 0.0;
+        $countedPaymentIds = [];
+        foreach ($payments as $payment) {
+            $sent = $payment->refundSent();
+            $refundAmt = $sent
+                ? (float) ($sent['amount'] ?? 0)
+                : ($payment->status === 'refunded' ? (float) ($payment->metadata['refund_amount'] ?? $payment->amount) : 0.0);
+            if ($refundAmt <= 0.004) {
+                continue;
+            }
+            if ($from && $to) {
+                $refDate = null;
+                if ($dateType === 'payment') {
+                    $rawAt = $sent['at'] ?? ($payment->metadata['refunded_at'] ?? null);
+                    $refDate = $rawAt ? \Carbon\Carbon::parse($rawAt) : ($payment->paid_at ?? $payment->created_at);
+                } elseif ($dateType === 'arrival' && $payment->booking) {
+                    $refDate = $payment->booking->checkInDate();
+                } elseif ($payment->booking) {
+                    $refDate = $payment->booking->created_at;
+                }
+                if ($refDate && ! $refDate->between($from, $to)) {
+                    continue;
+                }
+            }
+            $total += $refundAmt;
+            $countedPaymentIds[$payment->id] = true;
+        }
 
-        return round($fullTotal + $partial, 2);
+        // Also include completed RefundRequest rows whose payment was not already counted above
+        if (\App\Models\RefundRequest::ready()) {
+            $refundReqs = \App\Models\RefundRequest::query()
+                ->whereIn('status', [\App\Models\RefundRequest::STATUS_REFUNDED, 'completed'])
+                ->with('booking')
+                ->get();
+            foreach ($refundReqs as $rr) {
+                if ($rr->payment_id && isset($countedPaymentIds[$rr->payment_id])) {
+                    continue;
+                }
+                $amt = (float) ($rr->approved_amount ?: $rr->refund_amount);
+                if ($amt <= 0.004) {
+                    continue;
+                }
+                if ($from && $to) {
+                    $refDate = match ($dateType) {
+                        'arrival' => $rr->booking?->checkInDate(),
+                        'booking' => $rr->booking?->created_at,
+                        default => $rr->refunded_at ?? $rr->completed_at ?? $rr->updated_at,
+                    };
+                    if ($refDate && ! $refDate->between($from, $to)) {
+                        continue;
+                    }
+                }
+                $total += $amt;
+            }
+        }
+
+        return round($total, 2);
     }
 
     /** @param \Illuminate\Support\Collection $receipts rows of [date, amount, ...] from reportReceipts() */

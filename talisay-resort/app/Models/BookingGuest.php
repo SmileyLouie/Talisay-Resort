@@ -85,6 +85,11 @@ class BookingGuest extends Model
             ->implode(' '));
     }
 
+    public function getFullNameAttribute(): string
+    {
+        return $this->fullName();
+    }
+
     public function categoryLabel(): string
     {
         return match ($this->guest_category) {

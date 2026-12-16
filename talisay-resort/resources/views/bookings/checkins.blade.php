@@ -55,7 +55,11 @@
         <strong>{{ $kpi['in_house'] }}</strong>
         <em>
             <a href="{{ route('bookings.checkins', ['scope' => $scope, 'date' => $scope === 'date' ? $selectedDate : null, 'tab' => 'checked_in']) }}" class="pay-link">
-                {{ $kpi['in_house_guests'] }} {{ \Illuminate\Support\Str::plural('guest', $kpi['in_house_guests']) }} · {{ __(':cap daily capacity', ['cap' => $kpi['resort_capacity']]) }}
+                @if(!empty($kpi['in_house_partial_arrival']) && ($kpi['in_house_guests_booked'] ?? $kpi['in_house_guests']) > $kpi['in_house_guests'])
+                    {{ $kpi['in_house_guests'] }} arrived ({{ $kpi['in_house_guests_booked'] }} booked) · {{ __(':cap daily capacity', ['cap' => $kpi['resort_capacity']]) }}
+                @else
+                    {{ $kpi['in_house_guests'] }} {{ \Illuminate\Support\Str::plural('guest', $kpi['in_house_guests']) }} · {{ __(':cap daily capacity', ['cap' => $kpi['resort_capacity']]) }}
+                @endif
             </a>
         </em>
     </div>
@@ -204,6 +208,23 @@
                         $guestsList = \App\Models\BookingGuest::ready()
                             ? $ciSiblings->flatMap(fn($sb) => $sb->guests()->with(['discount', 'discountClaim'])->get())->map(fn($g) => $g->toAdminPayload())->values()->all()
                             : [];
+                        $arrivedManifestCount = collect($guestsList)->where('is_checked_in', true)->count();
+
+                        $blockedHkStatuses = [
+                            \App\Support\HousekeepingStatus::DIRTY,
+                            \App\Support\HousekeepingStatus::REQUESTED,
+                            \App\Support\HousekeepingStatus::CLEANING,
+                            \App\Support\HousekeepingStatus::INSPECTION,
+                        ];
+                        $dirtyUnitLabels = $ciSiblings->map(fn ($sb) => $sb->accommodationUnit)->filter()->filter(function ($u) use ($blockedHkStatuses) {
+                            if (in_array((string) ($u->housekeeping_status ?? ''), $blockedHkStatuses, true)) {
+                                return true;
+                            }
+                            return \App\Models\HousekeepingTask::query()
+                                ->where('accommodation_unit_id', $u->id)
+                                ->whereIn('status', ['pending', 'accepted', 'in_progress', 'inspection_required'])
+                                ->exists();
+                        })->pluck('unit_number')->unique()->values()->all();
 
                         $detailPayload = [
                             'id' => $booking->id,
@@ -212,6 +233,8 @@
                             'contact' => $guestContact,
                             'guests_count' => $ciGroupGuests,
                             'guests_list' => $guestsList,
+                            'arrived_count' => $arrivedManifestCount,
+                            'dirty_units' => $dirtyUnitLabels,
                             'unit' => $unitName,
                             'variant' => $unitSub,
                             'stay_type' => $stayTypeLabel,
@@ -233,6 +256,7 @@
                             'payment_method' => $booking->payment?->gatewayLabel() ?? '—',
                             'checkin_url' => route('bookings.check-in', $booking),
                             'checkout_url' => route('bookings.check-out', $booking),
+                            'noshow_url' => route('bookings.update-status', $booking),
                             'payment_url' => $booking->payment ? route('payments.show', $booking->payment) : null,
                             'bookings_url' => route('bookings.index', ['search' => $booking->displayReference()]),
                         ];
@@ -246,7 +270,7 @@
                         <td>
                             <div class="res-guest">{{ $guestName }}</div>
                             <div class="res-note">
-                                {{ $guestContact }} · {{ $booking->groupGuestsCount() }} {{ \Illuminate\Support\Str::plural('guest', $booking->groupGuestsCount()) }}@if(count($guestsList) > 0) · <strong class="text-sky-700">{{ count($guestsList) }} in manifest</strong>@endif
+                                {{ $guestContact }} · {{ $booking->groupGuestsCount() }} {{ \Illuminate\Support\Str::plural('guest', $booking->groupGuestsCount()) }}@if(count($guestsList) > 0) · <strong class="text-sky-700">{{ $arrivedManifestCount > 0 ? ($arrivedManifestCount . '/' . count($guestsList) . ' arrived') : (count($guestsList) . ' in manifest') }}</strong>@endif
                             </div>
                         </td>
                         <td>
@@ -318,6 +342,14 @@
                                             data-ci-action="checkin"
                                             data-ci-payload="{{ $encodedPayload }}">
                                         <i class="bi bi-box-arrow-in-right"></i> {{ __('Check In') }}
+                                    </button>
+                                    <button type="button"
+                                            class="btn-secondary-clean btn-sm ci-action-btn"
+                                            style="border-color:#fca5a5;color:#b91c1c;background:#fef2f2;"
+                                            data-ci-action="noshow"
+                                            data-ci-payload="{{ $encodedPayload }}"
+                                            title="{{ __('Mark guest as No-Show and release unit') }}">
+                                        <i class="bi bi-person-x"></i> {{ __('No-Show') }}
                                     </button>
                                 @elseif($isCheckedIn && $canCheckInOut)
                                     <button type="button"
@@ -395,11 +427,25 @@
                     <p>{{ __('You can check the guest in now and collect the remaining balance in Bookings or Payments.') }}</p>
                 </div>
             </div>
+            <div id="ciCiDirtyWarn" class="ci-warn-box" style="display:none;background:#fef2f2;border-color:#fecaca;color:#991b1b;">
+                <i class="bi bi-brush-fill"></i>
+                <div style="flex:1;">
+                    <strong>{{ __('Housekeeping Required:') }} <span id="ciCiDirtyUnits"></span></strong>
+                    <p>{{ __('This unit still requires housekeeping cleaning or inspection before check-in. Complete housekeeping first, or authorize a supervisor override below.') }}</p>
+                    <label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-weight:700;cursor:pointer;">
+                        <input type="checkbox" id="ciCiDirtyOverrideChk" onchange="syncCiDirtyOverride()">
+                        <span>{{ __('Authorize supervisor override for dirty/un-inspected room') }}</span>
+                    </label>
+                    <input type="text" id="ciCiDirtyOverrideReason" class="form-control-clean mt-2" style="display:none;width:100%;" placeholder="{{ __('Required override reason (e.g., Inspected visually by supervisor)') }}" oninput="syncCiDirtyOverride()">
+                </div>
+            </div>
         </div>
         <form id="ciCheckInForm" method="POST" action="" class="manual-foot">
             @csrf
+            <input type="hidden" name="allow_dirty_checkin" id="ciCiDirtyHidden" value="0">
+            <input type="hidden" name="override_reason" id="ciCiDirtyReasonHidden" value="">
             <button type="button" class="btn-secondary-clean" onclick="closeCiModal('ciCheckInModal')">{{ __('Cancel') }}</button>
-            <button type="submit" class="btn-ocean">
+            <button type="submit" id="ciCheckInSubmitBtn" class="btn-ocean">
                 <i class="bi bi-box-arrow-in-right"></i> {{ __('Confirm Check-In') }}
             </button>
         </form>
@@ -425,19 +471,75 @@
                 <div><span>{{ __('Checked-in At') }}</span><strong id="ciCoInTime"></strong></div>
                 <div><span>{{ __('Payment Status') }}</span><strong id="ciCoPayStatus"></strong></div>
             </div>
-            <div id="ciCoBalanceWarn" class="ci-warn-box" style="display:none;">
+            <div id="ciCoBalanceWarn" class="ci-warn-box" style="display:none;background:#fef2f2;border-color:#fecaca;color:#991b1b;">
                 <i class="bi bi-exclamation-triangle-fill"></i>
-                <div>
+                <div style="flex:1;">
                     <strong>{{ __('Unpaid Balance Remaining:') }} <span id="ciCoBalanceAmt"></span></strong>
-                    <p>{{ __('Make sure the remaining balance is collected in Bookings or Payments before releasing the room.') }}</p>
+                    <p>{{ __('Checkout is blocked until the remaining balance is collected in Payments, unless an authorized receivable override is logged.') }}</p>
+                    <div style="margin-top:8px;">
+                        <a id="ciCoCollectLink" href="#" class="btn-secondary-clean btn-sm" style="display:none;">{{ __('Open Payment to Collect Balance') }}</a>
+                    </div>
+                    <label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-weight:700;cursor:pointer;">
+                        <input type="checkbox" id="ciCoUnpaidOverrideChk" onchange="syncCiUnpaidOverride()">
+                        <span>{{ __('Authorize checkout with unpaid balance (receivable)') }}</span>
+                    </label>
+                    <input type="text" id="ciCoUnpaidOverrideReason" class="form-control-clean mt-2" style="display:none;width:100%;" placeholder="{{ __('Required reason (e.g., Corporate billing / Approved deferred receivable)') }}" oninput="syncCiUnpaidOverride()">
                 </div>
             </div>
         </div>
         <form id="ciCheckOutForm" method="POST" action="" class="manual-foot">
             @csrf
+            <input type="hidden" name="allow_unpaid_checkout" id="ciCoUnpaidHidden" value="0">
+            <input type="hidden" name="override_reason" id="ciCoUnpaidReasonHidden" value="">
             <button type="button" class="btn-secondary-clean" onclick="closeCiModal('ciCheckOutModal')">{{ __('Cancel') }}</button>
-            <button type="submit" class="btn-ocean">
+            <button type="submit" id="ciCheckOutSubmitBtn" class="btn-ocean">
                 <i class="bi bi-box-arrow-right"></i> {{ __('Confirm Check-Out') }}
+            </button>
+        </form>
+    </div>
+</div>
+
+{{-- No-Show Confirmation Modal (QA-21) --}}
+<div id="ciNoShowModal" class="ci-modal-backdrop" style="display:none;" onclick="if(event.target===this) closeCiModal('ciNoShowModal')">
+    <div class="ci-modal-card manual-modal">
+        <div class="manual-head">
+            <div>
+                <h5 class="m-0">{{ __('Mark Reservation as No-Show') }}</h5>
+                <p id="ciNsRefSub" class="m-0"></p>
+            </div>
+            <button type="button" class="manual-close" onclick="closeCiModal('ciNoShowModal')" aria-label="Close">
+                <i class="bi bi-x-lg"></i>
+            </button>
+        </div>
+        <div class="ci-modal-body">
+            <div class="ci-info-grid">
+                <div><span>{{ __('Guest') }}</span><strong id="ciNsGuest"></strong></div>
+                <div><span>{{ __('Room / Cottage') }}</span><strong id="ciNsUnit"></strong></div>
+                <div><span>{{ __('Stay Dates') }}</span><strong id="ciNsDates"></strong></div>
+                <div><span>{{ __('No-Show Grace Period') }}</span><strong>{{ \App\Support\BookingRules::noShowGraceMinutes() }} min</strong></div>
+            </div>
+            <div class="ci-warn-box" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;">
+                <i class="bi bi-person-x-fill"></i>
+                <div>
+                    <strong>{{ __('Marking No-Show releases the accommodation') }}</strong>
+                    <p>{{ __('Only mark No-Show if the guest failed to arrive past the resort cutoff. Any recorded payment history is preserved for policy settlement.') }}</p>
+                </div>
+            </div>
+            <div>
+                <label for="ciNsReasonInput" style="display:block;font-size:12px;font-weight:700;color:#334155;margin-bottom:4px;">{{ __('No-Show Reason') }}</label>
+                <input type="text" id="ciNsReasonInput" class="form-control-clean" style="width:100%;" maxlength="255"
+                    value="Guest did not arrive within the no-show grace period."
+                    oninput="document.getElementById('ciNsReasonHidden').value = this.value;">
+            </div>
+        </div>
+        <form id="ciNoShowForm" method="POST" action="" class="manual-foot">
+            @csrf
+            @method('PATCH')
+            <input type="hidden" name="status" value="{{ \App\Models\Booking::STATUS_NO_SHOW }}">
+            <input type="hidden" name="cancellation_reason" id="ciNsReasonHidden" value="Guest did not arrive within the no-show grace period.">
+            <button type="button" class="btn-secondary-clean" onclick="closeCiModal('ciNoShowModal')">{{ __('Cancel') }}</button>
+            <button type="submit" class="btn-ocean" style="background:#dc2626;border-color:#dc2626;">
+                <i class="bi bi-person-x"></i> {{ __('Confirm No-Show') }}
             </button>
         </form>
     </div>
@@ -526,9 +628,56 @@ function closeCiModal(id) {
     if (el) el.style.display = 'none';
 }
 
+function syncCiDirtyOverride() {
+    const warn = document.getElementById('ciCiDirtyWarn');
+    const chk = document.getElementById('ciCiDirtyOverrideChk');
+    const reason = document.getElementById('ciCiDirtyOverrideReason');
+    const hidAllow = document.getElementById('ciCiDirtyHidden');
+    const hidReason = document.getElementById('ciCiDirtyReasonHidden');
+    const submitBtn = document.getElementById('ciCheckInSubmitBtn');
+    const needsDirtyOverride = warn && warn.style.display !== 'none';
+    if (!needsDirtyOverride) {
+        if (hidAllow) hidAllow.value = '0';
+        if (hidReason) hidReason.value = '';
+        if (submitBtn) submitBtn.disabled = false;
+        return;
+    }
+    const checked = Boolean(chk && chk.checked);
+    if (reason) reason.style.display = checked ? 'block' : 'none';
+    const text = reason ? reason.value.trim() : '';
+    if (hidAllow) hidAllow.value = checked ? '1' : '0';
+    if (hidReason) hidReason.value = text;
+    if (submitBtn) submitBtn.disabled = !(checked && text.length > 0);
+}
+
+function syncCiUnpaidOverride() {
+    const warn = document.getElementById('ciCoBalanceWarn');
+    const chk = document.getElementById('ciCoUnpaidOverrideChk');
+    const reason = document.getElementById('ciCoUnpaidOverrideReason');
+    const hidAllow = document.getElementById('ciCoUnpaidHidden');
+    const hidReason = document.getElementById('ciCoUnpaidReasonHidden');
+    const submitBtn = document.getElementById('ciCheckOutSubmitBtn');
+    const needsUnpaidOverride = warn && warn.style.display !== 'none';
+    if (!needsUnpaidOverride) {
+        if (hidAllow) hidAllow.value = '0';
+        if (hidReason) hidReason.value = '';
+        if (submitBtn) submitBtn.disabled = false;
+        return;
+    }
+    const checked = Boolean(chk && chk.checked);
+    if (reason) reason.style.display = checked ? 'block' : 'none';
+    const text = reason ? reason.value.trim() : '';
+    if (hidAllow) hidAllow.value = checked ? '1' : '0';
+    if (hidReason) hidReason.value = text;
+    if (submitBtn) submitBtn.disabled = !(checked && text.length > 0);
+}
+
 function openCheckInConfirm(d) {
     document.getElementById('ciCiRefSub').textContent = d.ref + ' · ' + d.stay_type;
-    document.getElementById('ciCiGuest').textContent = d.guest;
+    const arrSuffix = (Array.isArray(d.guests_list) && d.guests_list.length > 0 && Number(d.arrived_count || 0) > 0)
+        ? ' (' + d.arrived_count + '/' + d.guests_list.length + ' arrived)'
+        : '';
+    document.getElementById('ciCiGuest').textContent = d.guest + arrSuffix;
     document.getElementById('ciCiUnit').textContent = d.unit + (d.variant && d.variant !== '—' ? ' (' + d.variant + ')' : '');
     document.getElementById('ciCiDates').textContent = d.in_date + ' to ' + d.out_date;
     document.getElementById('ciCiPayStatus').textContent = d.payment_label;
@@ -541,6 +690,21 @@ function openCheckInConfirm(d) {
     } else {
         warn.style.display = 'none';
     }
+
+    const dirtyWarn = document.getElementById('ciCiDirtyWarn');
+    const dirtyChk = document.getElementById('ciCiDirtyOverrideChk');
+    const dirtyReason = document.getElementById('ciCiDirtyOverrideReason');
+    if (dirtyChk) dirtyChk.checked = false;
+    if (dirtyReason) { dirtyReason.value = ''; dirtyReason.style.display = 'none'; }
+    const dirtyUnits = Array.isArray(d.dirty_units) ? d.dirty_units : [];
+    if (dirtyWarn && dirtyUnits.length > 0) {
+        document.getElementById('ciCiDirtyUnits').textContent = dirtyUnits.join(', ');
+        dirtyWarn.style.display = 'flex';
+    } else if (dirtyWarn) {
+        dirtyWarn.style.display = 'none';
+    }
+    syncCiDirtyOverride();
+
     document.getElementById('ciCheckInModal').style.display = 'flex';
 }
 
@@ -553,13 +717,41 @@ function openCheckOutConfirm(d) {
     document.getElementById('ciCheckOutForm').action = d.checkout_url;
 
     const warn = document.getElementById('ciCoBalanceWarn');
+    const chk = document.getElementById('ciCoUnpaidOverrideChk');
+    const reason = document.getElementById('ciCoUnpaidOverrideReason');
+    const collectLink = document.getElementById('ciCoCollectLink');
+    if (chk) chk.checked = false;
+    if (reason) { reason.value = ''; reason.style.display = 'none'; }
     if (Number(d.balance_raw || 0) > 0) {
         document.getElementById('ciCoBalanceAmt').textContent = '₱' + d.balance;
+        if (collectLink) {
+            if (d.payment_url) {
+                collectLink.href = d.payment_url;
+                collectLink.style.display = 'inline-flex';
+            } else {
+                collectLink.style.display = 'none';
+            }
+        }
         warn.style.display = 'flex';
     } else {
         warn.style.display = 'none';
     }
+    syncCiUnpaidOverride();
     document.getElementById('ciCheckOutModal').style.display = 'flex';
+}
+
+function openNoShowConfirm(d) {
+    document.getElementById('ciNsRefSub').textContent = d.ref + ' · ' + d.stay_type;
+    document.getElementById('ciNsGuest').textContent = d.guest;
+    document.getElementById('ciNsUnit').textContent = d.unit + (d.variant && d.variant !== '—' ? ' (' + d.variant + ')' : '');
+    document.getElementById('ciNsDates').textContent = d.in_date + ' to ' + d.out_date;
+    document.getElementById('ciNoShowForm').action = d.noshow_url;
+    const reasonEl = document.getElementById('ciNsReasonInput');
+    const hidEl = document.getElementById('ciNsReasonHidden');
+    const defMsg = 'Guest did not arrive within the no-show grace period.';
+    if (reasonEl) reasonEl.value = defMsg;
+    if (hidEl) hidEl.value = defMsg;
+    document.getElementById('ciNoShowModal').style.display = 'flex';
 }
 
 function openCheckInDetail(d) {
@@ -623,6 +815,7 @@ document.addEventListener('click', function (event) {
     const action = btn.getAttribute('data-ci-action');
     if (action === 'checkin') openCheckInConfirm(payload);
     else if (action === 'checkout') openCheckOutConfirm(payload);
+    else if (action === 'noshow') openNoShowConfirm(payload);
     else if (action === 'detail') openCheckInDetail(payload);
 });
 
@@ -630,6 +823,7 @@ document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
         closeCiModal('ciCheckInModal');
         closeCiModal('ciCheckOutModal');
+        closeCiModal('ciNoShowModal');
         closeCiModal('ciDetailModal');
     }
 });

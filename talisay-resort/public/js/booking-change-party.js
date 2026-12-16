@@ -568,12 +568,29 @@
             }
         }
 
+        function activeFocusSelector(excludeEl) {
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            if (!active || active === excludeEl || (typeof root.contains === 'function' && !root.contains(active))) return null;
+            if (active.dataset?.guestField && active.dataset?.guestKey) {
+                return `[data-guest-field="${active.dataset.guestField}"][data-guest-key="${active.dataset.guestKey}"]`;
+            }
+            if (active.dataset?.guestProof) {
+                return `[data-guest-proof="${active.dataset.guestProof}"]`;
+            }
+            if ('partyGuest' in (active.dataset || {})) {
+                return `[data-party-guest="${active.dataset.partyGuest}"]`;
+            }
+            return null;
+        }
+
         function handleFieldUpdate(input, shouldRerender) {
             const key = input.dataset.guestKey;
             const field = input.dataset.guestField;
             const g = guests.find((item) => item.key === key);
             if (!g) return;
 
+            const prevAgeWasInfant = g.age !== '' && g.age !== null && Number(g.age) <= 2;
+            const prevAdult = g.adult;
             if (field === 'age') {
                 const raw = input.value.trim();
                 g.age = raw === '' ? '' : Number(raw);
@@ -593,9 +610,26 @@
                 g[field] = input.value;
             }
             g.edited = g.is_new || isGuestEdited(g);
-            if (shouldRerender) {
-                render(`[data-guest-field="${field}"][data-guest-key="${key}"]`);
+
+            const isTextLikeInput = input.tagName === 'INPUT';
+            const ageChangedStructure = field === 'age' && (
+                (g.age !== '' && g.age !== null && Number(g.age) <= 2) !== prevAgeWasInfant
+                || g.adult !== prevAdult
+            );
+
+            if (shouldRerender && (!isTextLikeInput || ageChangedStructure)) {
+                // QA-17: Never steal focus back to a blurring text/number input; preserve focus on the user's next target.
+                const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+                const nextSelector = isTextLikeInput
+                    ? activeFocusSelector(input)
+                    : (activeEl === input ? `[data-guest-field="${field}"][data-guest-key="${key}"]` : activeFocusSelector(input));
+                render(nextSelector);
             } else {
+                const card = typeof input.closest === 'function' ? input.closest('.rounded-xl') : null;
+                if (card) {
+                    const nameEl = card.querySelector('.text-xs.font-extrabold');
+                    if (nameEl) nameEl.textContent = guestDisplayName(g);
+                }
                 const errMsg = error();
                 const messageEl = root.querySelector('[data-party-error]');
                 if (messageEl) {

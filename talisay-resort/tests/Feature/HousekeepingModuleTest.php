@@ -34,7 +34,7 @@ class HousekeepingModuleTest extends TestCase
 
     private function makeCheckedInBooking(User $guest, AccommodationUnit $unit): Booking
     {
-        return Booking::create([
+        $booking = Booking::create([
             'user_id' => $guest->id,
             'accommodation_unit_id' => $unit->id,
             'reference_no' => 'TBR-HK'.strtoupper(substr(uniqid(), -6)),
@@ -46,6 +46,16 @@ class HousekeepingModuleTest extends TestCase
             'total_amount' => 1500,
             'booking_date' => now()->toDateString(),
         ]);
+
+        \App\Models\Payment::create([
+            'booking_id' => $booking->id,
+            'amount' => 1500,
+            'gateway' => 'cash',
+            'status' => 'success',
+            'metadata' => ['payment_plan' => 'full', 'amount_collected' => 1500],
+        ]);
+
+        return $booking;
     }
 
     public function test_housekeeping_dashboard_requires_permission(): void

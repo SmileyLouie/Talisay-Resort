@@ -718,6 +718,21 @@ class BookingChangeService
             ['reason' => $verifiedDeposit ? 'Applied after additional deposit verification' : null]
         );
 
+        // QA-22: Supersede any older review_required recovery quotes on this booking once a new change commits.
+        $groupIds = $freshLead->groupSiblings()->pluck('id')->all();
+        BookingChangeQuote::query()
+            ->whereIn('booking_id', $groupIds)
+            ->get()
+            ->each(function (BookingChangeQuote $oldQuote) use ($freshLead) {
+                if (($oldQuote->result['status'] ?? null) === 'review_required') {
+                    $res = is_array($oldQuote->result) ? $oldQuote->result : [];
+                    $res['status'] = 'resolved_by_commit';
+                    $res['resolved_at'] = now()->toIso8601String();
+                    $res['resolved_booking_id'] = $freshLead->id;
+                    $oldQuote->update(['result' => $res]);
+                }
+            });
+
         AuditLog::log('booking_change_committed', $freshLead, $plan['current'], $plan['proposed']);
 
         return ['status' => 'committed', 'booking_id' => $freshLead->id, 'message' => 'Reservation updated.'] + $freshLead->fresh()->financialSummary();

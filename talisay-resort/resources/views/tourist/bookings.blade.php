@@ -563,7 +563,7 @@
                                             <span><i
                                                     class="bi bi-calendar-range me-1 text-ocean-600"></i>{{ $booking->check_in_date->format('m/d/Y') }}
                                                 to {{ $booking->check_out_date->format('m/d/Y') }} ({{ $booking->nights_count }}
-                                                Nights)</span>
+                                                {{ (int) $booking->nights_count === 1 ? 'Night' : 'Nights' }})</span>
                                         @else
                                             <span><i
                                                     class="bi bi-calendar-event me-1 text-ocean-600"></i>{{ \Carbon\Carbon::parse($booking->booking_date)->format('m/d/Y') }}</span>
@@ -631,7 +631,10 @@
                                             return $dep && $dep->status === 'pending' && $q->expires_at && $q->expires_at->isFuture();
                                         });
                                         $tbOpenDepositPay = $tbOpenChangeQuote ? $tbAllPayments->firstWhere('id', (int) $tbOpenChangeQuote->deposit_payment_id) : null;
-                                        $tbReviewQuote = ! $tbOpenChangeQuote ? $tbChangeQuotes->first(fn ($q) => ($q->result['status'] ?? null) === 'review_required') : null;
+                                        $tbLatestChangeQuote = $tbChangeQuotes->first();
+                                        $tbReviewQuote = (! $tbOpenChangeQuote && $tbLatestChangeQuote && ($tbLatestChangeQuote->result['status'] ?? null) === 'review_required' && $overpayment > 0.005)
+                                            ? $tbLatestChangeQuote
+                                            : null;
                                         $tbCommittedQuotes = $tbChangeQuotes->filter(fn ($q) => ($q->result['status'] ?? null) === 'committed')->values();
                                     @endphp
 
@@ -1071,17 +1074,46 @@
                                             @endif
                                         @endif
 
+                                        {{-- QA-10: Overpayment Refund Request Option for Active Reservations --}}
+                                        @if(in_array($resStatusKey, ['pending', 'confirmed', 'checked_in'], true) && $overpayment > 0.005)
+                                            @php
+                                                $openOverpayRefund = \App\Models\RefundRequest::ready()
+                                                    ? $booking->refundRequests()->whereIn('status', [
+                                                        \App\Models\RefundRequest::STATUS_PENDING,
+                                                        \App\Models\RefundRequest::STATUS_APPROVED,
+                                                        \App\Models\RefundRequest::STATUS_PROCESSING,
+                                                    ])->first()
+                                                    : null;
+                                                $canRequestOverpayRefund = ! $cancelReqPending && ! $openOverpayRefund;
+                                            @endphp
+                                            @if($canRequestOverpayRefund)
+                                                <button type="button" data-action-overpay-refund="{{ $booking->id }}"
+                                                    onclick="openOverpaymentRefundModal({{ $booking->id }}, {{ Js::from($booking->displayReference()) }}, {{ number_format($overpayment, 2, '.', '') }})"
+                                                    class="stay-action-btn"
+                                                    style="background:#eef2ff;border-color:#c7d2fe;color:#3730a3;">
+                                                    <i class="bi bi-arrow-return-left" aria-hidden="true"></i>Request Refund (₱{{ number_format($overpayment, 2) }})
+                                                </button>
+                                            @elseif($openOverpayRefund)
+                                                <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
+                                                    <i class="bi bi-hourglass-split"></i>Overpayment Refund {{ ucfirst(str_replace('_', ' ', (string) $openOverpayRefund->status)) }}
+                                                </span>
+                                            @endif
+                                        @endif
+
                                         {{-- Request Cancellation Option --}}
                                         @if(in_array($resStatusKey, ['pending', 'confirmed'], true))
                                             @php
                                                 $cancelGate = \App\Support\ResortPolicy::canGuestCancelBooking($booking);
                                                 $cancelPreview = app(\App\Services\BookingService::class)->previewCancellation($booking);
-                                                $canRequestCancel = $contractActions && isset($contractActions['request_cancellation'])
+                                                $hasPendingModDepositForCancel = (bool) ($tbOpenChangeQuote ?? null);
+                                                $canRequestCancel = ! $hasPendingModDepositForCancel && ($contractActions && isset($contractActions['request_cancellation'])
                                                     ? (bool) ($contractActions['request_cancellation']['allowed'] ?? false)
-                                                    : ($cancelGate['allowed'] && ! $cancelReqPending);
-                                                $cancelBlockedMsg = $contractActions && isset($contractActions['request_cancellation'])
-                                                    ? ($contractActions['request_cancellation']['message'] ?? null)
-                                                    : ($cancelReqPending ? 'A cancellation request is already pending review.' : ($cancelGate['reason'] ?? null));
+                                                    : ($cancelGate['allowed'] && ! $cancelReqPending));
+                                                $cancelBlockedMsg = $hasPendingModDepositForCancel
+                                                    ? 'Cancellation unavailable while modification deposit is awaiting verification.'
+                                                    : ($contractActions && isset($contractActions['request_cancellation'])
+                                                        ? ($contractActions['request_cancellation']['message'] ?? null)
+                                                        : ($cancelReqPending ? 'A cancellation request is already pending review.' : ($cancelGate['reason'] ?? null)));
                                             @endphp
                                             @if($canRequestCancel)
                                                 <button type="button" data-action-cancel="{{ $booking->id }}"
@@ -2822,6 +2854,62 @@
         </div>
     </div>
 
+    <div id="overpaymentRefundModal" data-live-modal
+        class="hidden fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+        role="dialog" aria-modal="true" aria-labelledby="overpayRefundTitle">
+        <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h3 id="overpayRefundTitle" class="text-lg font-extrabold text-slate-900 mb-0">Request Overpayment Refund</h3>
+                <button type="button" onclick="document.getElementById('overpaymentRefundModal').classList.add('hidden')"
+                    class="text-slate-400 hover:text-slate-700" aria-label="Close"><i class="bi bi-x-lg"
+                        aria-hidden="true"></i></button>
+            </div>
+            <p class="text-sm text-slate-600 mb-0">
+                Reservation <strong id="overpayRefundRef"></strong> has a verified overpayment credit of
+                <strong id="overpayRefundAmount" class="text-indigo-700"></strong>. Submit your payout details below so the resort can refund this excess amount while keeping your reservation active.
+            </p>
+            @php
+                $overpayRefundCatalog = \App\Support\ResortPolicy::refundMethodCatalog();
+                $overpayRefundEnabled = \App\Support\ResortPolicy::refundMethodsEnabled();
+            @endphp
+            <form id="overpaymentRefundForm" method="POST" action="" class="space-y-3.5" data-loading>
+                @csrf
+                <div>
+                    <label for="overpayRefundMethod" class="block text-xs font-bold text-slate-700 mb-1">Refund Channel <span class="text-rose-600">*</span></label>
+                    <select id="overpayRefundMethod" name="refund_method" required class="w-full form-select rounded-xl text-sm">
+                        @foreach($overpayRefundEnabled as $mCode)
+                            <option value="{{ $mCode }}">{{ $overpayRefundCatalog[$mCode] ?? ucfirst($mCode) }}</option>
+                        @endforeach
+                    </select>
+                    <p class="text-[11px] text-slate-500 mt-1 mb-0">Processing time: {{ \App\Support\ResortPolicy::refundProcessingDays() }}</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                        <label for="overpayRecipientName" class="block text-xs font-bold text-slate-700 mb-1">Account / Recipient Name</label>
+                        <input type="text" id="overpayRecipientName" name="recipient_name" maxlength="120"
+                            value="{{ auth()->user()?->name }}" placeholder="Full name on account" class="w-full form-control rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label for="overpayRecipientAccount" class="block text-xs font-bold text-slate-700 mb-1">Account / Mobile Number</label>
+                        <input type="text" id="overpayRecipientAccount" name="recipient_account" maxlength="120"
+                            placeholder="09XX XXX XXXX or bank acct" class="w-full form-control rounded-xl text-sm">
+                    </div>
+                </div>
+                <div>
+                    <label for="overpayRefundReason" class="block text-xs font-bold text-slate-700 mb-1">Notes (optional)</label>
+                    <textarea id="overpayRefundReason" name="reason" rows="2" maxlength="500"
+                        class="w-full form-control rounded-xl text-sm" placeholder="Requesting refund of verified overpayment credit"></textarea>
+                </div>
+                <div class="flex items-center gap-2 pt-1">
+                    <button type="button" onclick="document.getElementById('overpaymentRefundModal').classList.add('hidden')"
+                        class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm py-2.5 rounded-xl">Cancel</button>
+                    <button type="submit"
+                        class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm py-2.5 rounded-xl shadow">Submit Refund Request</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div id="cancelBookingModal" data-live-modal
         class="hidden fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4"
         role="dialog" aria-modal="true" aria-labelledby="cancelBookingTitle">
@@ -3352,8 +3440,10 @@
             if (modifyStep === 'pay') btn.textContent = 'Pay & Confirm';
             else if (modifyStep === 'review') {
                 if (modifyQuoteToken) {
-                    const addDep = Number(modifyBackendPreview?.proposed?.financials?.additional_deposit_centavos || 0);
-                    btn.textContent = addDep > 0 ? 'Confirm & Proceed to Deposit' : 'Confirm Changes';
+                    const pfBtn = modifyBackendPreview?.proposed?.financials || {};
+                    const addDep = Number(pfBtn.additional_deposit_centavos || 0);
+                    const isFull = Number(pfBtn.required_deposit_centavos || 0) >= Number(pfBtn.booking_total_centavos || 0) && Number(pfBtn.booking_total_centavos || 0) > 0;
+                    btn.textContent = addDep > 0 ? (isFull ? 'Confirm & Proceed to Payment' : 'Confirm & Proceed to Deposit') : 'Confirm Changes';
                 } else {
                     btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
                 }
@@ -3794,10 +3884,12 @@
                     if (pf.tax_added_centavos > 0) rows.push(['Applicable Tax (VAT)', '+' + fmtC(pf.tax_added_centavos)]);
                     if (pf.modification_fee_centavos > 0) rows.push(['Modification Fee', fmtC(pf.modification_fee_centavos)]);
                     if (pf.reschedule_fee_centavos > 0) rows.push(['Rescheduling Fee', fmtC(pf.reschedule_fee_centavos)]);
+                    const isFullTopUp = Number(pf.required_deposit_centavos || 0) >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
+                    const dueNowLabel = isFullTopUp ? 'Amount Due Now' : 'Additional Down Payment Required';
                     rows.push(['Updated Booking Total', fmtC(pf.booking_total_centavos), 'text-slate-900 font-extrabold border-t border-slate-200 pt-1.5']);
                     rows.push(['Existing Verified Payments', fmtC(pf.verified_payments_centavos), 'text-emerald-700 font-bold']);
                     if (pf.completed_refunds_centavos > 0) rows.push(['Completed Refunds', '−' + fmtC(pf.completed_refunds_centavos)]);
-                    if (pf.additional_deposit_centavos > 0) rows.push(['Additional Down Payment Required', fmtC(pf.additional_deposit_centavos), 'text-amber-700 font-extrabold']);
+                    if (pf.additional_deposit_centavos > 0) rows.push([dueNowLabel, fmtC(pf.additional_deposit_centavos), 'text-amber-700 font-extrabold']);
                     rows.push(['Updated Remaining Balance', fmtC(pf.remaining_balance_centavos), pf.remaining_balance_centavos > 0 ? 'text-amber-700 font-black text-sm' : 'text-emerald-700 font-black text-sm']);
                     if (pf.overpayment_centavos > 0) rows.push(['Overpayment (Customer Credit)', fmtC(pf.overpayment_centavos), 'text-indigo-700 font-extrabold']);
                     if (Array.isArray(pf.pending_discounts) && pf.pending_discounts.length > 0) {
@@ -3879,8 +3971,10 @@
             const btn = document.getElementById('modifySubmitBtn');
             if (btn) {
                 if (modifyQuoteToken) {
-                    const addDep = Number(modifyBackendPreview?.proposed?.financials?.additional_deposit_centavos || 0);
-                    btn.textContent = addDep > 0 ? 'Confirm & Proceed to Deposit' : 'Confirm Changes';
+                    const pfBtn = modifyBackendPreview?.proposed?.financials || {};
+                    const addDep = Number(pfBtn.additional_deposit_centavos || 0);
+                    const isFull = Number(pfBtn.required_deposit_centavos || 0) >= Number(pfBtn.booking_total_centavos || 0) && Number(pfBtn.booking_total_centavos || 0) > 0;
+                    btn.textContent = addDep > 0 ? (isFull ? 'Confirm & Proceed to Payment' : 'Confirm & Proceed to Deposit') : 'Confirm Changes';
                 } else {
                     btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
                 }
@@ -4069,6 +4163,8 @@
                 hintEl.className = 'text-[11px] text-slate-500 block mt-1 leading-snug';
             }
 
+            const isFullTopUp = Number(pf.required_deposit_centavos || 0) >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
+            const dueNowShortLabel = isFullTopUp ? 'Amount Due Now' : 'Additional Down Payment';
             const lines = [];
             if (pf.promotion_discount_centavos > 0) lines.push('Applied Promotion: −' + fmtC(pf.promotion_discount_centavos));
             if (pf.tax_exemption_centavos > 0) lines.push('VAT Exemption: −' + fmtC(pf.tax_exemption_centavos));
@@ -4077,7 +4173,7 @@
             if (pf.tax_added_centavos > 0) lines.push('Applicable Tax (VAT): +' + fmtC(pf.tax_added_centavos));
             if (pf.modification_fee_centavos > 0) lines.push('Modification Fee: +' + fmtC(pf.modification_fee_centavos));
             if (pf.reschedule_fee_centavos > 0) lines.push('Rescheduling Fee: +' + fmtC(pf.reschedule_fee_centavos));
-            if (pf.additional_deposit_centavos > 0) lines.push('Additional Down Payment Required: ' + fmtC(pf.additional_deposit_centavos));
+            if (pf.additional_deposit_centavos > 0) lines.push((isFullTopUp ? 'Amount Due Now: ' : 'Additional Down Payment Required: ') + fmtC(pf.additional_deposit_centavos));
             if (pf.overpayment_centavos > 0) lines.push('Overpayment (Customer Credit): ' + fmtC(pf.overpayment_centavos));
             if (Array.isArray(pf.pending_discounts) && pf.pending_discounts.length > 0) {
                 const pendingSummary = window.TalisayTourist && typeof window.TalisayTourist.formatPendingDiscountSummary === 'function'
@@ -4095,7 +4191,7 @@
                 if (resBox && modifyRescheduleOk) {
                     const resDetails = [`Updated Booking Total ${fmtC(pf.booking_total_centavos)}`];
                     if (pf.reschedule_fee_centavos > 0) resDetails.push(`Rescheduling Fee ${fmtC(pf.reschedule_fee_centavos)}`);
-                    if (pf.additional_deposit_centavos > 0) resDetails.push(`Additional Down Payment ${fmtC(pf.additional_deposit_centavos)}`);
+                    if (pf.additional_deposit_centavos > 0) resDetails.push(`${dueNowShortLabel} ${fmtC(pf.additional_deposit_centavos)}`);
                     if (pf.overpayment_centavos > 0) resDetails.push(`Overpayment ${fmtC(pf.overpayment_centavos)}`);
                     else resDetails.push(`Remaining Balance ${fmtC(pf.remaining_balance_centavos)}`);
                     resBox.classList.remove('hidden');
@@ -4108,7 +4204,7 @@
             const labelEl = document.getElementById('modifyDiffLabel');
             const box = document.getElementById('modifyPriceDiffBox');
             if (pf.additional_deposit_centavos > 0) {
-                labelEl.textContent = 'Additional Down Payment';
+                labelEl.textContent = dueNowShortLabel;
                 diffEl.textContent = fmtC(pf.additional_deposit_centavos);
                 diffEl.className = 'text-xl font-black text-amber-600';
                 box.className = 'modify-price-box is-due space-y-2';
@@ -5173,6 +5269,21 @@
             const nightly = exclusiveNightly > 0 ? exclusiveNightly : unitTotalSum;
             const total = nightly * days;
             document.getElementById('specialCalculatedTotal').textContent = '₱' + total.toLocaleString('en-US', { minimumFractionDigits: 2 });
+        }
+
+        function openOverpaymentRefundModal(bookingId, refNo, overpaymentAmt) {
+            const form = document.getElementById('overpaymentRefundForm');
+            if (form) form.action = '/tourist/bookings/' + bookingId + '/refund';
+            const refEl = document.getElementById('overpayRefundRef');
+            if (refEl) refEl.textContent = refNo || '';
+            const amtEl = document.getElementById('overpayRefundAmount');
+            if (amtEl) {
+                amtEl.textContent = '₱' + Number(overpaymentAmt || 0).toLocaleString('en-PH', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                });
+            }
+            document.getElementById('overpaymentRefundModal')?.classList.remove('hidden');
         }
 
         function openCancelModal(bookingId, refNo, refundNote, refundAmt, paidAmt, taxExAmt, vatWaivedAmt, statDiscAmt) {

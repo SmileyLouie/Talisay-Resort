@@ -146,6 +146,21 @@
         <em>{{ __('Money returned to guests') }}</em>
     </div>
     <div>
+        <span>{{ __('Receivables') }}</span>
+        <strong class="{{ ($receivablesTotal ?? 0) > 0 ? 'is-warn' : 'is-good' }}">₱{{ number_format($receivablesTotal ?? 0, 2) }}</strong>
+        <em>{{ __('Unpaid balances due') }}</em>
+    </div>
+    <div>
+        <span>{{ __('VAT (12%)') }}</span>
+        <strong>₱{{ number_format($vatTotal ?? 0, 2) }}</strong>
+        <em>{{ __('Tax on confirmed stays') }}</em>
+    </div>
+    <div>
+        <span>{{ __('Approved Discounts') }}</span>
+        <strong>₱{{ number_format($approvedDiscountsTotal ?? 0, 2) }}</strong>
+        <em>{{ __('Statutory & promo savings') }}</em>
+    </div>
+    <div>
         <span>{{ __('Reservations') }}</span>
         <strong>{{ number_format($totalBookings) }}</strong>
         <em>{{ __(':rate% cancelled (:count)', ['rate' => rtrim(rtrim(number_format($stayStats['cancel_rate'], 1), '0'), '.'), 'count' => $cancelledCount]) }}</em>

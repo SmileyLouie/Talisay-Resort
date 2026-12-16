@@ -45,6 +45,9 @@
         .rounded-3xl { border-radius: 12px !important; }
         .rounded-2xl { border-radius: 8px !important; }
         .chat-widget-box { height: 420px; }
+        @media (max-width: 640px) {
+            .chat-widget-box { height: 360px; max-height: calc(100vh - 110px); }
+        }
         .chat-msg { max-width: 85%; padding: 10px 14px; border-radius: 16px; font-size: 0.88rem; margin-bottom: 10px; }
         .chat-msg.bot { background: #e0f2fe; color: #075985; border-bottom-left-radius: 4px; align-self: flex-start; }
         .chat-msg.user { background: #0284c7; color: #ffffff; border-bottom-right-radius: 4px; align-self: flex-end; margin-left: auto; }

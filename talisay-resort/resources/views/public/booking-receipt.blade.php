@@ -388,9 +388,14 @@
             <button type="button" class="rc-back-btn" id="receiptBackBtn" onclick="if (window.history.length > 1) { window.history.back(); } else { window.location.href = @js(route('tourist.bookings')); }">
                 <i class="bi bi-arrow-left" aria-hidden="true"></i> Back
             </button>
-            <button type="button" class="rc-back-btn" onclick="window.print()">
-                <i class="bi bi-printer" aria-hidden="true"></i> Print / Save PDF
-            </button>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <a class="rc-back-btn" href="{{ route('tourist.bookings.receipt.pdf', $booking) }}" style="text-decoration:none;background:#0284c7;color:#fff;border-color:#0284c7;">
+                    <i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Download PDF
+                </a>
+                <button type="button" class="rc-back-btn" onclick="window.print()">
+                    <i class="bi bi-printer" aria-hidden="true"></i> Print
+                </button>
+            </div>
         </div>
 
         <article class="rc-sheet">
@@ -645,24 +650,39 @@
                         </div>
                     </div>
                 @endif
-                @if($rcAllPayments->count() > 1)
+                @php
+                    $rcTxList = is_array($fin['payment_transactions'] ?? null) ? $fin['payment_transactions'] : [];
+                @endphp
+                @if(count($rcTxList) > 1)
                     <div class="rc-card">
                         <span class="rc-kicker">Individual Payment Transactions</span>
-                        @foreach($rcAllPayments as $rcPay)
+                        @foreach($rcTxList as $rcTx)
                             @php
-                                $rcCollected = round((float) $rcPay->amountCollected(), 2);
-                                $rcRef = $rcPay->guestReference() ?: $rcPay->transaction_id;
-                                $rcIsMod = ! empty(($rcPay->metadata ?? [])['booking_change_quote_id']);
-                                $rcStatus = ($rcPay->status === 'success' || $rcCollected > 0)
-                                    ? 'Verified'
-                                    : ($rcPay->status === 'failed' ? 'Declined' : (($rcPay->proof_path || $rcPay->guestReference()) ? 'Awaiting Verification' : 'Pending'));
+                                $rcTxKind = match ($rcTx['kind'] ?? '') {
+                                    'modification_deposit' => 'Modification Deposit',
+                                    'balance_payment' => 'Balance Payment',
+                                    default => 'Reservation Payment',
+                                };
+                                $rcTxStatus = match ($rcTx['status'] ?? '') {
+                                    'verified' => 'Verified',
+                                    'declined' => 'Declined',
+                                    'awaiting_verification' => 'Awaiting Verification',
+                                    default => 'Pending',
+                                };
+                                $rcTxAmtCents = ((int) ($rcTx['collected_centavos'] ?? 0)) > 0
+                                    ? (int) $rcTx['collected_centavos']
+                                    : (int) ($rcTx['amount_centavos'] ?? 0);
+                                $rcTxRef = $rcTx['reference'] ?? null;
+                                $rcTxWhen = ! empty($rcTx['created_at'])
+                                    ? \Carbon\Carbon::parse($rcTx['created_at'])->timezone(config('app.timezone'))->format('m/d/Y g:i A')
+                                    : '';
                             @endphp
                             <div class="rc-line">
                                 <div class="desc">
-                                    {{ $rcIsMod ? 'Modification Deposit' : 'Reservation Payment' }} ({{ strtoupper((string) $rcPay->gateway) }})
-                                    <small>{{ $rcRef ? 'Ref '.$rcRef.' · ' : '' }}{{ $rcPay->created_at?->timezone(config('app.timezone'))->format('m/d/Y g:i A') }} · {{ $rcStatus }}</small>
+                                    {{ $rcTxKind }} ({{ strtoupper((string) ($rcTx['gateway'] ?? '')) }})
+                                    <small>{{ $rcTxRef ? 'Ref '.$rcTxRef.' · ' : '' }}{{ $rcTxWhen ? $rcTxWhen.' · ' : '' }}{{ $rcTxStatus }}</small>
                                 </div>
-                                <div class="amt">₱{{ number_format($rcCollected > 0 ? $rcCollected : (float) $rcPay->amount, 2) }}</div>
+                                <div class="amt">₱{{ number_format($rcTxAmtCents / 100, 2) }}</div>
                             </div>
                         @endforeach
                     </div>
@@ -801,6 +821,9 @@
                         <i class="bi bi-arrow-left" aria-hidden="true"></i> Back
                     </button>
                     <a class="lp-btn lp-btn-sand" href="{{ route('tourist.bookings') }}">My Bookings</a>
+                    <a class="lp-btn lp-btn-navy" href="{{ route('tourist.bookings.receipt.pdf', $booking) }}">
+                        <i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Download PDF
+                    </a>
                     <button type="button" class="lp-btn lp-btn-outline" onclick="window.print()">
                         <i class="bi bi-printer" aria-hidden="true"></i> Print
                     </button>

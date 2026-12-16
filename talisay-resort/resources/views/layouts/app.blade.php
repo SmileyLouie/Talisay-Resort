@@ -557,6 +557,23 @@
                 bottom: 84px;
             }
         }
+        @media (max-width: 640px) {
+            /* QA-26: Prevent Admin page headers from squishing titles on narrow 390px viewports */
+            .res-head, .pay-head, .rpt-head, .page-header, .fm-head {
+                flex-direction: column !important;
+                align-items: flex-start !important;
+                gap: 10px !important;
+            }
+            .res-head > div, .pay-head > div, .rpt-head > div, .page-header > div {
+                width: 100%;
+                min-width: 0;
+            }
+            .res-head-actions, .pay-head-actions, .rpt-head-actions {
+                width: 100%;
+                flex-wrap: wrap;
+                justify-content: flex-start !important;
+            }
+        }
     </style>
     <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=115">
 </head>
@@ -724,7 +741,7 @@
 
                 @if($authUser->isAdmin() || $authUser->hasModuleAccess('bookings'))
                     <a href="{{ route('bookings.index') }}"
-                        class="sidebar-link {{ request()->routeIs('bookings.*') && !request()->routeIs('bookings.checkins') ? 'active' : '' }}">
+                        class="sidebar-link {{ request()->routeIs('bookings.*') && !request()->routeIs('bookings.checkins') && !request()->routeIs('bookings.calendar') ? 'active' : '' }}">
                         <i class="bi bi-calendar-check me-3"></i>
                         <span class="sidebar-text">{{ __('Bookings') }}</span>
                     </a>
@@ -732,6 +749,11 @@
                         class="sidebar-link {{ request()->routeIs('bookings.checkins') ? 'active' : '' }}">
                         <i class="bi bi-door-open me-3"></i>
                         <span class="sidebar-text">{{ __('Check-In & Out') }}</span>
+                    </a>
+                    <a href="{{ route('bookings.calendar') }}"
+                        class="sidebar-link {{ request()->routeIs('bookings.calendar') ? 'active' : '' }}">
+                        <i class="bi bi-calendar3 me-3"></i>
+                        <span class="sidebar-text">{{ __('Booking Calendar') }}</span>
                     </a>
                 @endif
 
@@ -837,7 +859,7 @@
                         </a>
                     @endif
 
-                    @if(!$authUser->isAdmin() && $authUser->hasModuleAccess('housekeeping'))
+                    @if($authUser->isAdmin() || $authUser->hasModuleAccess('housekeeping'))
                         <a href="{{ route('housekeeping.index') }}"
                             class="sidebar-link {{ request()->routeIs('housekeeping.*') ? 'active' : '' }}">
                             <i class="bi bi-brush me-3"></i>

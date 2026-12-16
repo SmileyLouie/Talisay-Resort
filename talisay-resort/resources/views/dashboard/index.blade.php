@@ -159,10 +159,20 @@
                                     @endif
                                 </td>
                                 <td class="res-money">
-                                    @php $dashPaid = $booking->payment ? $booking->payment->groupAmountCollected() : $booking->amountReceived(); @endphp
+                                    @php
+                                        $dashDet = $dashboardBookingDetails[(string) $booking->id] ?? null;
+                                        $dashPaid = $dashDet ? (float) $dashDet['amount_paid'] : ($booking->payment ? $booking->payment->groupAmountCollected() : $booking->amountReceived());
+                                        $dashTotal = $dashDet ? (float) $dashDet['total_amount'] : $booking->groupTotalAmount();
+                                        $dashRefAmt = $dashDet ? (float) ($dashDet['refunded_amount'] ?? 0) : 0.0;
+                                        $dashOverAmt = $dashDet ? (float) ($dashDet['overpaid_amount'] ?? 0) : 0.0;
+                                    @endphp
                                     <button type="button" class="dash-cell-trigger" data-dash-modal="payment" data-booking-id="{{ $booking->id }}" title="{{ __('View full payment breakdown') }}">
-                                        <span>₱{{ number_format($booking->groupTotalAmount(), 2) }}</span>
-                                        @if($balanceDue > 0 && $dashPaid > 0)
+                                        <span>₱{{ number_format($dashTotal, 2) }}</span>
+                                        @if($dashRefAmt > 0)
+                                            <div class="res-note">₱{{ number_format($dashRefAmt, 2) }} {{ __('refunded') }}</div>
+                                        @elseif($dashOverAmt > 0.005)
+                                            <div class="res-note text-indigo-700">+₱{{ number_format($dashOverAmt, 2) }} {{ __('credit') }}</div>
+                                        @elseif($balanceDue > 0 && $dashPaid > 0 && $booking->status !== \App\Models\Booking::STATUS_CANCELLED)
                                             <div class="res-note">₱{{ number_format($dashPaid, 2) }} {{ __('paid') }} ·
                                                 <span class="res-due">₱{{ number_format($balanceDue, 2) }} {{ __('due') }}</span></div>
                                         @endif
@@ -182,12 +192,8 @@
                                 </td>
                                 <td>
                                     <button type="button" class="dash-cell-trigger" data-dash-modal="payment" data-booking-id="{{ $booking->id }}" title="{{ __('View payment status & receipt') }}">
-                                        @if($payment && $payment->refundState() === 'due')
-                                            <span class="res-status pay-status-pending">{{ __('Refund due') }}</span>
-                                        @elseif($payment && $payment->status === 'success' && $balanceDue > 0)
-                                            <span class="res-status pay-status-partial">{{ __('Partially paid') }}</span>
-                                        @elseif($payment && $payment->status === 'pending' && $payment->is_cash_on_arrival && $booking->status !== \App\Models\Booking::STATUS_CANCELLED)
-                                            <span class="res-status pay-status-pending">{{ __('Pay at arrival') }}</span>
+                                        @if($dashDet && !empty($dashDet['payment_exists']))
+                                            <span class="res-status pay-status-{{ $dashDet['payment_class'] }}">{{ $dashDet['payment_status'] }}</span>
                                         @elseif($payment)
                                             <span class="res-status pay-status-{{ $payment->status }}">{{ $payStatusLabels[$payment->status] ?? ucfirst((string) $payment->status) }}</span>
                                         @else

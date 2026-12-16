@@ -41,13 +41,36 @@ class HousekeepingService
             ->unique()
             ->all();
 
+        $openTaskUnitIds = HousekeepingTask::query()
+            ->whereIn('status', ['pending', 'accepted', 'in_progress', 'inspection_required'])
+            ->whereNotNull('accommodation_unit_id')
+            ->pluck('accommodation_unit_id')
+            ->unique()
+            ->all();
+
+        $blockedAvailableUnitIds = array_values(array_unique(array_merge($occupiedUnitIds, $openTaskUnitIds)));
+
+        $readyToSellCount = (clone $units)
+            ->available()
+            ->whereNotIn('housekeeping_status', [
+                HousekeepingStatus::DIRTY,
+                HousekeepingStatus::REQUESTED,
+                HousekeepingStatus::CLEANING,
+                HousekeepingStatus::INSPECTION,
+                HousekeepingStatus::MAINTENANCE,
+            ])
+            ->when($blockedAvailableUnitIds !== [], fn ($q) => $q->whereNotIn('id', $blockedAvailableUnitIds))
+            ->count();
+
         return [
             'total_units' => (clone $units)->count(),
-            'available_units' => (clone $units)->available()->count(),
+            'available_units' => $readyToSellCount,
             'occupied_units' => count($occupiedUnitIds),
             'needs_cleaning' => AccommodationUnit::whereIn('housekeeping_status', [
                 HousekeepingStatus::DIRTY,
                 HousekeepingStatus::REQUESTED,
+                HousekeepingStatus::CLEANING,
+                HousekeepingStatus::INSPECTION,
             ])->count(),
             'pending_requests' => (clone $requests)->where('status', 'pending')->count(),
             'in_progress_tasks' => (clone $tasks)->whereIn('status', ['accepted', 'in_progress'])->count(),

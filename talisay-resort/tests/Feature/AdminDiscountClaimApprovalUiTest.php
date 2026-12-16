@@ -212,7 +212,7 @@ class AdminDiscountClaimApprovalUiTest extends TestCase
             ->assertJsonPath('financials.statutory_discount_centavos', 20000)
             ->assertJsonPath('financials.booking_total_centavos', 192000);
 
-        // Previewing Claim #2 on the same qualifying charge shows no duplicate discount or VAT exemption
+        // Previewing Claim #2 on the same shared ROOM qualifying charge shows no duplicate discount or VAT exemption
         $this->actingAs($admin)
             ->getJson(route('bookings.discount-claim-preview', [$booking, $claims[1]]).'?qualifying_amount_centavos=112000')
             ->assertOk()
