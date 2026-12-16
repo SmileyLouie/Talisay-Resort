@@ -473,6 +473,9 @@
                             @endif
                         </p>
 
+                        <div id="checkoutInlineError" role="alert" hidden
+                            style="margin-top:0.75rem;padding:0.7rem 0.9rem;border-radius:0.75rem;border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;font-size:0.78rem;font-weight:700;"></div>
+
                         <div class="lp-checkout-actions">
                             <a href="{{ route('tourist.bookings') }}" class="lp-btn lp-btn-light"><i
                                     class="bi bi-arrow-left"></i> Back</a>
@@ -531,22 +534,32 @@
                 cardExp.value = digits;
             });
 
+            const inlineErr = document.getElementById('checkoutInlineError');
+            function showCheckoutErr(msg) {
+                if (!inlineErr) return;
+                inlineErr.textContent = msg || '';
+                inlineErr.hidden = !msg;
+            }
             options.forEach((btn) => {
-                btn.addEventListener('click', () => setMethod(btn.getAttribute('data-online-method')));
+                btn.addEventListener('click', () => { showCheckoutErr(''); setMethod(btn.getAttribute('data-online-method')); });
             });
+            [cardNum, cardExp, cardCvc].forEach((el) => el?.addEventListener('input', () => {
+                if (inlineErr && !inlineErr.hidden && isCardReady()) showCheckoutErr('');
+            }));
 
             document.getElementById('checkoutForm')?.addEventListener('submit', (event) => {
                 const method = field?.value || '';
                 if (!['card', 'gcash', 'gotyme'].includes(method)) {
                     event.preventDefault();
-                    alert('Choose GCash, GoTyme, or Card to continue.');
+                    showCheckoutErr('Choose GCash, GoTyme, or Card to continue.');
                     return;
                 }
                 if (method === 'card' && !isCardReady()) {
                     event.preventDefault();
-                    alert('Enter a valid card number, expiry (MM/YY), and CVC to pay automatically.');
+                    showCheckoutErr('Enter a valid card number, expiry (MM/YY), and CVC to continue.');
                     return;
                 }
+                showCheckoutErr('');
             });
         })();
     </script>

@@ -311,7 +311,7 @@
                 const res = await fetch(`/tourist/accommodations/${this.unitId}/check-availability?${query}`);
                 const data = await res.json();
                 this.isAvailable = data.available;
-                this.conflictMessage = data.available ? '' : (data.conflict_message || 'This unit is already booked on the selected dates. Please choose different dates.');
+                this.conflictMessage = data.available ? '' : (data.conflict_message || 'This accommodation is unavailable for your selected dates. Please choose another room or change your dates.');
             } catch (e) {
                 this.isAvailable = true;
                 this.conflictMessage = '';
@@ -357,7 +357,7 @@
             <div x-show="!checkingAvailability && !isAvailable" class="bg-red-50 border border-red-200 text-red-700 p-3 rounded-xl text-xs flex items-start gap-2">
                 <i class="bi bi-exclamation-octagon-fill text-red-500 text-sm mt-0.5"></i>
                 <div>
-                    <strong class="block font-bold">Dates Unavailable / Conflict</strong>
+                    <strong class="block font-bold">Room Unavailable</strong>
                     <span x-text="conflictMessage"></span>
                 </div>
             </div>

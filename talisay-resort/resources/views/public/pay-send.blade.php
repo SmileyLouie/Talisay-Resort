@@ -219,16 +219,15 @@
                     @if($state === 'paid')
                         <div class="lp-paysend-state is-ok">
                             <i class="bi bi-patch-check-fill"></i>
-                            <h2>Payment successful</h2>
+                            <h2>Payment verified</h2>
                             <p>
+                                Your payment has been verified.
                                 @if(!empty($meta['gcash_qr']['auto_verified']))
-                                    GCash QR payment confirmed (Ref. No. <strong>{{ $payment->transaction_id }}</strong>).
+                                    GCash QR payment verified (Ref. No. <strong>{{ $payment->transaction_id }}</strong>).
                                 @elseif($viaXendit)
-                                    Xendit confirmed the money and your reference number and receipt were received.
-                                @else
-                                    The resort checked your receipt and confirmed your payment.
+                                    Xendit confirmed the payment and your reference number and receipt were received.
                                 @endif
-                                {{ $booking?->isSpecialResort() ? 'Management will review your exclusive booking and confirm your dates.' : 'Your booking is confirmed.' }}
+                                {{ $booking?->isSpecialResort() ? 'Management will review your exclusive booking and confirm your dates.' : 'Your reservation is confirmed.' }}
                             </p>
                             <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px;">
                                 @if($booking)
@@ -250,11 +249,10 @@
                     @elseif($state === 'checking')
                         <div class="lp-paysend-state is-wait">
                             <i class="bi bi-hourglass-split"></i>
-                            <h2>Checking your payment</h2>
-                            <p>We received reference
+                            <h2>Payment submitted for verification</h2>
+                            <p>Your payment has been submitted for verification (Transaction Reference Number
                                 <strong>{{ $payment->transaction_id }}</strong>@if(isset($meta['amount_sent'])) for
-                                ₱{{ number_format((float) $meta['amount_sent'], 2) }}@endif. The resort is matching it with the
-                                money received. You will get a notification once it is confirmed.
+                                ₱{{ number_format((float) $meta['amount_sent'], 2) }}@endif). Pending payments are not counted as paid until verified by the resort. You will be notified once verified.
                             </p>
                             <a href="{{ route('tourist.bookings') }}" class="lp-btn lp-btn-sand">View my bookings <i
                                     class="bi bi-arrow-right"></i></a>
@@ -278,12 +276,13 @@
                             @csrf
                             <input type="hidden" name="from" value="page">
 
-                            <label for="paysendRef">Reference number <span class="req-star" aria-hidden="true">*</span></label>
+                            <label for="paysendRef">Transaction Reference Number <span class="req-star" aria-hidden="true">*</span></label>
                             <input type="text" id="paysendRef" name="reference_number" value="{{ old('reference_number') }}"
-                                maxlength="40" required autocomplete="off" @if($isGcash) inputmode="numeric"
-                                placeholder="Enter 13-digit GCash reference number" @else
-                                placeholder="Reference from your receipt" @endif>
-                            <small>{{ $isGcash ? 'Find it on your GCash receipt as "Ref. No." (13 digits).' : 'Copy it exactly as it appears on your GCash, Maya, bank, or Xendit receipt.' }}</small>
+                                maxlength="{{ $isGcash ? 13 : 40 }}" required autocomplete="off" @if($isGcash) inputmode="numeric"
+                                placeholder="Enter 13-digit reference number" @else
+                                placeholder="Enter transaction reference number" @endif>
+                            <small>{{ $isGcash ? 'Enter the 13-digit reference number shown on your payment receipt.' : 'Enter the transaction reference number shown on your payment receipt.' }}</small>
+                            <small id="paysendRefErr" role="alert" hidden style="display:block;margin-top:4px;color:#dc2626;font-weight:700;"></small>
 
                             <label for="paysendAmount">Amount you sent <span class="req-star"
                                     aria-hidden="true">*</span></label>
@@ -376,18 +375,55 @@
             const preview = document.getElementById('paysendPreview');
             const error = document.getElementById('paysendError');
 
+            const refErr = document.getElementById('paysendRefErr');
+            const channel = @json($payment->gateway);
+
+            function checkRefInline(showEmpty) {
+                const raw = String(ref.value || '');
+                const res = window.TalisayTourist
+                    ? window.TalisayTourist.validateTransactionReference(channel, raw)
+                    : (isGcash
+                        ? (/^[0-9]{13}$/.test(raw.trim()) ? { valid: true, message: '' } : { valid: false, message: 'Please enter exactly 13 digits.' })
+                        : (/^[A-Za-z0-9][A-Za-z0-9 \-]{4,38}[A-Za-z0-9]$/.test(raw.trim()) ? { valid: true, message: '' } : { valid: false, message: 'Enter a valid transaction reference number (6 to 40 letters or numbers).' }));
+                if (refErr) {
+                    const show = !res.valid && (showEmpty || raw.trim() !== '');
+                    refErr.textContent = show ? res.message : '';
+                    refErr.hidden = !show;
+                    ref.style.borderColor = show ? '#dc2626' : '';
+                }
+                return res;
+            }
+
+            ref.addEventListener('input', function () {
+                const res = checkRefInline(false);
+                if (res.valid && error && !error.hidden) {
+                    const msg = problem();
+                    error.hidden = msg === '';
+                    error.textContent = msg;
+                }
+            });
+            amount.addEventListener('input', function () {
+                if (error && !error.hidden) {
+                    const msg = problem();
+                    error.hidden = msg === '';
+                    error.textContent = msg;
+                }
+            });
             proof.addEventListener('change', function () {
                 const file = proof.files[0];
                 if (!file || !file.type.startsWith('image/')) { preview.hidden = true; return; }
                 preview.src = URL.createObjectURL(file);
                 preview.hidden = false;
+                if (error && !error.hidden) {
+                    const msg = problem();
+                    error.hidden = msg === '';
+                    error.textContent = msg;
+                }
             });
 
             function problem() {
-                const raw = ref.value.trim();
-                if (raw === '') return 'Enter the reference number from your receipt.';
-                if (isGcash && raw.replace(/\D+/g, '').length !== 13) return 'A GCash reference number has 13 digits.';
-                if (!isGcash && !/^[A-Za-z0-9][A-Za-z0-9 \-]{4,38}[A-Za-z0-9]$/.test(raw)) return 'Enter the transaction reference from your receipt (letters and numbers, at least 6).';
+                const refCheck = checkRefInline(true);
+                if (!refCheck.valid) return refCheck.message;
                 if (amount.value.trim() === '') return 'Enter the amount you sent.';
                 if (Math.abs(Number(amount.value) - due) > 0.004) return 'The amount must be exactly ₱' + due.toLocaleString('en-PH', { minimumFractionDigits: 2 }) + '.';
                 if (!proof.files.length) return 'Upload the screenshot of your payment receipt.';

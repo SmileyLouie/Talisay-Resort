@@ -1,0 +1,139 @@
+{
+  "confirmed_partial_booking": {
+    "reservation_status": "confirmed",
+    "payment_status": "partially_paid",
+    "financials": {
+      "currency": "PHP",
+      "accommodation_subtotal_centavos": 1000000,
+      "additional_charges_centavos": 0,
+      "tax_added_centavos": 0,
+      "tax_exemption_centavos": 0,
+      "promotion_discount_centavos": 0,
+      "statutory_discount_centavos": 0,
+      "modification_fee_centavos": 0,
+      "reschedule_fee_centavos": 0,
+      "cancellation_settlement_centavos": 0,
+      "booking_total_centavos": 1000000,
+      "required_deposit_centavos": 500000,
+      "verified_payments_centavos": 500000,
+      "completed_refunds_centavos": 0,
+      "net_payments_centavos": 500000,
+      "remaining_balance_centavos": 500000,
+      "overpayment_centavos": 0,
+      "refund_due_centavos": 0,
+      "additional_deposit_centavos": 0,
+      "pending_discounts": [],
+      "projected_remaining_balance_centavos": null,
+      "lines": [
+        { "kind": "accommodation", "label": "Room 1 (2 nights)", "booking_id": 101, "unit_id": 1, "quantity": 2, "unit_rate_centavos": 500000, "amount_centavos": 1000000 }
+      ]
+    }
+  },
+  "downgrade_overpayment": {
+    "reservation_status": "confirmed",
+    "payment_status": "overpaid",
+    "financials": {
+      "currency": "PHP",
+      "accommodation_subtotal_centavos": 800000,
+      "promotion_discount_centavos": 80000,
+      "booking_total_centavos": 720000,
+      "verified_payments_centavos": 900000,
+      "completed_refunds_centavos": 0,
+      "net_payments_centavos": 900000,
+      "remaining_balance_centavos": 0,
+      "overpayment_centavos": 180000,
+      "refund_due_centavos": 180000,
+      "additional_deposit_centavos": 0
+    }
+  },
+  "upgrade_additional_deposit": {
+    "quote_token": "qt-mock-upgrade-001",
+    "expires_at": "2026-12-17T00:00:00Z",
+    "current": {
+      "check_in": "2026-12-20",
+      "check_out": "2026-12-22",
+      "financials": {
+        "currency": "PHP",
+        "booking_total_centavos": 900000,
+        "verified_payments_centavos": 450000,
+        "remaining_balance_centavos": 450000
+      }
+    },
+    "proposed": {
+      "check_in": "2026-12-20",
+      "check_out": "2026-12-22",
+      "financials": {
+        "currency": "PHP",
+        "accommodation_subtotal_centavos": 1200000,
+        "promotion_discount_centavos": 120000,
+        "booking_total_centavos": 1080000,
+        "required_deposit_centavos": 540000,
+        "verified_payments_centavos": 450000,
+        "completed_refunds_centavos": 0,
+        "net_payments_centavos": 450000,
+        "remaining_balance_centavos": 630000,
+        "overpayment_centavos": 0,
+        "additional_deposit_centavos": 90000,
+        "pending_discounts": [
+          { "claim_id": 7, "booking_id": 101, "guest_id": 2, "status": "pending", "additional_savings_centavos": null }
+        ],
+        "projected_remaining_balance_centavos": null
+      }
+    }
+  },
+  "cancellation_refund_pending": {
+    "status": "pending_review",
+    "requested_amount_centavos": 360000,
+    "eligible_amount_centavos": 360000,
+    "approved_amount_centavos": null,
+    "refunded_amount_centavos": 0,
+    "outstanding_amount_centavos": 360000,
+    "decision_reason": null,
+    "completed_at": null
+  },
+  "availability_room2_blocked": {
+    "units": {
+      "2": [
+        { "check_in": "2026-12-17", "check_out": "2026-12-18", "hourly": false }
+      ]
+    },
+    "availability": {
+      "1": { "available": true, "code": null, "message": null },
+      "2": { "available": false, "code": "room_unavailable", "message": "Room 2 is unavailable for your selected dates. Please choose another room or change your dates." }
+    }
+  },
+  "group_pending_undetermined_statutory": {
+    "reservation_status": "confirmed",
+    "payment_status": "partially_paid",
+    "financials": {
+      "currency": "PHP",
+      "accommodation_subtotal_centavos": 800000,
+      "additional_charges_centavos": 0,
+      "tax_added_centavos": 0,
+      "tax_exemption_centavos": 0,
+      "promotion_discount_centavos": 30000,
+      "statutory_discount_centavos": 0,
+      "modification_fee_centavos": 0,
+      "reschedule_fee_centavos": 0,
+      "cancellation_settlement_centavos": 0,
+      "booking_total_centavos": 770000,
+      "required_deposit_centavos": 385000,
+      "verified_payments_centavos": 385000,
+      "completed_refunds_centavos": 0,
+      "net_payments_centavos": 385000,
+      "remaining_balance_centavos": 385000,
+      "overpayment_centavos": 0,
+      "refund_due_centavos": 0,
+      "additional_deposit_centavos": 0,
+      "pending_discounts": [
+        { "claim_id": 14, "booking_id": 202, "guest_id": 9, "status": "pending", "additional_savings_centavos": null }
+      ],
+      "projected_remaining_balance_centavos": null,
+      "lines": [
+        { "kind": "accommodation", "label": "Room 1 (1 night)", "booking_id": 201, "unit_id": 1, "quantity": 1, "unit_rate_centavos": 500000, "amount_centavos": 500000 },
+        { "kind": "accommodation", "label": "Room 2 (1 night)", "booking_id": 202, "unit_id": 2, "quantity": 1, "unit_rate_centavos": 300000, "amount_centavos": 300000 },
+        { "kind": "promotion_discount", "label": "Promotion discount", "booking_id": 202, "unit_id": 2, "quantity": 1, "unit_rate_centavos": -30000, "amount_centavos": -30000 }
+      ]
+    }
+  }
+}

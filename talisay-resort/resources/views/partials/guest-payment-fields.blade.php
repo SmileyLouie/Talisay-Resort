@@ -61,7 +61,7 @@
                     @endforeach
                 </ul>
                 <p style="margin:0.55rem 0 0;padding-top:0.45rem;border-top:1px solid rgba(2,132,199,0.2);font-size:0.79rem;font-weight:700;color:#0f172a;">
-                    <span class="js-dp-pct-label">{{ $downPercent }}% Downpayment</span>: <span class="js-dp-down-amt">₱0.00</span> · Full Payment: <span class="js-dp-full-amt">₱0.00</span>
+                    <span class="js-dp-pct-label">{{ $downPercent }}% Down Payment</span>: <span class="js-dp-down-amt">₱0.00</span> · Full Payment: <span class="js-dp-full-amt">₱0.00</span>
                 </p>
             </div>
         </div>
@@ -73,8 +73,8 @@
         <div class="lp-pay-plan-grid">
             <label class="pay-choice {{ $downPercent > 0 ? 'is-on' : '' }}">
                 <input type="radio" name="payment_plan" value="down" @checked($downPercent > 0) @disabled($downPercent <= 0) onchange="refreshPayQuote(this.form)">
-                <span><strong data-dp-radio-title>{{ $downPercent }}% Downpayment</strong> <small data-dp-radio-sub
-                        style="display:block;font-weight:500;opacity:.8;">Pay {{ $downPercent }}% now · Pay Later at
+                <span><strong data-dp-radio-title>{{ $downPercent }}% Down Payment</strong> <small data-dp-radio-sub
+                        style="display:block;font-weight:500;opacity:.8;">Pay {{ $downPercent }}% now · Remaining balance at
                         resort</small></span>
             </label>
             <label class="pay-choice {{ $downPercent <= 0 ? 'is-on' : '' }}" data-dp-full-choice>
@@ -87,7 +87,7 @@
         <div data-dp-id-lock-notice hidden
             style="margin-top:0.65rem;padding:0.65rem 0.85rem;border-radius:0.65rem;border:1px solid #fde68a;background:#fffbeb;color:#92400e;font-size:0.78rem;line-height:1.45;">
             <i class="bi bi-info-circle-fill" style="margin-right:4px;"></i>
-            <strong>50% Downpayment required while ID is pending verification:</strong> Full online payment is temporarily unavailable for ID-based discounts. Once the resort approves your ID, the discount will be deducted directly from your remaining balance at check-in.
+            <strong><span class="js-dp-lock-pct">{{ $downPercent }}%</span> Down Payment required while your discount request is under review:</strong> Once the resort verifies your supporting ID, the approved discount will be applied to your booking total and remaining balance.
         </div>
         <div data-custom-dp-wrap
             style="margin-top:0.75rem;padding:0.75rem 0.9rem;border-radius:0.75rem;border:1px solid #cbd5e1;background:#f8fafc;">
@@ -131,7 +131,7 @@
             <div><span>Pay now</span><strong class="js-pay-now">₱0.00</strong></div>
         </div>
         <div class="pay-plan-summary" style="margin-top:0.65rem;padding-top:0.55rem;border-top:1px solid #f1f5f9;display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;color:#334155;">
-            <span>Pay later (balance at resort)</span><strong class="js-pay-balance" style="color:#0f172a;">₱0.00</strong>
+            <span>Remaining Balance</span><strong class="js-pay-balance" style="color:#0f172a;">₱0.00</strong>
         </div>
     </div>
 
@@ -326,22 +326,23 @@
     </div>
 
     <div class="pay-panel pay-panel-proof hidden">
-        <p class="lp-pay-panel-title js-pay-proof-title">Payment proof for the admin</p>
-        <p class="lp-pay-panel-copy js-pay-proof-copy">Both are required. Enter the transaction reference from your
-            receipt and upload a photo of that receipt.</p>
+        <p class="lp-pay-panel-title js-pay-proof-title">Payment verification proof</p>
+        <p class="lp-pay-panel-copy js-pay-proof-copy">Both are required. Enter your Transaction Reference Number and upload a screenshot of your payment receipt. Your payment will be verified by the resort before it is counted as paid.</p>
         <div class="lp-pay-proof-fields">
             <label>
-                <span>Transaction reference number <span class="req-star js-proof-star"
+                <span>Transaction Reference Number <span class="req-star js-proof-star"
                         aria-hidden="true">*</span></span>
-                <input type="number" name="reference_number" maxlength="40" autocomplete="off"
-                    placeholder="Transaction reference number">
+                <input type="text" name="reference_number" inputmode="numeric" maxlength="40" autocomplete="off"
+                    placeholder="Enter 13-digit reference number">
+                <small class="js-ref-helper" style="display:block;margin-top:4px;font-size:11.5px;color:#64748b;font-weight:500;">Enter the 13-digit reference number shown on your payment receipt.</small>
+                <small class="js-ref-error" role="alert" hidden style="display:block;margin-top:4px;font-size:11.5px;color:#dc2626;font-weight:700;"></small>
             </label>
             <label>
                 <span>Receipt screenshot <span class="req-star js-proof-star" aria-hidden="true">*</span></span>
                 <input type="file" name="proof_image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
             </label>
         </div>
-        <p class="js-proof-status pay-lock-note" hidden></p>
+        <p class="js-proof-status pay-lock-note" role="alert" hidden></p>
     </div>
 
     <label class="pay-terms">
@@ -597,13 +598,25 @@
             console.warn('QR code could not be drawn', error);
         }
     }
-    function payDigits(value) {
-        return (value || '').replace(/\D/g, '');
+    function referenceValidation(form) {
+        const refInput = form.querySelector('[name="reference_number"]');
+        const raw = refInput ? String(refInput.value || '') : '';
+        const method = form.dataset.proofRequired === '1' ? 'gcash' : selectedPayMethod(form);
+        if (window.TalisayTourist && typeof window.TalisayTourist.validateTransactionReference === 'function') {
+            return window.TalisayTourist.validateTransactionReference(method, raw);
+        }
+        const trimmed = raw.trim();
+        if (method === 'gcash') {
+            return /^[0-9]{13}$/.test(trimmed)
+                ? { valid: true, value: trimmed, message: '' }
+                : { valid: false, value: trimmed, message: 'Please enter exactly 13 digits.' };
+        }
+        return /^[A-Za-z0-9][A-Za-z0-9 \-]{4,38}[A-Za-z0-9]$/.test(trimmed)
+            ? { valid: true, value: trimmed, message: '' }
+            : { valid: false, value: trimmed, message: 'Enter a valid transaction reference number (6 to 40 letters or numbers).' };
     }
     function referenceOk(form) {
-        const raw = (form.querySelector('[name="reference_number"]')?.value || '').trim();
-        if (selectedPayMethod(form) === 'gcash') return /^\d{13}$/.test(payDigits(raw));
-        return /^[A-Za-z0-9][A-Za-z0-9 \-]{4,38}[A-Za-z0-9]$/.test(raw);
+        return referenceValidation(form).valid;
     }
     function receiptOk(form) {
         const file = form.querySelector('[name="proof_image"]')?.files?.[0];
@@ -644,7 +657,7 @@
     function proofMessage(form) {
         const qMsg = payDue(form);
         if (qMsg.invalidMin) {
-            return 'Downpayment cannot be less than the ' + payDownPercent(form) + '% minimum (' + peso(qMsg.minDue) + ').';
+            return 'Down payment cannot be less than the ' + payDownPercent(form) + '% minimum (' + peso(qMsg.minDue) + ').';
         }
         if (qMsg.invalidMax) {
             return 'Maximum upfront payment allowed right now is ' + peso(qMsg.maxAllowed) + '.';
@@ -658,16 +671,9 @@
             return '';
         }
         if (!proofLater(form) && (form.dataset.proofRequired === '1' || payNeedsProof(form))) {
-            const gcash = method === 'gcash';
-            if (!referenceOk(form) && !receiptOk(form)) {
-                return gcash
-                    ? 'Enter the 13-digit GCash reference number and upload your receipt screenshot.'
-                    : 'Enter the transaction reference and upload your receipt screenshot.';
-            }
-            if (!referenceOk(form)) {
-                return gcash
-                    ? 'Enter the 13-digit GCash reference number.'
-                    : 'Enter the transaction reference from your receipt.';
+            const refCheck = referenceValidation(form);
+            if (!refCheck.valid) {
+                return refCheck.message || 'Please enter exactly 13 digits.';
             }
             if (!receiptOk(form)) return 'Upload a receipt screenshot (JPG, PNG, or WEBP, up to 5 MB).';
         }
@@ -677,7 +683,7 @@
     function syncPaySubmit(form) {
         if (!form) return;
         const kind = form.dataset.proofRequired === '1' ? 'ewallet' : payKind(form);
-        const method = selectedPayMethod(form);
+        const method = form.dataset.proofRequired === '1' ? 'gcash' : selectedPayMethod(form);
         const ready = paymentReady(form);
         const message = proofMessage(form);
         const note = form.querySelector('.js-proof-status');
@@ -687,11 +693,38 @@
         }
         const proof = (kind === 'ewallet' || kind === 'bank' || kind === 'online') && (form.dataset.proofRequired === '1' || !proofLater(form));
         const reference = form.querySelector('[name="reference_number"]');
+        const refHelper = form.querySelector('.js-ref-helper');
+        const refError = form.querySelector('.js-ref-error');
         const receipt = form.querySelector('[name="proof_image"]');
         if (reference) {
             reference.required = proof;
             reference.disabled = !proof;
-            reference.placeholder = method === 'gcash' ? 'Enter 13-digit GCash reference number' : (method === 'gotyme' ? 'Enter GoTyme transaction reference number' : 'Transaction reference number');
+            const isGcash = method === 'gcash';
+            reference.setAttribute('inputmode', isGcash ? 'numeric' : 'text');
+            reference.maxLength = isGcash ? 13 : 40;
+            reference.placeholder = isGcash
+                ? 'Enter 13-digit reference number'
+                : (method === 'gotyme' ? 'Enter GoTyme transaction reference number' : 'Transaction Reference Number');
+            if (refHelper) {
+                refHelper.textContent = isGcash
+                    ? 'Enter the 13-digit reference number shown on your payment receipt.'
+                    : 'Enter the transaction reference number shown on your payment receipt.';
+            }
+            if (refError) {
+                const rawVal = String(reference.value || '').trim();
+                const check = referenceValidation(form);
+                if (proof && rawVal !== '' && !check.valid) {
+                    refError.textContent = check.message;
+                    refError.hidden = false;
+                    reference.setAttribute('aria-invalid', 'true');
+                    reference.style.borderColor = '#dc2626';
+                } else {
+                    refError.textContent = '';
+                    refError.hidden = true;
+                    reference.removeAttribute('aria-invalid');
+                    reference.style.borderColor = '';
+                }
+            }
         }
         if (receipt) {
             receipt.required = proof;
@@ -699,15 +732,15 @@
         }
         const proofTitle = form.querySelector('.js-pay-proof-title');
         if (proofTitle) {
-            proofTitle.textContent = 'Payment proof for the admin';
+            proofTitle.textContent = 'Payment verification proof';
         }
         const proofCopy = form.querySelector('.js-pay-proof-copy');
         if (proofCopy) {
             proofCopy.textContent = method === 'gcash'
-                ? 'Both are required. Enter the 13-digit reference from your GCash receipt and upload a screenshot of that receipt.'
+                ? 'Enter the 13-digit reference number shown on your GCash receipt and upload a clear screenshot. Payments are counted once verified.'
                 : (method === 'gotyme'
-                    ? 'Both are required. Enter the transaction reference from your GoTyme receipt and upload a screenshot of that receipt.'
-                    : 'Both are required. Enter the transaction reference from your receipt and upload a screenshot of that receipt.');
+                    ? 'Enter the transaction reference number shown on your GoTyme receipt and upload a clear screenshot. Payments are counted once verified.'
+                    : 'Enter the transaction reference number shown on your receipt and upload a clear screenshot.');
         }
         form.querySelectorAll('.js-proof-star').forEach((star) => { star.hidden = !proof; });
         form.querySelectorAll('button[type="submit"], #bookNowBtn, #payBtn').forEach((button) => {
@@ -736,11 +769,12 @@
         const dpAmt = dpPct > 0 ? Math.round(quote.total * dpPct) / 100 : 0;
         form.querySelectorAll('.js-dp-down-amt').forEach((node) => { node.textContent = peso(dpAmt); });
         form.querySelectorAll('.js-dp-full-amt').forEach((node) => { node.textContent = peso(quote.total); });
-        form.querySelectorAll('.js-dp-pct-label').forEach((node) => { node.textContent = dpPct + '% Downpayment'; });
+        form.querySelectorAll('.js-dp-pct-label').forEach((node) => { node.textContent = dpPct + '% Down Payment'; });
+        form.querySelectorAll('.js-dp-lock-pct').forEach((node) => { node.textContent = dpPct + '%'; });
         const dpRadioTitle = form.querySelector('[data-dp-radio-title]');
         const dpRadioSub = form.querySelector('[data-dp-radio-sub]');
-        if (dpRadioTitle && dpPct > 0) dpRadioTitle.textContent = dpPct + '% Downpayment';
-        if (dpRadioSub && dpPct > 0) dpRadioSub.textContent = 'Pay ' + dpPct + '% now · Pay Later at resort';
+        if (dpRadioTitle && dpPct > 0) dpRadioTitle.textContent = dpPct + '% Down Payment';
+        if (dpRadioSub && dpPct > 0) dpRadioSub.textContent = 'Pay ' + dpPct + '% now · Remaining balance at resort';
         const minChip = form.querySelector('[data-dp-chip="min"]');
         const midChip = form.querySelector('[data-dp-chip="mid"]');
         if (minChip && dpPct > 0) minChip.textContent = 'Min ' + dpPct + '%';
@@ -775,10 +809,10 @@
         }
         if (customErr) {
             if (showCustom && quote.invalidMin) {
-                customErr.textContent = 'Cannot send less than the ' + dpPct + '% minimum downpayment (' + peso(quote.minDue) + ').';
+                customErr.textContent = 'Cannot send less than the ' + dpPct + '% minimum down payment (' + peso(quote.minDue) + ').';
                 customErr.hidden = false;
             } else if (showCustom && quote.invalidMax) {
-                customErr.textContent = 'Amount cannot exceed ' + peso(quote.maxAllowed) + (quote.idLocked ? ' while discount ID is pending approval.' : '.');
+                customErr.textContent = 'Amount cannot exceed ' + peso(quote.maxAllowed) + (quote.idLocked ? ' while your discount request is under review.' : '.');
                 customErr.hidden = false;
             } else {
                 customErr.hidden = true;
@@ -926,13 +960,30 @@
     function prepareResortPayment(form) {
         syncCardLastFour(form);
         syncPaySubmit(form);
+        const note = form.querySelector('.js-proof-status');
+        const showInline = (msg, focusEl) => {
+            if (note) {
+                note.textContent = msg;
+                note.hidden = false;
+                note.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }
+            if (focusEl && typeof focusEl.focus === 'function') focusEl.focus();
+        };
         if (form.querySelector('.lp-pay-pick') && selectedPayMethod(form) === '') {
-            alert(onlineGroupOn(form) ? 'Under Online payment, choose Card, GCash, or GoTyme.' : 'Select a payment method first.');
+            showInline(onlineGroupOn(form) ? 'Under Online payment, choose Card, GCash, or GoTyme.' : 'Select a payment method first.');
             return false;
         }
         if (!paymentReady(form)) {
+            const refInput = form.querySelector('[name="reference_number"]');
+            const refError = form.querySelector('.js-ref-error');
+            const refCheck = referenceValidation(form);
+            if (refInput && !refInput.disabled && !refCheck.valid && refError) {
+                refError.textContent = refCheck.message;
+                refError.hidden = false;
+                refInput.style.borderColor = '#dc2626';
+            }
             const message = proofMessage(form);
-            if (message) alert(message);
+            if (message) showInline(message, (!refCheck.valid && refInput && !refInput.disabled) ? refInput : null);
             return false;
         }
         // Never post full PAN / CVC — clear UI-only fields before submit.
@@ -942,8 +993,7 @@
         });
         const terms = form.querySelector('input[name="agree_terms"]');
         if (terms && !terms.checked) {
-            alert('Please read and agree to the Terms & Conditions before booking.');
-            terms.focus();
+            showInline('Please read and agree to the Terms & Conditions before booking.', terms);
             return false;
         }
         return true;

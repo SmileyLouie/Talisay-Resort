@@ -357,7 +357,7 @@
 
                 @if($isOwner && $booking)
                     <a href="{{ route('tourist.bookings.receipt', $booking) }}" class="gc-btn gc-btn-primary">
-                        <i class="bi bi-receipt"></i> View Official Booking Receipt
+                        <i class="bi bi-receipt"></i> View Payment Receipt &amp; Summary
                     </a>
                     <a href="{{ route('tourist.bookings') }}" class="gc-btn gc-btn-outline">
                         Go to My Bookings
