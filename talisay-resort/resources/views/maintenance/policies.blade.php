@@ -113,98 +113,79 @@
         </div>
 
         @php
-            $modFeeActive = (bool) old('modification_fee_active', (int) \App\Models\SystemSetting::get('modification_fee_active', 0));
-            $modFeePct = old('modification_fee_percent', \App\Models\SystemSetting::get('modification_fee_percent', '0'));
-            $modFeeTypesRaw = old('modification_fee_applies_to');
+            $feePctVal = function (string $key, string $fallback = '0'): string {
+                if (method_exists(\App\Support\ResortPolicy::class, 'feePercent')) {
+                    return \App\Support\ResortPolicy::feePercent($key);
+                }
+                $stored = \App\Models\SystemSetting::get($key . '_fee_percent', $fallback);
+                return is_numeric($stored) ? (string) $stored : $fallback;
+            };
+            $modFeePct = old('modification_fee_percent', $feePctVal('modification', '0'));
+            $reschFeePct = old('reschedule_fee_percent', $feePctVal('reschedule', '0'));
+            $cancelFeePct = old('cancellation_fee_percent', $feePctVal('cancellation', (string) \App\Support\ResortPolicy::refundAdminFeePercent()));
+            $modFeeTypesRaw = old('modification_fee_types');
             if ($modFeeTypesRaw === null) {
-                $storedModTypes = (string) \App\Models\SystemSetting::get('modification_fee_applies_to', 'downgrade,remove_unit,change_unit');
-                $modFeeTypesRaw = array_values(array_filter(array_map('trim', explode(',', $storedModTypes))));
+                $storedModTypes = (string) \App\Models\SystemSetting::get('modification_fee_types', '');
+                $decoded = json_decode($storedModTypes, true);
+                if (is_array($decoded)) {
+                    $modFeeTypesRaw = $decoded;
+                } elseif ($storedModTypes !== '') {
+                    $modFeeTypesRaw = array_values(array_filter(array_map('trim', explode(',', $storedModTypes))));
+                } else {
+                    $modFeeTypesRaw = ['downgrade', 'remove_unit'];
+                }
             }
             $modFeeTypes = (array) $modFeeTypesRaw;
-            $reschFeeActive = (bool) old('reschedule_fee_active', (int) \App\Models\SystemSetting::get('reschedule_fee_active', 0));
-            $reschFeePct = old('reschedule_fee_percent', \App\Models\SystemSetting::get('reschedule_fee_percent', '0'));
-            $cancelFeeActive = (bool) old('cancellation_fee_active', (int) \App\Models\SystemSetting::get('cancellation_fee_active', 0));
-            $cancelFeePct = old('cancellation_fee_percent', \App\Models\SystemSetting::get('cancellation_fee_percent', \App\Support\ResortPolicy::refundAdminFeePercent()));
-            $feeEffectiveDate = old('fee_policy_effective_date', \App\Models\SystemSetting::get('fee_policy_effective_date', now()->toDateString()));
             $modTypeChoices = [
                 'downgrade' => 'Room / Cottage Downgrade',
                 'remove_unit' => 'Remove Room / Cottage',
-                'change_unit' => 'Switch Room / Cottage',
-                'date_change' => 'Change Dates',
+                'upgrade' => 'Room / Cottage Upgrade (usually 0%)',
                 'add_unit' => 'Add Room / Cottage (usually 0%)',
-                'upgrade' => 'Room Upgrade (usually 0%)',
+                'activity' => 'Activity Change',
             ];
         @endphp
         <div class="rounded-xl border border-slate-200 bg-white p-4 space-y-3" id="policyFeeMaintenanceCard">
             <div>
                 <h2 class="text-sm font-bold text-slate-800 mb-0.5"><i class="bi bi-percent text-sky-600 me-1.5"></i>Modification, Rescheduling &amp; Cancellation Fees</h2>
                 <p class="text-xs text-slate-500 mb-0">
-                    Configure percentage-based fees separately (0% to 100%). Basis: <strong>current net accommodation value before adjustment, excluding prior fees</strong>. Updating these rates does not retroactively alter historical booking snapshots.
+                    Configure percentage-based fees separately (0% to 100%; set <strong>0</strong> for no fee). Basis: <strong>current net accommodation value before adjustment, excluding prior fees</strong>. Updating these rates does not retroactively alter historical booking snapshots.
                 </p>
             </div>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                        <strong class="text-xs text-slate-800">Modification Fee (%)</strong>
-                        <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 mb-0 cursor-pointer">
-                            <input type="hidden" name="modification_fee_active" value="0">
-                            <input type="checkbox" name="modification_fee_active" value="1" @checked($modFeeActive)>
-                            Active
-                        </label>
-                    </div>
-                    <input type="number" id="policyModFeePct" name="modification_fee_percent" step="0.01" min="0" max="100"
+                    <label for="policyModFeePct" class="block text-xs font-bold text-slate-800 mb-0">Modification Fee (%)</label>
+                    <input type="number" id="policyModFeePct" name="modification_fee_percent" step="0.01" min="0" max="100" required
                            value="{{ $modFeePct }}" data-percent-fee="1" data-no-validate="1"
                            class="form-control-clean text-xs w-full bg-white" placeholder="0">
                     <span class="block text-[11px] text-slate-500">Enter 0 for free modifications.</span>
                 </div>
 
                 <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                        <strong class="text-xs text-slate-800">Rescheduling Fee (%)</strong>
-                        <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 mb-0 cursor-pointer">
-                            <input type="hidden" name="reschedule_fee_active" value="0">
-                            <input type="checkbox" name="reschedule_fee_active" value="1" @checked($reschFeeActive)>
-                            Active
-                        </label>
-                    </div>
-                    <input type="number" id="policyReschFeePct" name="reschedule_fee_percent" step="0.01" min="0" max="100"
+                    <label for="policyReschFeePct" class="block text-xs font-bold text-slate-800 mb-0">Rescheduling Fee (%)</label>
+                    <input type="number" id="policyReschFeePct" name="reschedule_fee_percent" step="0.01" min="0" max="100" required
                            value="{{ $reschFeePct }}" data-percent-fee="1" data-no-validate="1"
                            class="form-control-clean text-xs w-full bg-white" placeholder="0">
-                    <span class="block text-[11px] text-slate-500">Applied on committed date changes when active.</span>
+                    <span class="block text-[11px] text-slate-500">Applied on committed date changes (0 = free).</span>
                 </div>
 
                 <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                        <strong class="text-xs text-slate-800">Cancellation Fee (%)</strong>
-                        <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 mb-0 cursor-pointer">
-                            <input type="hidden" name="cancellation_fee_active" value="0">
-                            <input type="checkbox" name="cancellation_fee_active" value="1" @checked($cancelFeeActive)>
-                            Active
-                        </label>
-                    </div>
-                    <input type="number" id="policyCancelFeePct" name="cancellation_fee_percent" step="0.01" min="0" max="100"
+                    <label for="policyCancelFeePct" class="block text-xs font-bold text-slate-800 mb-0">Cancellation Fee (%)</label>
+                    <input type="number" id="policyCancelFeePct" name="cancellation_fee_percent" step="0.01" min="0" max="100" required
                            value="{{ $cancelFeePct }}" data-percent-fee="1" data-no-validate="1"
                            class="form-control-clean text-xs w-full bg-white" placeholder="0">
                     <span class="block text-[11px] text-slate-500">Used alongside approved cancellation settlement tiers.</span>
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-                <div class="md:col-span-2">
-                    <label class="block text-xs font-semibold text-slate-700 mb-1.5">Applicable Modification Types</label>
-                    <div class="flex flex-wrap gap-3">
-                        @foreach($modTypeChoices as $mtKey => $mtLabel)
-                            <label class="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-0 cursor-pointer">
-                                <input type="checkbox" name="modification_fee_applies_to[]" value="{{ $mtKey }}" @checked(in_array($mtKey, $modFeeTypes, true))>
-                                {{ $mtLabel }}
-                            </label>
-                        @endforeach
-                    </div>
-                </div>
-                <div>
-                    <label for="policyFeeEffectiveDate" class="block text-xs font-semibold text-slate-700 mb-1">Policy Effective Date</label>
-                    <input type="date" id="policyFeeEffectiveDate" name="fee_policy_effective_date" value="{{ $feeEffectiveDate }}" class="form-control-clean text-xs w-full">
-                    <span class="block text-[11px] text-slate-500 mt-1">Applies prospectively from this date.</span>
+            <div class="pt-1">
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Applicable Modification Types</label>
+                <div class="flex flex-wrap gap-3">
+                    @foreach($modTypeChoices as $mtKey => $mtLabel)
+                        <label class="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-0 cursor-pointer">
+                            <input type="checkbox" name="modification_fee_types[]" value="{{ $mtKey }}" @checked(in_array($mtKey, $modFeeTypes, true))>
+                            {{ $mtLabel }}
+                        </label>
+                    @endforeach
                 </div>
             </div>
         </div>

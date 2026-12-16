@@ -302,13 +302,6 @@
                                             data-refund-payload='@json($rowPayload)'>
                                         Record Refund Completion
                                     </button>
-                                    <button type="button"
-                                            class="btn-secondary-clean"
-                                            style="padding:5px 10px;font-size:11.5px;color:#be123c;border-color:#fecdd3;"
-                                            data-refund-action="decline"
-                                            data-refund-payload='@json($rowPayload)'>
-                                        Decline
-                                    </button>
                                 @elseif($isDeclinedOrFailed)
                                     <button type="button"
                                             class="btn-secondary-clean"

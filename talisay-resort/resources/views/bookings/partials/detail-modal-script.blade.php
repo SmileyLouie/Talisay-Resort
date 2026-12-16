@@ -514,6 +514,7 @@
                 document.getElementById('detailSubtitle').textContent = `${kind} booking · ${source === 'manual' ? 'Created at the front desk' : 'Booked online'}`;
 
                 const canApproveSpecialBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'confirm'));
+                const canCancelBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'cancel'));
                 const canCreateBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'create'));
                 const canEditExclusive = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'edit'));
                 const canRemoveBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'delete'));
@@ -673,7 +674,7 @@
                             ${cancelReqData.reason ? `<div style="font-size:12px;margin-top:4px;">Reason: "${escapeBookingHtml(cancelReqData.reason)}"</div>` : ''}
                             ${cancelReqData.requested_at ? `<div style="font-size:11px;opacity:.8;margin-top:2px;">Requested: ${escapeBookingHtml(cancelReqData.requested_at)}</div>` : ''}
                             ${cancelReqData.decision_reason ? `<div style="font-size:11.5px;margin-top:4px;">Decision note: ${escapeBookingHtml(cancelReqData.decision_reason)}</div>` : ''}
-                            ${(crPending && canApproveSpecialBooking) ? `
+                            ${(crPending && canCancelBooking) ? `
                                 <div style="font-size:11px;margin-top:5px;">The reservation and accommodation remain active until this request is approved.</div>
                                 <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;">
                                     <form method="POST" action="/bookings/${id}/cancellation-requests/${escapeBookingHtml(cancelReqData.id)}/approve" style="display:inline;" onsubmit="return confirm('Approve this cancellation request? Inventory will be released and final settlement recorded.');">
@@ -1039,7 +1040,12 @@
                             ${pendingDiscounts.length > 0 ? `
                             <div style="margin-top:6px;padding:7px 9px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;font-size:11.5px;color:#92400e;">
                                 <strong>Pending Discount (${pendingDiscounts.length})</strong> — Not yet deducted from Booking Total:
-                                ${pendingDiscounts.map((pd) => `<div style="margin-top:2px;">• ${escapeBookingHtml(pd.name || 'Discount Claim')}${pd.holder ? ' (' + escapeBookingHtml(pd.holder) + ')' : ''}: ${pd.additional_savings_centavos !== null && pd.additional_savings_centavos !== undefined ? ('Est. additional savings ' + fmtC(pd.additional_savings_centavos)) : 'Pending calculation basis review'}</div>`).join('')}
+                                ${pendingDiscounts.map((pd) => {
+                                    const matchedClaim = bookingDiscountClaims.find((c) => Number(c.id) === Number(pd.claim_id));
+                                    const pdName = pd.name || matchedClaim?.name || 'Discount Claim';
+                                    const pdHolder = pd.holder || matchedClaim?.holder || '';
+                                    return `<div style="margin-top:2px;">• ${escapeBookingHtml(pdName)}${pdHolder ? ' (' + escapeBookingHtml(pdHolder) + ')' : ''}: ${pd.additional_savings_centavos !== null && pd.additional_savings_centavos !== undefined ? ('Est. additional savings ' + fmtC(pd.additional_savings_centavos)) : 'Pending calculation basis review'}</div>`;
+                                }).join('')}
                                 ${projBalC !== null ? `<div style="margin-top:3px;font-weight:700;">Projected Remaining Balance after approval: ${fmtC(projBalC)}</div>` : ''}
                             </div>` : ''}
                             ${payId ? `

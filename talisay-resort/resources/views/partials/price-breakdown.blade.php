@@ -457,8 +457,15 @@
             <div class="mx-3 mb-3 p-3 rounded-xl border border-amber-200 bg-amber-50/80 text-xs text-amber-900">
                 <strong>{{ __('Pending Discounts (Not Yet Deducted)') }}:</strong>
                 @foreach($pbPendingDiscounts as $pd)
+                    @php
+                        $pbClaim = isset($booking) && $booking->relationLoaded('discountClaims')
+                            ? $booking->discountClaims->firstWhere('id', $pd['claim_id'] ?? null)
+                            : null;
+                        $pbPdLabel = $pd['name'] ?? ($pbClaim?->discount_name ?: __('Discount Claim'));
+                        $pbPdHolder = $pd['holder'] ?? ($pbClaim?->holder_name ?: '');
+                    @endphp
                     <div class="mt-1">
-                        • {{ $pd['name'] ?? __('Discount Claim') }}
+                        • {{ $pbPdLabel }}@if($pbPdHolder !== '') ({{ $pbPdHolder }})@endif
                         @if(isset($pd['additional_savings_centavos']) && $pd['additional_savings_centavos'] !== null)
                             — {{ __('Estimated additional savings:') }} ₱{{ number_format($pd['additional_savings_centavos'] / 100, 2) }}
                         @else

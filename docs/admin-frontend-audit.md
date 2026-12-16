@@ -2,7 +2,7 @@
 
 **Agent:** Agent B (Antigravity 1)
 **Branch:** `revision/admin-frontend` (baseline `2e8fcf2`)
-**Backend contract synced with:** `origin/revision/backend` (`c1b4989`, `6881583`, `docs/backend-contract.md`)
+**Backend contract synced with:** `origin/revision/backend` (`c1b4989`, `6881583`, `ef7ce73`, `95e3502`, `2b61a02`, `docs/backend-contract.md`)
 
 ---
 
@@ -50,23 +50,18 @@
 
 ---
 
-## 3. Backend Contract Coordination Notes for Agent A (Codex)
+## 3. Backend Contract Verification Against `origin/revision/backend` (`2b61a02`)
 
-1. **Consumed now (ready in `6881583`):**
-   - `POST /refunds/{refundRequest}/reopen` (`refunds.reopen`) with `admin_notes`.
-   - `POST /refunds/{refundRequest}/approve` accepting optional `approved_amount_centavos`, `admin_notes`, `force_majeure_override`.
-   - `POST /refunds/{refundRequest}/mark-refunded` restricted to `approved` / `processing`, accepting `payout_reference`, `payout_proof_image`, `admin_notes`.
-   - `POST /refunds/{refundRequest}/reject` requiring `admin_notes`.
+1. **Verified & directly wired (live in `revision/backend` `2b61a02`):**
+   - `Booking::financialSummary(true)` returning `financials` (`*_centavos` keys), `reservation_status`, and `payment_status` — consumed in `bookings/index.blade.php`, `detail-modal-script.blade.php`, `payments/show.blade.php`, and `partials/price-breakdown.blade.php`.
+   - `Booking::cancellationRequest()` + `POST /bookings/{booking}/cancellation-requests/{cancellationRequest}/approve` and `.../decline` (`reason`, guarded by `permission:bookings,cancel`).
+   - `POST /refunds/{refundRequest}/approve` (`approved_amount_centavos`, `admin_notes`, `force_majeure_override`), `POST .../reject` (pending only, requires `admin_notes`), `POST .../mark-refunded` (approved/processing only, requires `payout_reference`, optional `payout_proof_image` & `admin_notes`), and `POST .../reopen` (`refunds.reopen`, declined only, requires `admin_notes`).
+   - Policy fee persistence in `WebFileMaintenanceController::savePolicySettings`: `modification_fee_percent`, `reschedule_fee_percent`, `cancellation_fee_percent` (0..100, required), `modification_fee_types[]` (`upgrade`, `downgrade`, `add_unit`, `remove_unit`, `activity`, JSON-encoded in `SystemSetting`), `max_reschedules_per_booking`, and `refund_admin_fee_percent`.
    - 13-digit ASCII GCash reference validation.
-2. **Consumed progressively (graceful fallback until Agent A lands):**
-   - `financials` centavos array on bookings/payments/refunds (`booking_total_centavos`, `verified_payments_centavos`, `completed_refunds_centavos`, `net_payments_centavos`, `remaining_balance_centavos`, `overpayment_centavos`, `refund_due_centavos`, `additional_deposit_centavos`, `required_deposit_centavos`, `pending_discounts`, `projected_remaining_balance_centavos`, `lines`).
-   - `reservation_status` & `payment_status` fields on bookings.
-   - `cancellation_request` object on bookings + staff POST routes `/bookings/{booking}/cancellation-requests/{cancellationRequest}/approve` and `.../decline` (`reason`).
-   - Policy fee persistence keys submitted by `maintenance/policies.blade.php` to `maintenance.policies.settings`:
-     - `modification_fee_active` (bool), `modification_fee_percent` (numeric 0..100), `modification_fee_applies_to[]` (array of `downgrade`, `remove_unit`, `change_unit`, `date_change`, `add_unit`, `upgrade`)
-     - `reschedule_fee_active` (bool), `reschedule_fee_percent` (numeric 0..100)
-     - `cancellation_fee_active` (bool), `cancellation_fee_percent` (numeric 0..100)
-     - `fee_policy_effective_date` (nullable date `Y-m-d`)
+2. **Remaining backend / integration items (not owned by Agent B):**
+   - Consolidation of separate `finance/refunds` (`Finance/RefundRequestService`) workflow with `WebRefundController` (still marked planned in `docs/backend-contract.md`).
+   - `projected_remaining_balance_centavos` & per-claim `additional_savings_centavos` computation in `BookingFinancials` (currently `null`; admin UI already handles `null` as "Pending calculation basis review").
+   - Database migration execution (`2026_12_16_130000_create_cancellation_requests_table.php`, `2026_12_16_131000_create_booking_change_quotes_table.php`) and full PHPUnit + live browser QA on `revision/integration`.
 
 ## 4. Open Resort Business Policy Decisions (Documented, Not Hardcoded)
 
