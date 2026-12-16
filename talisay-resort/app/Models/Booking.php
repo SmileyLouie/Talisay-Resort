@@ -547,6 +547,11 @@ class Booking extends Model
         return $requiresId;
     }
 
+    public function financialSummary(bool $group = true): array
+    {
+        return app(\App\Services\Pricing\BookingFinancials::class)->forBooking($this, $group);
+    }
+
     /** Money the resort has actually received for this booking. */
     public function amountReceived(): float
     {

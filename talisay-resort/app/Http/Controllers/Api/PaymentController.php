@@ -193,6 +193,6 @@ class PaymentController extends Controller
 
         $booking->loadMissing('activities');
 
-        return Pdf::loadView('pdf.receipt', compact('booking'))->download("receipt-{$booking->reference_no}.pdf");
+        return Pdf::loadView('pdf.receipt', compact('booking') + $booking->financialSummary())->download("receipt-{$booking->reference_no}.pdf");
     }
 }

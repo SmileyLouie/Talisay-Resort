@@ -49,7 +49,7 @@ class BookingController extends Controller
 
         $expiration = app(\App\Services\ExpirationService::class);
         $bookings->getCollection()->each(function (Booking $booking) use ($expiration) {
-            $this->withPaymentState($booking);
+            $this->withPaymentState($booking, $booking->isGroupLead());
             $booking->setAttribute('hold_countdown', $expiration->countdownPayload($booking->hold_expires_at, $booking->status));
             $booking->setAttribute('eligible_extend', $this->extensions->isEligible($booking));
             $booking->setAttribute(
@@ -89,14 +89,15 @@ class BookingController extends Controller
         return response()->json($bookings);
     }
 
-    private function withPaymentState(Booking $booking): Booking
+    private function withPaymentState(Booking $booking, bool $group = true): Booking
     {
         if ($booking->payment) {
             $booking->payment->setRelation('booking', $booking);
             $booking->setAttribute('payment_state', app(PaymentProofService::class)->state($booking->payment));
         }
 
-        return $booking;
+        return $booking->setAttribute('legacy_payment_status', $booking->payment_status)
+            ->forceFill($booking->financialSummary($group));
     }
 
     private function attachHousekeepingAttributes(Booking $booking): Booking

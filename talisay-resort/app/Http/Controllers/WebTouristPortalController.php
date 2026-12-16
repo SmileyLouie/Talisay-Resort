@@ -1332,7 +1332,7 @@ class WebTouristPortalController extends WebControllers
             'booking' => $booking,
             'payment' => $booking->payment,
             'resortInfo' => $this->clientResortInfo(),
-        ]);
+        ] + $booking->financialSummary());
     }
 
     public function checkAvailability(Request $request, AccommodationUnit $unit)

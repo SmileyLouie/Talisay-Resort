@@ -2425,7 +2425,7 @@ class WebControllers extends Controller
         }
         $payment = app(\App\Services\XenditService::class)->syncQuietly($payment);
         $payment->load(['booking.user', 'booking.accommodationUnit', 'booking.activities', 'booking.discountClaims']);
-        return view('payments.show', compact('payment'));
+        return view('payments.show', compact('payment') + ($payment->booking?->financialSummary() ?? []));
     }
 
     public function approvePayment(Payment $payment)

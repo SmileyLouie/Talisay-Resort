@@ -1,0 +1,190 @@
+<?php
+
+namespace App\Services\Pricing;
+
+use App\Models\Booking;
+use App\Models\BookingDiscountClaim;
+use App\Models\Payment;
+use App\Models\RefundRequest;
+use App\Support\BookingRules;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
+
+class BookingFinancials
+{
+    public static function centavos(string|float|int|null $pesos): int
+    {
+        return BigDecimal::of($pesos ?? 0)->multipliedBy(100)->toScale(0, RoundingMode::HalfUp)->toInt();
+    }
+
+    public function balances(int $total, int $verified, int $refunded, int $deposit): array
+    {
+        $net = $verified - $refunded;
+        $balance = max(0, $total - $net);
+
+        return [
+            'booking_total_centavos' => $total,
+            'required_deposit_centavos' => $deposit,
+            'verified_payments_centavos' => $verified,
+            'completed_refunds_centavos' => $refunded,
+            'net_payments_centavos' => $net,
+            'remaining_balance_centavos' => $balance,
+            'overpayment_centavos' => max(0, $net - $total),
+            'additional_deposit_centavos' => min($balance, max(0, $deposit - max(0, $net))),
+        ];
+    }
+
+    public function forBooking(Booking $booking, bool $group = true): array
+    {
+        $items = $group ? $booking->groupSiblings() : collect([$booking]);
+        $items = $booking->newCollection($items->all());
+        $items->loadMissing(['payment', 'activities', 'discountClaims', 'guests', 'accommodationUnit']);
+        $payments = Payment::whereIn('booking_id', $items->modelKeys())
+            ->get();
+        $requests = RefundRequest::whereIn('booking_id', $items->pluck('id'))->get();
+        $verified = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountCollected()));
+        $refunded = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountRefunded()));
+        $summary = [
+            'currency' => 'PHP',
+            'accommodation_subtotal_centavos' => 0,
+            'additional_charges_centavos' => 0,
+            'tax_added_centavos' => 0,
+            'tax_exemption_centavos' => 0,
+            'promotion_discount_centavos' => 0,
+            'statutory_discount_centavos' => 0,
+            'modification_fee_centavos' => 0,
+            'reschedule_fee_centavos' => 0,
+            'cancellation_settlement_centavos' => 0,
+            'pending_discounts' => [],
+            'projected_remaining_balance_centavos' => null,
+            'lines' => [],
+        ];
+
+        $total = 0;
+        $deposit = 0;
+        foreach ($items as $item) {
+            $billed = self::centavos($item->total_amount);
+            if (in_array($item->status, [Booking::STATUS_CANCELLED, Booking::STATUS_EXPIRED], true)) {
+                $settlement = $item->status === Booking::STATUS_CANCELLED
+                    ? self::centavos($item->payment?->metadata['kept_amount'] ?? 0)
+                    : 0;
+                $summary['cancellation_settlement_centavos'] += $settlement;
+                $summary['lines'][] = $this->line($item, 'cancellation_settlement', 'Cancellation settlement', 1, $settlement, $settlement);
+                $total += $settlement;
+                continue;
+            }
+
+            $total += $billed;
+            $deposit += $this->depositFor($item, $billed);
+            $this->appendCharges($summary, $item, $billed);
+
+            foreach ($item->discountClaims->where('status', BookingDiscountClaim::STATUS_PENDING) as $claim) {
+                $summary['pending_discounts'][] = [
+                    'claim_id' => $claim->id,
+                    'booking_id' => $item->id,
+                    'guest_id' => $item->guests->firstWhere('booking_discount_claim_id', $claim->id)?->id,
+                    'status' => $claim->status,
+                    'additional_savings_centavos' => null,
+                ];
+            }
+        }
+
+        $summary += $this->balances($total, $verified, $refunded, $deposit);
+        $summary['refund_due_centavos'] = $requests->isNotEmpty() || $summary['cancellation_settlement_centavos'] > 0
+            ? $summary['overpayment_centavos']
+            : 0;
+
+        return [
+            'financials' => $summary,
+            'reservation_status' => match ($booking->status) {
+                Booking::STATUS_PAID => 'confirmed',
+                Booking::STATUS_CHECKED_OUT, Booking::STATUS_COMPLETED => 'completed',
+                Booking::STATUS_EXPIRED, Booking::STATUS_CANCELLED => 'cancelled',
+                default => $booking->status,
+            },
+            'payment_status' => match (true) {
+                $summary['overpayment_centavos'] > 0 => 'overpaid',
+                $total > 0 && $summary['remaining_balance_centavos'] === 0 => 'fully_paid',
+                $summary['net_payments_centavos'] > 0 => 'partially_paid',
+                $payments->contains(fn (Payment $p) => $p->status === 'pending' && ($p->proof_path || $p->guestReference())) => 'pending_verification',
+                default => 'unpaid',
+            },
+        ];
+    }
+
+    public function depositFor(Booking $booking, int $total): int
+    {
+        $payment = $booking->payment;
+        if (! $payment || $payment->isCashStyle()) {
+            return 0;
+        }
+
+        $snapshot = $booking->price_breakdown['payment'] ?? [];
+        $meta = $payment->metadata ?? [];
+        if (($snapshot['payment_plan'] ?? $meta['payment_plan'] ?? 'full') !== 'down') {
+            return $total;
+        }
+
+        $minimum = $snapshot['min_down_payment'] ?? null;
+        $originalTotal = self::centavos($snapshot['grand_total'] ?? $meta['stay_total'] ?? 0);
+        if ($minimum !== null && $originalTotal > 0) {
+            return BigDecimal::of(self::centavos($minimum))->multipliedBy($total)
+                ->dividedBy($originalTotal, 0, RoundingMode::HalfUp)->toInt();
+        }
+
+        return self::centavos(BookingRules::downPaymentDue($total / 100, (int) ($meta['down_payment_percent'] ?? BookingRules::downPaymentPercent())));
+    }
+
+    private function appendCharges(array &$summary, Booking $booking, int $billed): void
+    {
+        $snapshot = $booking->price_breakdown ?? [];
+        $exclusiveTax = ($snapshot['tax']['pricing_method'] ?? $booking->tax_pricing_method) === 'exclusive';
+        $discount = self::centavos($booking->discount_amount);
+        $tax = $exclusiveTax ? self::centavos($booking->tax_amount) : 0;
+        $statutory = min($discount, $booking->discountClaims->where('status', BookingDiscountClaim::STATUS_APPROVED)
+            ->sum(fn (BookingDiscountClaim $claim) => self::centavos($claim->computed_amount)));
+        $summary['promotion_discount_centavos'] += $discount - $statutory;
+        $summary['statutory_discount_centavos'] += $statutory;
+        $summary['tax_added_centavos'] += $tax;
+
+        $gross = $billed + $discount - $tax;
+        $snapshotLines = collect($snapshot['lines'] ?? [])->where('item_category', '!=', 'tax');
+        if ($snapshotLines->isNotEmpty() && $snapshotLines->sum(fn (array $line) => self::centavos($line['line_subtotal'])) === $gross) {
+            foreach ($snapshotLines as $line) {
+                $kind = in_array($line['item_category'], ['accommodation', 'room', 'cottage', 'package', 'exclusive'], true)
+                    ? 'accommodation' : 'additional_charge';
+                $subtotal = self::centavos($line['line_subtotal']);
+                $summary[$kind === 'accommodation' ? 'accommodation_subtotal_centavos' : 'additional_charges_centavos'] += $subtotal;
+                $summary['lines'][] = $this->line($booking, $kind, $line['description'], (float) $line['quantity'], self::centavos($line['unit_price']), $subtotal);
+            }
+        } else {
+            // Older adjustments may invalidate the original rate snapshot. Reconcile against the stored bill.
+            $addons = min($gross, $booking->activities->sum(fn ($activity) => self::centavos($activity->lineTotal())));
+            $summary['accommodation_subtotal_centavos'] += $gross - $addons;
+            $summary['additional_charges_centavos'] += $addons;
+            $summary['lines'][] = $this->line($booking, 'accommodation', $booking->accommodationUnit?->unit_number ?? 'Accommodation', 1, $gross - $addons, $gross - $addons);
+            if ($addons > 0) {
+                $summary['lines'][] = $this->line($booking, 'additional_charge', 'Additional charges', 1, $addons, $addons);
+            }
+        }
+
+        foreach (['promotion_discount' => -($discount - $statutory), 'statutory_discount' => -$statutory, 'tax' => $tax] as $kind => $amount) {
+            if ($amount !== 0) {
+                $summary['lines'][] = $this->line($booking, $kind, ucfirst(str_replace('_', ' ', $kind)), 1, $amount, $amount);
+            }
+        }
+    }
+
+    private function line(Booking $booking, string $kind, string $label, float $quantity, int $rate, int $amount): array
+    {
+        return [
+            'kind' => $kind,
+            'label' => $label,
+            'booking_id' => $booking->id,
+            'unit_id' => $booking->accommodation_unit_id,
+            'quantity' => $quantity,
+            'unit_rate_centavos' => $rate,
+            'amount_centavos' => $amount,
+        ];
+    }
+}
