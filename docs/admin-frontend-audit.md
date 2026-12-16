@@ -50,18 +50,20 @@
 
 ---
 
-## 3. Backend Contract Verification Against `origin/revision/backend` (`2b61a02`)
+## 3. Backend Contract Verification Against `origin/revision/backend` (`829de46`)
 
-1. **Verified & directly wired (live in `revision/backend` `2b61a02`):**
+1. **Verified & directly wired (live in `revision/backend` `829de46`):**
    - `Booking::financialSummary(true)` returning `financials` (`*_centavos` keys), `reservation_status`, and `payment_status` — consumed in `bookings/index.blade.php`, `detail-modal-script.blade.php`, `payments/show.blade.php`, and `partials/price-breakdown.blade.php`.
    - `Booking::cancellationRequest()` + `POST /bookings/{booking}/cancellation-requests/{cancellationRequest}/approve` and `.../decline` (`reason`, guarded by `permission:bookings,cancel`).
-   - `POST /refunds/{refundRequest}/approve` (`approved_amount_centavos`, `admin_notes`, `force_majeure_override`), `POST .../reject` (pending only, requires `admin_notes`), `POST .../mark-refunded` (approved/processing only, requires `payout_reference`, optional `payout_proof_image` & `admin_notes`), and `POST .../reopen` (`refunds.reopen`, declined only, requires `admin_notes`).
-   - Policy fee persistence in `WebFileMaintenanceController::savePolicySettings`: `modification_fee_percent`, `reschedule_fee_percent`, `cancellation_fee_percent` (0..100, required), `modification_fee_types[]` (`upgrade`, `downgrade`, `add_unit`, `remove_unit`, `activity`, JSON-encoded in `SystemSetting`), `max_reschedules_per_booking`, and `refund_admin_fee_percent`.
+   - `POST /bookings/{booking}/discount-claims/{claim}/verify` (`decision`, `qualifying_amount_centavos`, `note`) — wired into both `bookings/partials/detail-modal-script.blade.php` (fixing sibling-unit `booking_id` and `BookingDiscountClaim::$status`/`$discount_name`) and `payments/show.blade.php` with live client-side validation (`AdminRev.validateDiscountClaimApproval` / `bindDiscountClaimApprovalForm`) enforcing shared-accommodation qualifying charge + required calculation basis note, charge-bucket eligibility ceiling, guest assignment checks, and non-stacking duplicate-bucket confirmation. Bulk `bookings.discount-claims-approve-all` is restricted to single-guest, non-overlapping eligible claims.
+   - `POST /refunds/{refundRequest}/approve` (`approved_amount_centavos`, `admin_notes`, `force_majeure_override`), `POST .../reject` (pending only, requires `admin_notes`), `POST .../mark-refunded` (approved/processing only, requires `payout_reference`, optional `payout_proof_image` & `admin_notes`), and `POST .../reopen` (`refunds.reopen`, declined/failed without payout only, requires `admin_notes`).
+   - Replaced all unregistered legacy `finance.refunds.*` route calls in `finance/refund-show.blade.php`, `finance/refunds.blade.php`, `finance/hub.blade.php`, and `finance/overview.blade.php` with the canonical registered `refunds.*` and `payments.show` routes.
+   - Policy fee persistence in `WebFileMaintenanceController::savePolicySettings`: `modification_fee_percent`, `reschedule_fee_percent`, `cancellation_fee_percent` (0..100, required), `modification_fee_types[]` (`upgrade`, `downgrade`, `add_unit`, `remove_unit`, `activity`, JSON-encoded in `SystemSetting`, supporting empty selection clearing), `max_reschedules_per_booking`, and `refund_admin_fee_percent`.
    - 13-digit ASCII GCash reference validation.
-2. **Remaining backend / integration items (not owned by Agent B):**
-   - Consolidation of separate `finance/refunds` (`Finance/RefundRequestService`) workflow with `WebRefundController` (still marked planned in `docs/backend-contract.md`).
-   - `projected_remaining_balance_centavos` & per-claim `additional_savings_centavos` computation in `BookingFinancials` (currently `null`; admin UI already handles `null` as "Pending calculation basis review").
-   - Database migration execution (`2026_12_16_130000_create_cancellation_requests_table.php`, `2026_12_16_131000_create_booking_change_quotes_table.php`) and full PHPUnit + live browser QA on `revision/integration`.
+2. **Remaining Phase 3 integration items (not owned by Agent B):**
+   - Merge `revision/backend` + `revision/admin-frontend` + `revision/tourist-frontend` into `revision/integration`.
+   - Run additive backend migrations (`2026_12_16_130000_create_cancellation_requests_table.php`, `2026_12_16_131000_create_booking_change_quotes_table.php`, `2026_12_16_132000_add_verification_basis_to_booking_discount_claims.php` if present) on the development/testing database.
+   - Execute full PHPUnit suite and live browser QA on `http://127.0.0.1:8001` (with `vendor/` and DB available).
 
 ## 4. Open Resort Business Policy Decisions (Documented, Not Hardcoded)
 

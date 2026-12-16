@@ -481,10 +481,190 @@
         inp.addEventListener('search', filter);
     }
 
+    /**
+     * Parses a user-entered peso amount string into exact integer centavos
+     * without IEEE-754 float drift. Returns:
+     *  - null when the input is blank
+     *  - NaN when malformed, negative, zero, or has >2 decimal places
+     *  - positive integer centavos otherwise
+     */
+    function parsePesosToCentavos(raw) {
+        const s = String(raw ?? '').trim().replace(/,/g, '');
+        if (s === '') return null;
+        if (!/^\d+(?:\.\d{1,2})?$/.test(s)) return NaN;
+        const parts = s.split('.');
+        const pesos = parseInt(parts[0], 10);
+        const cents = parseInt((parts[1] || '').padEnd(2, '0'), 10);
+        const total = (pesos * 100) + cents;
+        return total > 0 ? total : NaN;
+    }
+
+    /**
+     * Authoritative client-side mirror of DiscountClaimPricing::basis() validation.
+     * Does NOT calculate discount deductions; only validates that staff submit
+     * supported qualifying amounts, calculation basis notes, and duplicate checks
+     * matching POST /bookings/{booking}/discount-claims/{claim}/verify.
+     */
+    function validateDiscountClaimApproval(params) {
+        const guestsCount = Math.max(1, parseInt(params.guestsCount || 1, 10) || 1);
+        const maxCentavos = Math.max(0, parseInt(params.maxQualifyingCentavos || 0, 10) || 0);
+        const guestAssigned = params.guestAssigned !== false;
+        const hasApprovedInBucket = Boolean(params.hasApprovedInBucket);
+        const duplicateConfirmed = Boolean(params.duplicateConfirmed);
+        const rawAmount = String(params.qualifyingPesosRaw ?? '').trim();
+        const note = String(params.noteRaw ?? '').trim();
+
+        const fieldErrors = {};
+
+        if (!guestAssigned) {
+            fieldErrors.form = 'Assign this discount claim to a guest on this reservation before approving.';
+        } else if (maxCentavos <= 0) {
+            fieldErrors.form = 'This discount does not apply to this reservation\'s charge type (₱0.00 qualifying charge).';
+        }
+
+        const isShared = guestsCount > 1;
+        let qualifyingCentavos = null;
+
+        if (rawAmount === '') {
+            if (isShared) {
+                fieldErrors.amount = 'Enter the verified eligible charge amount for this shared accommodation.';
+            }
+        } else {
+            const parsed = parsePesosToCentavos(rawAmount);
+            if (!Number.isInteger(parsed) || parsed <= 0) {
+                fieldErrors.amount = 'Enter a valid peso amount greater than ₱0.00 (up to 2 decimal places).';
+            } else if (maxCentavos > 0 && parsed > maxCentavos) {
+                fieldErrors.amount = 'Verified eligible amount cannot exceed the qualifying charge (' + formatCentavos(maxCentavos) + ').';
+            } else {
+                qualifyingCentavos = parsed;
+            }
+        }
+
+        const noteRequired = isShared || rawAmount !== '';
+        if (noteRequired && note === '') {
+            fieldErrors.note = 'Explain the calculation basis for the eligible charge amount.';
+        } else if (note.length > 300) {
+            fieldErrors.note = 'Calculation basis note must be 300 characters or fewer.';
+        }
+
+        if (!fieldErrors.form && hasApprovedInBucket && !duplicateConfirmed) {
+            fieldErrors.form = 'Another discount is already approved for this charge. Confirm re-evaluation before approving.';
+        }
+
+        const valid = !fieldErrors.form && !fieldErrors.amount && !fieldErrors.note;
+        return {
+            valid: valid,
+            qualifyingCentavos: qualifyingCentavos,
+            note: note,
+            fieldErrors: fieldErrors,
+        };
+    }
+
+    /**
+     * Binds live validation + exact integer centavo syncing on a statutory
+     * discount claim approval form (booking detail modal or payment detail view).
+     */
+    function bindDiscountClaimApprovalForm(formEl) {
+        if (!formEl || formEl.dataset.tbrClaimBound === '1') return null;
+        formEl.dataset.tbrClaimBound = '1';
+
+        const amountInput = formEl.querySelector('.js-claim-amount-pesos');
+        const hiddenCents = formEl.querySelector('input[name="qualifying_amount_centavos"]');
+        const noteInput = formEl.querySelector('input[name="note"], textarea[name="note"]');
+        const dupCheckbox = formEl.querySelector('.js-claim-dup-confirm');
+        const formErrEl = formEl.querySelector('.js-claim-form-error');
+        const submitBtn = formEl.querySelector('button[type="submit"]');
+
+        const readParams = function () {
+            return {
+                guestsCount: parseInt(formEl.dataset.guestsCount || '1', 10) || 1,
+                maxQualifyingCentavos: parseInt(formEl.dataset.maxQualifyingCentavos || '0', 10) || 0,
+                guestAssigned: formEl.dataset.guestAssigned !== '0',
+                hasApprovedInBucket: formEl.dataset.hasApprovedInBucket === '1',
+                duplicateConfirmed: dupCheckbox ? Boolean(dupCheckbox.checked) : true,
+                qualifyingPesosRaw: amountInput ? amountInput.value : '',
+                noteRaw: noteInput ? noteInput.value : '',
+            };
+        };
+
+        const syncHidden = function (cents) {
+            if (!hiddenCents) return;
+            if (cents === null || cents === undefined) {
+                hiddenCents.value = '';
+                hiddenCents.disabled = true;
+            } else {
+                hiddenCents.disabled = false;
+                hiddenCents.value = String(cents);
+            }
+        };
+
+        const validate = function (showAll) {
+            const res = validateDiscountClaimApproval(readParams());
+            if (amountInput) {
+                setFieldError(amountInput, (showAll || amountInput.value.trim() !== '') ? (res.fieldErrors.amount || '') : '');
+            }
+            if (noteInput) {
+                setFieldError(noteInput, (showAll || noteInput.value.trim() !== '') ? (res.fieldErrors.note || '') : '');
+            }
+            if (formErrEl) {
+                if (res.fieldErrors.form && (showAll || !readParams().guestAssigned || readParams().maxQualifyingCentavos <= 0)) {
+                    formErrEl.textContent = res.fieldErrors.form;
+                    formErrEl.hidden = false;
+                } else {
+                    formErrEl.textContent = '';
+                    formErrEl.hidden = true;
+                }
+            }
+            syncHidden(res.valid ? res.qualifyingCentavos : null);
+            return res;
+        };
+
+        if (amountInput) {
+            amountInput.addEventListener('input', function () { validate(false); });
+            amountInput.addEventListener('blur', function () { validate(false); });
+        }
+        if (noteInput) {
+            noteInput.addEventListener('input', function () { validate(false); });
+            noteInput.addEventListener('blur', function () { validate(false); });
+        }
+        if (dupCheckbox) {
+            dupCheckbox.addEventListener('change', function () { validate(false); });
+        }
+
+        formEl.addEventListener('submit', function (event) {
+            const res = validate(true);
+            if (!res.valid) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (res.fieldErrors.amount && amountInput) amountInput.focus();
+                else if (res.fieldErrors.note && noteInput) noteInput.focus();
+                else if (dupCheckbox && !dupCheckbox.checked) dupCheckbox.focus();
+                return;
+            }
+            if (formEl.dataset.tbrSubmitting === '1') {
+                event.preventDefault();
+                return;
+            }
+            const confirmMsg = formEl.dataset.confirmMessage;
+            if (confirmMsg && !window.confirm(confirmMsg)) {
+                event.preventDefault();
+                return;
+            }
+            formEl.dataset.tbrSubmitting = '1';
+            if (submitBtn) {
+                submitBtn.disabled = true;
+            }
+        }, true);
+
+        validate(false);
+        return { validate: validate };
+    }
+
     window.AdminRev = {
         esc: esc,
         formatPesos: formatPesos,
         formatCentavos: formatCentavos,
+        parsePesosToCentavos: parsePesosToCentavos,
         reservationStatusMeta: reservationStatusMeta,
         paymentStatusMeta: paymentStatusMeta,
         portalModalToBody: portalModalToBody,
@@ -492,6 +672,8 @@
         setFieldError: setFieldError,
         bindGcashReferenceValidation: bindGcashReferenceValidation,
         bindPercentValidation: bindPercentValidation,
+        validateDiscountClaimApproval: validateDiscountClaimApproval,
+        bindDiscountClaimApprovalForm: bindDiscountClaimApprovalForm,
         enhanceSearchableSelect: enhanceSearchableSelect,
         bindMenuSearch: bindMenuSearch,
     };

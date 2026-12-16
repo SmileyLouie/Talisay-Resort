@@ -15,7 +15,7 @@
     $rfIsDeclined = in_array($rfStatus, ['rejected', 'declined', 'failed'], true);
 @endphp
 
-<a href="{{ route('finance.overview', ['tab' => 'refunds']) }}" class="pay-back"><i class="bi bi-arrow-left"></i> {{ __('Refunds') }}</a>
+<a href="{{ route('refunds.index') }}" class="pay-back"><i class="bi bi-arrow-left"></i> {{ __('Refunds') }}</a>
 
 <div class="res-head">
     <div>
@@ -55,17 +55,18 @@
     @if($canApprove && $rfIsPending)
     <section class="rpt-panel">
         <div class="rpt-panel-head"><h2>{{ __('Review Refund Request') }}</h2></div>
-        <form method="POST" action="{{ route('finance.refunds.approve', $refund) }}" class="stack-form" style="margin-bottom:1rem;" data-loading>
+        <form method="POST" action="{{ route('refunds.approve', $refund) }}" class="stack-form js-refund-approve-form" style="margin-bottom:1rem;" data-max-cents="{{ (int) round($rfEligible * 100) }}" data-loading>
             @csrf
+            <input type="hidden" name="approved_amount_centavos" value="{{ (int) round($rfEligible * 100) }}">
             <label>{{ __('Approved refund amount (₱)') }}
-                <input type="number" step="0.01" min="0.01" max="{{ number_format($rfEligible, 2, '.', '') }}" name="approved_amount" class="form-control-clean" value="{{ old('approved_amount', number_format($rfEligible, 2, '.', '')) }}" required>
+                <input type="number" step="0.01" min="0.01" max="{{ number_format($rfEligible, 2, '.', '') }}" class="form-control-clean js-refund-approved-pesos" value="{{ old('approved_amount', number_format($rfEligible, 2, '.', '')) }}" required>
             </label>
             <label>{{ __('Approval notes (optional)') }}
                 <textarea name="admin_notes" class="form-control-clean" rows="2" maxlength="500">{{ old('admin_notes') }}</textarea>
             </label>
             <button type="submit" class="btn-ocean">{{ __('Approve') }}</button>
         </form>
-        <form method="POST" action="{{ route('finance.refunds.reject', $refund) }}" class="stack-form" data-loading onsubmit="return confirm(@js(__('Decline this refund request?')))">
+        <form method="POST" action="{{ route('refunds.reject', $refund) }}" class="stack-form" data-loading onsubmit="return confirm(@js(__('Decline this refund request?')))">
             @csrf
             <label>{{ __('Reason for declining') }} <span class="req-star">*</span>
                 <textarea name="admin_notes" class="form-control-clean" rows="2" required minlength="3" maxlength="500" placeholder="{{ __('Enter a clear reason for declining this request...') }}"></textarea>
@@ -78,13 +79,16 @@
     @if($canApprove && $rfIsApproved)
     <section class="rpt-panel">
         <div class="rpt-panel-head"><h2>{{ __('Record Refund Completion') }}</h2></div>
-        <form method="POST" action="{{ route('finance.refunds.complete', $refund) }}" class="stack-form" data-loading onsubmit="return confirm(@js(__('Record this refund disbursement as completed?')))">
+        <form method="POST" action="{{ route('refunds.mark-refunded', $refund) }}" enctype="multipart/form-data" class="stack-form" data-loading onsubmit="return confirm(@js(__('Record this refund disbursement as completed?')))">
             @csrf
             <label>{{ __('Transaction Reference Number') }} <span class="req-star">*</span>
-                <input type="text" name="refund_reference" class="form-control-clean" maxlength="100" required placeholder="{{ __('Enter payout transaction reference number') }}">
+                <input type="text" name="payout_reference" class="form-control-clean" minlength="2" maxlength="120" required placeholder="{{ __('Enter payout transaction reference number') }}">
+            </label>
+            <label>{{ __('Payout proof receipt (optional)') }}
+                <input type="file" name="payout_proof_image" accept="image/jpeg,image/png,image/webp" class="form-control-clean">
             </label>
             <label>{{ __('Disbursement note (optional)') }}
-                <textarea name="refund_note" class="form-control-clean" rows="2" maxlength="500"></textarea>
+                <textarea name="admin_notes" class="form-control-clean" rows="2" maxlength="500"></textarea>
             </label>
             <button type="submit" class="btn-ocean">{{ __('Record Refund Completion') }}</button>
         </form>
@@ -95,7 +99,7 @@
     <section class="rpt-panel">
         <div class="rpt-panel-head"><h2>{{ __('Reopen Declined Refund') }}</h2></div>
         <p class="text-xs text-slate-600 mb-3">{{ __('Reopening returns this refund request to Pending Review while keeping the original decision in the audit log. Any cancelled reservation remains cancelled.') }}</p>
-        <form method="POST" action="{{ \Illuminate\Support\Facades\Route::has('refunds.reopen') ? route('refunds.reopen', $refund) : url('/refunds/' . $refund->id . '/reopen') }}" class="stack-form" data-loading>
+        <form method="POST" action="{{ route('refunds.reopen', $refund) }}" class="stack-form" data-loading>
             @csrf
             <label>{{ __('Reason for reopening') }} <span class="req-star">*</span>
                 <textarea name="admin_notes" class="form-control-clean" rows="2" required minlength="3" maxlength="500" placeholder="{{ __('Explain why this refund is being reconsidered...') }}"></textarea>
@@ -105,6 +109,48 @@
     </section>
     @endif
 </div>
+
+@push('scripts')
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('form.js-refund-approve-form').forEach(function (form) {
+        const pesoInput = form.querySelector('.js-refund-approved-pesos');
+        const centsInput = form.querySelector('input[name="approved_amount_centavos"]');
+        const maxCents = Math.max(0, parseInt(form.dataset.maxCents || '0', 10) || 0);
+        if (!pesoInput || !centsInput) return;
+
+        const sync = function () {
+            const cents = window.AdminRev && typeof window.AdminRev.parsePesosToCentavos === 'function'
+                ? window.AdminRev.parsePesosToCentavos(pesoInput.value)
+                : Math.round((parseFloat(pesoInput.value) || 0) * 100);
+            if (!Number.isInteger(cents) || cents <= 0) {
+                centsInput.value = '';
+                window.AdminRev?.setFieldError(pesoInput, 'Enter a valid approved amount greater than ₱0.00.');
+                return false;
+            }
+            if (maxCents > 0 && cents > maxCents) {
+                centsInput.value = '';
+                window.AdminRev?.setFieldError(pesoInput, 'Approved amount cannot exceed eligible refund (' + (window.AdminRev ? window.AdminRev.formatCentavos(maxCents) : ('₱' + (maxCents / 100).toFixed(2))) + ').');
+                return false;
+            }
+            centsInput.value = String(cents);
+            window.AdminRev?.setFieldError(pesoInput, '');
+            return true;
+        };
+
+        pesoInput.addEventListener('input', sync);
+        form.addEventListener('submit', function (e) {
+            if (!sync()) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                pesoInput.focus();
+            }
+        }, true);
+        sync();
+    });
+});
+</script>
+@endpush
 
 <style>
 .stack-form { display:grid; gap:.75rem; }

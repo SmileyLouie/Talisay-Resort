@@ -783,31 +783,112 @@
                     <div class="manual-row manual-row-top">
                         <label>Discount Claims (${bookingDiscountClaims.length})</label>
                         <div class="detail-value" style="width:100%;">
-                            <div style="display:flex;flex-direction:column;gap:5px;">
-                                ${bookingDiscountClaims.map((c) => `
-                                    <div style="padding:7px 9px;border:1px solid #bae6fd;border-radius:8px;background:#f0f9ff;font-size:12px;">
-                                        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
-                                            <strong>${escapeBookingHtml(c.name)}</strong>
-                                            <span style="padding:1px 7px;border-radius:999px;background:#fff;border:1px solid #bae6fd;font-size:11px;font-weight:700;text-transform:capitalize;">${escapeBookingHtml(c.status || 'pending')}</span>
+                            <div style="display:flex;flex-direction:column;gap:8px;">
+                                ${bookingDiscountClaims.map((c) => {
+                                    const claimBookingId = c.booking_id || id;
+                                    const claimGuests = Math.max(1, Number(c.guests_count || 1));
+                                    const isSharedRoom = claimGuests > 1;
+                                    const maxCents = Math.max(0, Number(c.max_qualifying_centavos || 0));
+                                    const maxPesosStr = (maxCents / 100).toFixed(2);
+                                    const guestAssigned = c.guest_assigned !== false;
+                                    const hasApprovedInBucket = Boolean(c.has_approved_in_bucket);
+                                    const canReviewClaim = c.can_review !== false;
+                                    const claimStatus = String(c.status || 'pending').toLowerCase();
+                                    const statusBadge = claimStatus === 'approved'
+                                        ? 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;'
+                                        : (claimStatus === 'rejected'
+                                            ? 'background:#ffe4e6;color:#be123c;border:1px solid #fecdd3;'
+                                            : 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;');
+                                    const statusText = claimStatus === 'approved'
+                                        ? 'Approved'
+                                        : (claimStatus === 'rejected' ? 'Declined' : 'Pending Discount');
+                                    const basis = (c.verification_basis && typeof c.verification_basis === 'object') ? c.verification_basis : null;
+                                    const basisHtml = basis && basis.amount_centavos
+                                        ? `<div class="manual-hint" style="margin-top:3px;color:#0f766e;"><strong>Verified eligible charge:</strong> ${fmtCents(basis.amount_centavos)}${basis.note ? ' · <strong>Basis:</strong> ' + escapeBookingHtml(basis.note) : ''}</div>`
+                                        : '';
+                                    const blockedMsg = !canReviewClaim
+                                        ? 'Discount review is unavailable while this reservation is inactive or has a pending cancellation request.'
+                                        : (!guestAssigned
+                                            ? 'Assign this discount claim to a guest on this reservation before approving.'
+                                            : (maxCents <= 0
+                                                ? 'This discount does not apply to this reservation\'s charge type (₱0.00 eligible charge).'
+                                                : ''));
+                                    return `
+                                    <div style="padding:9px 11px;border:1px solid #bae6fd;border-radius:9px;background:#f0f9ff;font-size:12px;">
+                                        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
+                                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                                <strong>${escapeBookingHtml(c.name)}${c.formatted_value ? ' (' + escapeBookingHtml(c.formatted_value) + ')' : ''}</strong>
+                                                ${c.unit_label && bookingDiscountClaims.length > 1 ? `<span style="padding:1px 6px;border-radius:999px;background:#e2e8f0;color:#334155;font-size:10.5px;font-weight:700;">${escapeBookingHtml(c.unit_label)}</span>` : ''}
+                                            </div>
+                                            <span style="padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;${statusBadge}">${statusText}</span>
                                         </div>
-                                        <div class="manual-hint">${c.holder ? 'Holder: ' + escapeBookingHtml(c.holder) : ''}${c.id_number ? ' · ID #: ' + escapeBookingHtml(c.id_number) : ''}${c.amount > 0 ? ' · −₱' + Number(c.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : ''}</div>
+                                        <div class="manual-hint" style="margin-top:2px;">
+                                            ${c.holder ? 'Holder: ' + escapeBookingHtml(c.holder) : ''}${c.id_number ? ' · ID #: ' + escapeBookingHtml(c.id_number) : ''}${claimStatus === 'approved' && c.amount > 0 ? ' · −₱' + Number(c.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : ''}
+                                            ${claimStatus === 'rejected' && c.rejection_reason ? ' · Reason: ' + escapeBookingHtml(c.rejection_reason) : ''}
+                                        </div>
+                                        ${basisHtml}
                                         ${c.proof ? `<a href="${escapeBookingHtml(c.proof)}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:4px;display:inline-flex;align-items:center;gap:5px;"><i class="bi bi-person-vcard"></i> View ID proof</a>` : ''}
-                                        ${(c.status === 'pending' && canApproveSpecialBooking) ? `
-                                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
-                                            <form method="POST" action="/bookings/${id}/discount-claims/${c.id}/verify" style="display:inline;">
+                                        ${(claimStatus === 'pending' && canApproveSpecialBooking) ? `
+                                        <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;display:flex;flex-direction:column;gap:8px;">
+                                            ${blockedMsg ? `
+                                            <div style="font-size:11.5px;color:#b45309;font-weight:600;"><i class="bi bi-exclamation-triangle me-1"></i>${escapeBookingHtml(blockedMsg)}</div>
+                                            ` : `
+                                            <form method="POST" action="/bookings/${claimBookingId}/discount-claims/${c.id}/verify"
+                                                  data-tbr-claim-approve="1"
+                                                  data-guests-count="${claimGuests}"
+                                                  data-max-qualifying-centavos="${maxCents}"
+                                                  data-guest-assigned="${guestAssigned ? '1' : '0'}"
+                                                  data-has-approved-in-bucket="${hasApprovedInBucket ? '1' : '0'}"
+                                                  data-confirm-message="Approve ${escapeBookingHtml(c.name)} for ${escapeBookingHtml(c.holder || 'this guest')}?"
+                                                  style="display:flex;flex-direction:column;gap:6px;">
                                                 <input type="hidden" name="_token" value="${csrfToken}">
                                                 <input type="hidden" name="decision" value="approved">
-                                                <button type="submit" class="btn-ocean" style="padding:4px 10px;font-size:11.5px;">Approve</button>
-                                            </form>
-                                            <form method="POST" action="/bookings/${id}/discount-claims/${c.id}/verify" style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;" onsubmit="return confirm('Decline this discount claim?');">
+                                                <input type="hidden" name="qualifying_amount_centavos" value="">
+                                                <div style="font-size:11.5px;color:#475569;line-height:1.35;">
+                                                    ${isSharedRoom
+                                                        ? `<strong>Shared accommodation (${claimGuests} guests):</strong> Enter the verified eligible charge amount (up to <strong>${fmtCents(maxCents)}</strong>) and the calculation basis.`
+                                                        : `<strong>Single-guest qualifying charge:</strong> Up to <strong>${fmtCents(maxCents)}</strong>. Leave blank to approve the full qualifying charge, or enter a verified amount with a basis note.`}
+                                                </div>
+                                                ${hasApprovedInBucket ? `
+                                                <div style="padding:6px 8px;border-radius:6px;background:#fff7ed;border:1px solid #fdba74;font-size:11.5px;color:#9a3412;">
+                                                    <label style="display:flex;align-items:flex-start;gap:6px;margin:0;cursor:pointer;font-weight:600;">
+                                                        <input type="checkbox" class="js-claim-dup-confirm" style="margin-top:2px;">
+                                                        <span>Another discount is already approved for this accommodation charge. Only the single highest qualifying benefit will apply (no stacking) — confirm re-evaluation.</span>
+                                                    </label>
+                                                </div>` : ''}
+                                                <div style="display:grid;grid-template-columns:minmax(140px,175px) 1fr;gap:6px;align-items:start;">
+                                                    <div>
+                                                        <label style="display:block;font-size:11px;font-weight:700;color:#334155;margin-bottom:2px;">Eligible Charge (₱)${isSharedRoom ? ' <span style="color:#be123c;">*</span>' : ''}</label>
+                                                        <input type="number" step="0.01" min="0.01" max="${maxPesosStr}" inputmode="decimal"
+                                                               class="form-control-clean js-claim-amount-pesos"
+                                                               placeholder="${isSharedRoom ? '0.01 – ' + maxPesosStr : 'Full (' + maxPesosStr + ')'}"
+                                                               ${isSharedRoom ? 'required' : ''}
+                                                               style="padding:5px 8px;font-size:11.5px;width:100%;">
+                                                    </div>
+                                                    <div>
+                                                        <label style="display:block;font-size:11px;font-weight:700;color:#334155;margin-bottom:2px;">Calculation Basis Note${isSharedRoom ? ' <span style="color:#be123c;">*</span>' : ''}</label>
+                                                        <input type="text" name="note" maxlength="300"
+                                                               class="form-control-clean"
+                                                               placeholder="${isSharedRoom ? 'e.g., Pro-rata 1 of ' + claimGuests + ' guests per resort basis' : 'Required only if entering a custom eligible amount'}"
+                                                               ${isSharedRoom ? 'required' : ''}
+                                                               style="padding:5px 8px;font-size:11.5px;width:100%;">
+                                                    </div>
+                                                </div>
+                                                <div class="tbr-inline-err js-claim-form-error" role="alert" hidden></div>
+                                                <div style="display:flex;justify-content:flex-start;">
+                                                    <button type="submit" class="btn-ocean" style="padding:4px 11px;font-size:11.5px;">Approve Discount Claim</button>
+                                                </div>
+                                            </form>`}
+                                            ${canReviewClaim ? `
+                                            <form method="POST" action="/bookings/${claimBookingId}/discount-claims/${c.id}/verify" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;padding-top:6px;border-top:1px dashed #fde68a;" onsubmit="return confirm('Decline this discount claim?');">
                                                 <input type="hidden" name="_token" value="${csrfToken}">
                                                 <input type="hidden" name="decision" value="rejected">
-                                                <input type="text" name="note" required minlength="3" maxlength="300" placeholder="Decline reason (required)" class="form-control-clean" style="padding:4px 8px;font-size:11.5px;min-width:155px;">
+                                                <input type="text" name="note" required minlength="3" maxlength="300" placeholder="Decline reason (required)" class="form-control-clean" style="padding:4px 8px;font-size:11.5px;min-width:175px;flex:1;">
                                                 <button type="submit" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;color:#be123c;border-color:#fecdd3;">Decline</button>
-                                            </form>
+                                            </form>` : ''}
                                         </div>` : ''}
-                                    </div>
-                                `).join('')}
+                                    </div>`;
+                                }).join('')}
                             </div>
                         </div>
                     </div>` : ((discountHolder || discountIdNum || discountProof || discountVerifStatus === 'pending') ? `
@@ -1580,6 +1661,11 @@
                 const modalObj = bootstrap.Modal.getOrCreateInstance(document.getElementById('bookingDetailModal'));
                 modalObj.show();
                 bindExclusivePreview(document.getElementById('bookingDetailsContent'));
+                if (window.AdminRev && typeof window.AdminRev.bindDiscountClaimApprovalForm === 'function') {
+                    document.querySelectorAll('#bookingDetailsContent form[data-tbr-claim-approve="1"]').forEach(function (f) {
+                        window.AdminRev.bindDiscountClaimApprovalForm(f);
+                    });
+                }
             }
 
             function exclusiveNightlyRate() {

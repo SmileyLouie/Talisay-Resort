@@ -370,18 +370,81 @@
                                                     'age' => $g->age,
                                                     'category' => $g->categoryLabel(),
                                                     'discount' => $g->discount?->name,
-                                                    'claim_status' => $g->discountClaim?->verification_status,
+                                                    'claim_status' => $g->discountClaim?->status ?? $g->discountClaim?->verification_status,
                                                     'checked_in' => $g->checked_in_at !== null,
                                                 ])->values()->all();
-                                                $rowDiscountClaims = $rowSiblings->flatMap(fn ($sb) => $sb->discountClaims ?? collect())->map(fn ($c) => [
-                                                    'id' => (int) $c->id,
-                                                    'name' => $c->discount_label ?: ($c->discount?->name ?? 'Discount'),
-                                                    'holder' => $c->holder_name,
-                                                    'id_number' => $c->id_number,
-                                                    'status' => $c->verification_status,
-                                                    'proof' => $c->proofUrl(),
-                                                    'amount' => (float) ($c->computed_amount ?? 0),
-                                                ])->values()->all();
+                                                $rowHasPendingCancel = ($rowCancelReq['status'] ?? '') === 'pending_review';
+                                                $rowDiscountClaims = $rowSiblings->flatMap(function ($sb) use ($toCents, $rowHasPendingCancel) {
+                                                    $sbClaims = $sb->discountClaims ?? collect();
+                                                    if ($sbClaims->isEmpty()) {
+                                                        return collect();
+                                                    }
+                                                    $sbGuests = $sb->guests ?? collect();
+                                                    $sbHasGuests = $sbGuests->isNotEmpty();
+                                                    $sbLinkedClaimIds = $sbGuests->pluck('booking_discount_claim_id')->filter()->map(fn ($v) => (int) $v)->all();
+                                                    $sbExtraCents = (int) ($sb->activities ?? collect())->sum(fn ($line) => $toCents((float) $line->price * max(1, (int) $line->quantity)));
+                                                    $sbFeesCents = (int) ($sb->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+                                                        + (int) ($sb->policy_snapshot['modification_fee_centavos'] ?? 0);
+                                                    $sbExclTaxCents = (($sb->tax_pricing_method ?? '') === 'exclusive') ? $toCents($sb->tax_amount ?? 0) : 0;
+                                                    $sbGrossCents = $toCents($sb->total_amount ?? 0) + $toCents($sb->discount_amount ?? 0) - $sbExclTaxCents - $sbFeesCents;
+                                                    $sbStayCents = max(0, $sbGrossCents - $sbExtraCents);
+                                                    $sbActCents = min($sbExtraCents, max(0, $sbGrossCents));
+                                                    $sbUnitType = $sb->accommodationUnit?->unit_type;
+                                                    $sbUnitLabel = (string) ($sb->accommodationUnit?->unit_number ?: $sb->reference_no);
+                                                    $sbGuestsCount = max(1, (int) ($sb->guests_count ?? 1));
+                                                    $sbCanReview = (! method_exists($sb, 'isActive') || $sb->isActive()) && ! $rowHasPendingCancel;
+
+                                                    $resolveBucket = function ($claim) use ($sbUnitType) {
+                                                        $applies = (string) ($claim->discount_applies_to ?? '');
+                                                        return match ($applies) {
+                                                            'activity' => 'activity',
+                                                            'room', 'cottage' => $sbUnitType === $applies ? 'stay' : null,
+                                                            default => 'all',
+                                                        };
+                                                    };
+
+                                                    $approvedBuckets = $sbClaims
+                                                        ->filter(fn ($cl) => strtolower((string) ($cl->status ?? $cl->verification_status ?? '')) === 'approved')
+                                                        ->map(fn ($cl) => $resolveBucket($cl))
+                                                        ->filter()
+                                                        ->values()
+                                                        ->all();
+
+                                                    return $sbClaims->map(function ($c) use ($sb, $sbStayCents, $sbActCents, $sbHasGuests, $sbLinkedClaimIds, $sbUnitLabel, $sbGuestsCount, $sbCanReview, $resolveBucket, $approvedBuckets) {
+                                                        $cBucket = $resolveBucket($c);
+                                                        $cMaxCentavos = match ($cBucket) {
+                                                            'stay' => $sbStayCents,
+                                                            'activity' => $sbActCents,
+                                                            'all' => $sbStayCents + $sbActCents,
+                                                            default => 0,
+                                                        };
+                                                        $cStatus = strtolower((string) ($c->status ?? $c->verification_status ?? 'pending'));
+                                                        $cHasApprovedInBucket = $cBucket !== null && collect($approvedBuckets)->contains(
+                                                            fn ($b) => $b === $cBucket || $b === 'all' || $cBucket === 'all'
+                                                        );
+                                                        return [
+                                                            'id' => (int) $c->id,
+                                                            'booking_id' => (int) $sb->id,
+                                                            'booking_ref' => (string) $sb->reference_no,
+                                                            'unit_label' => $sbUnitLabel,
+                                                            'guests_count' => $sbGuestsCount,
+                                                            'name' => $c->discount_name ?: ($c->discount_label ?: ($c->discount?->name ?? 'Discount')),
+                                                            'formatted_value' => method_exists($c, 'formattedValue') ? $c->formattedValue() : '',
+                                                            'holder' => $c->holder_name,
+                                                            'id_number' => $c->id_number,
+                                                            'status' => $cStatus,
+                                                            'proof' => $c->proofUrl(),
+                                                            'amount' => (float) ($c->computed_amount ?? 0),
+                                                            'bucket' => $cBucket,
+                                                            'max_qualifying_centavos' => $cMaxCentavos,
+                                                            'guest_assigned' => ! $sbHasGuests || in_array((int) $c->id, $sbLinkedClaimIds, true),
+                                                            'has_approved_in_bucket' => $cHasApprovedInBucket,
+                                                            'verification_basis' => is_array($c->verification_basis ?? null) ? $c->verification_basis : null,
+                                                            'rejection_reason' => (string) ($c->rejection_reason ?? ''),
+                                                            'can_review' => $sbCanReview,
+                                                        ];
+                                                    });
+                                                })->values()->all();
                                                 $rowGroupGuests = $booking->groupGuestsCount();
                                                 $rowGroupAdults = (int) $rowSiblings->sum(fn ($sb) => (int) ($sb->partyBreakdown()['adults'] ?? 0));
                                                 $rowGroupChildren = (int) $rowSiblings->sum(fn ($sb) => (int) ($sb->partyBreakdown()['children'] ?? 0));
