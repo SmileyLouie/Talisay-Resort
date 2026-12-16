@@ -25,6 +25,18 @@
             <h2 class="lp-title">Pick your {{ $isRoom ? 'room' : 'cottage' }}</h2>
         </div>
         <div class="lp-list-meta">
+            <form method="GET" action="{{ url()->current() }}" style="display:inline-flex;align-items:center;gap:6px;">
+                <label for="lpGuestsFilter" class="sr-only">Guests</label>
+                <input type="number" id="lpGuestsFilter" name="guests" min="1" max="50" value="{{ request('guests') }}"
+                    placeholder="Guests (people)"
+                    style="width:140px;padding:9px 12px;border-radius:10px;border:1px solid #cbd5e1;font-size:13px;background:#fff;color:#0f172a;">
+                <button type="submit" class="lp-btn lp-btn-outline" style="padding:9px 14px;font-size:13px;">
+                    <i class="bi bi-search"></i> Filter
+                </button>
+                @if(request()->filled('guests'))
+                    <a href="{{ url()->current() }}" class="lp-btn lp-btn-outline" style="padding:9px 12px;font-size:12px;">Reset</a>
+                @endif
+            </form>
             <div class="lp-style-pick" data-kind="{{ $isRoom ? 'room' : 'cottage' }}">
                 <button type="button" class="lp-style-trigger" aria-expanded="false" aria-haspopup="listbox">
                     <span class="lp-style-label">All {{ $isRoom ? 'rooms' : 'cottages' }}</span>
@@ -42,7 +54,7 @@
     </div>
 
     @if($units->isEmpty())
-        <div class="lp-slider-empty">{{ $isRoom ? 'Rooms' : 'Cottages' }} will appear here as soon as they are added by the resort.</div>
+        <div class="lp-slider-empty">{{ request()->filled('guests') ? ('No ' . ($isRoom ? 'rooms' : 'cottages') . ' can accommodate ' . (int) request('guests') . ' guests in a single unit. Try a smaller group size or book multiple units.') : (($isRoom ? 'Rooms' : 'Cottages') . ' will appear here as soon as they are added by the resort.') }}</div>
     @else
         <div class="lp-unit-grid">
             @foreach($units as $unit)

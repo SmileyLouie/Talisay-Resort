@@ -103,11 +103,13 @@ class Payment extends Model
     public function guestReference(): ?string
     {
         $reference = trim((string) $this->transaction_id);
-        if ($reference === '' || preg_match('/^(TXN|CASH|MNL)-/', $reference)) {
-            return null;
+        if ($reference !== '' && ! preg_match('/^(TXN|CASH|MNL)-/', $reference)) {
+            return $reference;
         }
 
-        return $reference;
+        $metaRef = trim((string) ($this->metadata['guest_reference'] ?? ''));
+
+        return $metaRef !== '' ? $metaRef : null;
     }
 
     public function proofUrl(): ?string
@@ -158,8 +160,21 @@ class Payment extends Model
     public function groupPayments()
     {
         $ids = array_map('intval', (array) ($this->metadata['group_payment_ids'] ?? []));
+        if ($ids !== []) {
+            return static::with('booking')->whereIn('id', $ids)->orderBy('id')->get();
+        }
 
-        return $ids === [] ? collect() : static::with('booking')->whereIn('id', $ids)->orderBy('id')->get();
+        if ($this->booking && $this->booking->group_reference_no && $this->booking->isGroupLead()) {
+            $siblingBookingIds = Booking::where('group_reference_no', $this->booking->group_reference_no)
+                ->whereKeyNot($this->booking_id)
+                ->pluck('id')
+                ->all();
+            if ($siblingBookingIds !== []) {
+                return static::with('booking')->whereIn('booking_id', $siblingBookingIds)->orderBy('id')->get();
+            }
+        }
+
+        return collect();
     }
 
     /** The payment that collects the money for this one, when it was booked together with others. */
@@ -179,6 +194,102 @@ class Payment extends Model
         }
 
         return $this;
+    }
+
+    /**
+     * Exclude secondary sibling payments of a multi-unit group so /payments lists
+     * ONE unified payment row per multi-room/cottage booking.
+     */
+    public function scopeLeadOnly($query)
+    {
+        return $query
+            ->where(function ($q) {
+                $q->whereNull('metadata')
+                  ->orWhere('metadata', 'not like', '%"paid_with":%');
+            })
+            ->whereHas('booking', fn ($bq) => $bq->leadOnly());
+    }
+
+    /** Combined verified money collected across lead + sibling payments in a multi-unit group. */
+    public function groupAmountCollected(): float
+    {
+        $payer = $this->leadPayment() ?? $this;
+        $leadCancelled = $payer->booking && $payer->booking->status === Booking::STATUS_CANCELLED;
+        $total = $payer->amountCollected();
+        foreach ($payer->groupPayments() as $other) {
+            if ($other->booking && ($leadCancelled || $other->booking->status !== Booking::STATUS_CANCELLED)) {
+                $total += $other->amountCollected();
+            }
+        }
+
+        return round($total, 2);
+    }
+
+    /** Combined money already refunded across lead + sibling payments in a multi-unit group. */
+    public function groupAmountRefunded(): float
+    {
+        $payer = $this->leadPayment() ?? $this;
+        $total = $payer->amountRefunded();
+        foreach ($payer->groupPayments() as $other) {
+            $total += $other->amountRefunded();
+        }
+
+        return round($total, 2);
+    }
+
+    /** Combined remaining refundable balance across lead + sibling payments. */
+    public function groupRefundableBalance(): float
+    {
+        return max(0.0, round($this->groupAmountCollected() - $this->groupAmountRefunded(), 2));
+    }
+
+    /** Combined suggested refund amount across lead + sibling payments. */
+    public function groupSuggestedRefund(): float
+    {
+        $payer = $this->leadPayment() ?? $this;
+        $siblings = $payer->groupPayments();
+        if ($siblings->isEmpty()) {
+            return $payer->suggestedRefund();
+        }
+
+        $state = $payer->refundState();
+        if ($state === 'due') {
+            $metaDue = round((float) ($payer->metadata['group_refund_amount'] ?? 0), 2);
+            if ($metaDue > 0) {
+                return min($metaDue, $payer->groupRefundableBalance());
+            }
+            $sumDue = round((float) ($payer->metadata['refund_amount'] ?? 0), 2);
+            foreach ($siblings as $other) {
+                $sumDue += round((float) ($other->metadata['refund_amount'] ?? 0), 2);
+            }
+            return min(round($sumDue, 2), $payer->groupRefundableBalance());
+        }
+
+        if ($state === 'available') {
+            return $payer->groupRefundableBalance();
+        }
+
+        return 0.0;
+    }
+
+    /** Combined stay total across all units in this payment's booking group. */
+    public function groupStayTotal(): float
+    {
+        if (! $this->booking) {
+            return round((float) $this->amount, 2);
+        }
+
+        return $this->booking->groupTotalAmount();
+    }
+
+    /** Combined remaining balance due across all units in this payment's booking group. */
+    public function groupBalanceDue(): float
+    {
+        if (! $this->booking) {
+            return 0.0;
+        }
+
+        return $this->booking->groupBalanceDue();
     }
 
     /** The amount the guest is charged now: this payment plus the open payments booked with it. */
@@ -322,6 +433,13 @@ class Payment extends Model
             return $policyDue > 0 ? 'due' : 'available';
         }
 
+        if (in_array($this->status, ['success', 'refunded'], true)) {
+            $overpaidDue = round((float) ($this->metadata['refund_amount'] ?? 0), 2);
+            if ($overpaidDue > 0 && in_array($this->metadata['refund_reason'] ?? null, ['downgrade_auto', 'room_downgrade', 'stay_change_overpayment'], true)) {
+                return 'due';
+            }
+        }
+
         return null;
     }
 
@@ -406,5 +524,18 @@ class Payment extends Model
             ->sum(fn (self $payment) => (float) ($payment->metadata['refund_amount'] ?? 0));
 
         return round($full + $partial, 2);
+    }
+
+    /** Human-readable payment method name (e.g. "Cash", "GCash", "Credit/Debit Card"). */
+    public function gatewayLabel(): string
+    {
+        $code = strtolower(trim((string) ($this->gateway ?: $this->payment_channel ?: '')));
+        if ($code === '') {
+            return '—';
+        }
+
+        $labels = PaymentMethod::labels();
+
+        return $labels[$code] ?? \Illuminate\Support\Str::headline($code);
     }
 }

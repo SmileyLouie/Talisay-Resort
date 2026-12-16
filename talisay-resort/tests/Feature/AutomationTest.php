@@ -114,6 +114,7 @@ class AutomationTest extends TestCase
 
     public function test_unpaid_no_show_is_cancelled_but_paid_guest_only_raises_an_alert(): void
     {
+        Carbon::setTestNow('2026-11-30 09:00');
         $unpaid = $this->booking(['check_in_date' => '2026-12-01', 'booking_date' => '2026-12-01', 'check_out_date' => '2026-12-02'], ['gateway' => 'cash', 'payment_channel' => 'cash', 'is_cash_on_arrival' => true]);
         $paid = $this->booking(['check_in_date' => '2026-12-01', 'booking_date' => '2026-12-01', 'check_out_date' => '2026-12-02', 'status' => 'paid'], ['status' => 'success']);
 
@@ -122,13 +123,13 @@ class AutomationTest extends TestCase
         $this->assertSame('pending', $unpaid->fresh()->status);
 
         Carbon::setTestNow('2026-12-01 15:05');
-        $this->assertSame(1, $this->automation()->handleNoShows());
-        $this->assertSame('cancelled', $unpaid->fresh()->status);
-        $this->assertSame('paid', $paid->fresh()->status);
-        $this->assertSame(1, NotificationModel::where('user_id', $this->admin->id)->where('title', 'Guest Has Not Checked In')->count());
+        $this->assertSame(2, $this->automation()->handleNoShows());
+        $this->assertSame('no_show', $unpaid->fresh()->status);
+        $this->assertSame('no_show', $paid->fresh()->status);
+        $this->assertSame(2, NotificationModel::where('user_id', $this->admin->id)->where('title', 'Booking Marked as No-Show')->count());
 
         $this->automation()->handleNoShows();
-        $this->assertSame(1, NotificationModel::where('user_id', $this->admin->id)->where('title', 'Guest Has Not Checked In')->count());
+        $this->assertSame(2, NotificationModel::where('user_id', $this->admin->id)->where('title', 'Booking Marked as No-Show')->count());
     }
 
     public function test_same_day_booking_made_after_check_in_time_gets_the_full_grace_period(): void
@@ -142,7 +143,7 @@ class AutomationTest extends TestCase
 
         Carbon::setTestNow('2026-12-01 18:40');
         $this->assertSame(1, $this->automation()->handleNoShows());
-        $this->assertSame('cancelled', $late->fresh()->status);
+        $this->assertSame('no_show', $late->fresh()->status);
     }
 
     public function test_stay_is_checked_out_then_completed_automatically(): void

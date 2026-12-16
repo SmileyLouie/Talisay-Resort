@@ -28,11 +28,11 @@ class RefundEligibilityService
     {
         $payment->loadMissing('booking');
 
-        $collected = $payment->amountCollected();
-        $refunded = $payment->amountRefunded();
-        $refundable = $payment->refundableBalance();
+        $collected = $payment->groupAmountCollected();
+        $refunded = $payment->groupAmountRefunded();
+        $refundable = $payment->groupRefundableBalance();
         $state = $payment->refundState();
-        $suggested = $payment->suggestedRefund();
+        $suggested = $payment->groupSuggestedRefund();
 
         $base = [
             'eligible' => false,
@@ -103,10 +103,10 @@ class RefundEligibilityService
 
     public function displayStatus(Payment $payment): string
     {
-        if ($payment->refundSent()) {
-            $collected = $payment->amountCollected();
-            $refunded = $payment->amountRefunded();
-            if ($collected > 0 && $refunded > 0 && $refunded < $collected) {
+        $collected = $payment->groupAmountCollected();
+        $refunded = $payment->groupAmountRefunded();
+        if ($payment->refundSent() || $refunded > 0) {
+            if ($collected > 0 && $refunded > 0 && $refunded < $collected - 0.01) {
                 return 'Partially Refunded';
             }
 
@@ -114,8 +114,8 @@ class RefundEligibilityService
         }
 
         return match ($payment->status) {
-            'pending' => $payment->amountCollected() > 0 ? 'Partially Paid' : 'Pending',
-            'success' => $payment->booking && $payment->booking->balanceDue() > 0 ? 'Partially Paid' : 'Paid',
+            'pending' => $collected > 0 ? 'Partially Paid' : 'Pending',
+            'success' => $payment->booking && $payment->booking->groupBalanceDue() > 0 ? 'Partially Paid' : 'Paid',
             'failed' => 'Failed',
             'refunded' => 'Refunded',
             default => ucfirst((string) $payment->status),

@@ -559,6 +559,7 @@ class BookingController extends Controller
     public function storeExtension(Request $request, Booking $booking)
     {
         Gate::authorize('extend', $booking);
+        $maxDateLabel = \App\Support\BookingRules::maxBookingDateDisplay();
 
         $data = $request->validate([
             'new_check_out' => 'required|date',

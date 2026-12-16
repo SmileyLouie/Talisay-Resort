@@ -15,6 +15,9 @@
         'replies'    => ['Chat replies', 'bi-chat-left-text'],
         'exclusive'  => ['Exclusive booking', 'bi-gem'],
         'roles'      => ['Staff Roles', 'bi-person-badge'],
+        'policies'    => ['Cancellation & Reschedule', 'bi-calendar-x'],
+        'downpayment' => ['Downpayment Policy', 'bi-wallet2'],
+        'terms'       => ['Terms & Conditions', 'bi-file-text'],
     ];
     $copy = [
         'variants'   => 'Add a style for rooms only, cottages only, or both.',
@@ -131,6 +134,12 @@
             @include('maintenance.vat')
         @elseif($section === 'roles')
             @include('maintenance.roles')
+        @elseif($section === 'policies')
+            @include('maintenance.policies')
+        @elseif($section === 'downpayment')
+            @include('maintenance.downpayment')
+        @elseif($section === 'terms')
+            @include('maintenance.terms')
         @elseif($section === 'exclusive')
             @php
                 $occasionLines = collect(preg_split('/\r\n|\r|\n/', (string) ($exclusiveOccasions ?? '')))
@@ -406,8 +415,8 @@
         @else
             <div class="res-head" style="margin-bottom: 1rem;">
                 <div>
-                    <h1 class="fm-title mb-1">{{ $lists[$section][0] }}</h1>
-                    <p class="fm-lead mb-0">{{ $copy[$section] }}</p>
+                    <h1 class="fm-title mb-1">{{ $lists[$section][0] ?? \Illuminate\Support\Str::headline((string) $section) }}</h1>
+                    <p class="fm-lead mb-0">{{ $copy[$section] ?? '' }}</p>
                 </div>
                 @if(in_array($section, ['variants', 'amenities', 'discounts'], true))
                 <div class="res-head-actions">
@@ -632,3 +641,108 @@
     </div>
 </div>
 @endsection
+
+@push('scripts')
+<script>
+(function () {
+    const csrfToken = () => document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+    function showVerMsg(wrap, msg) {
+        const el = wrap?.querySelector('[data-ver-msg]');
+        if (!el) return;
+        if (!msg) { el.textContent = ''; el.classList.add('hidden'); return; }
+        el.textContent = msg;
+        el.classList.remove('hidden');
+    }
+
+    function buildVerRow(record) {
+        const div = document.createElement('div');
+        div.className = 'flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5';
+        div.setAttribute('data-ver-row', String(record.id));
+        const safeName = String(record.name || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        div.innerHTML =
+            `<label class="flex items-center gap-2 text-xs font-medium text-slate-700 mb-0 cursor-pointer flex-1 min-w-0">` +
+            `<input type="checkbox" name="required_verification_ids[]" value="${record.id}" checked onchange="if(this.checked){ var req=this.closest('[data-ver-maint]').querySelector('input[type=checkbox][name=requires_id]'); if(req) req.checked=true; }">` +
+            `<span class="truncate" data-ver-name>${safeName}</span></label>` +
+            `<div class="flex items-center gap-1.5 shrink-0">` +
+            `<button type="button" class="text-[11px] font-semibold text-sky-600 hover:underline border-0 bg-transparent p-0" onclick="editVerificationType(${record.id}, this)">Edit</button>` +
+            `<button type="button" class="text-[11px] font-semibold text-rose-600 hover:underline border-0 bg-transparent p-0" onclick="deleteVerificationType(${record.id}, this)">Remove</button>` +
+            `</div>`;
+        return div;
+    }
+
+    window.addVerificationType = async function (btn) {
+        const wrap = btn.closest('[data-ver-maint]');
+        const input = wrap?.querySelector('[data-ver-new-input]');
+        const name = (input?.value || '').trim();
+        if (name.length < 2) { showVerMsg(wrap, 'Enter at least 2 characters for the verification document name.'); return; }
+        showVerMsg(wrap, '');
+        btn.disabled = true;
+        try {
+            const res = await fetch('/file-maintenance/verification-types', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken() },
+                body: JSON.stringify({ name: name, is_active: 1 })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.record) throw new Error(data.message || 'Could not add verification document.');
+            document.querySelectorAll('[data-ver-items]').forEach(list => {
+                const row = buildVerRow(data.record);
+                if (list !== wrap.querySelector('[data-ver-items]')) {
+                    const cb = row.querySelector('input[type="checkbox"]');
+                    if (cb) cb.checked = false;
+                }
+                list.appendChild(row);
+            });
+            const req = wrap.querySelector('input[type="checkbox"][name="requires_id"]');
+            if (req) req.checked = true;
+            if (input) input.value = '';
+        } catch (err) {
+            showVerMsg(wrap, err.message || 'Failed to add verification document.');
+        } finally {
+            btn.disabled = false;
+        }
+    };
+
+    window.editVerificationType = async function (id, btn) {
+        const row = btn.closest('[data-ver-row]');
+        const wrap = btn.closest('[data-ver-maint]');
+        const nameEl = row?.querySelector('[data-ver-name]');
+        const current = nameEl ? nameEl.textContent.trim() : '';
+        const updated = window.prompt('Edit verification document / valid ID name:', current);
+        if (updated === null || updated.trim() === '' || updated.trim() === current) return;
+        showVerMsg(wrap, '');
+        try {
+            const res = await fetch('/file-maintenance/verification-types/' + encodeURIComponent(id), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken() },
+                body: JSON.stringify({ name: updated.trim(), is_active: 1 })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.message || 'Could not update verification document.');
+            document.querySelectorAll(`[data-ver-row="${id}"] [data-ver-name]`).forEach(el => {
+                el.textContent = data.record?.name || updated.trim();
+            });
+        } catch (err) {
+            showVerMsg(wrap, err.message || 'Failed to update verification document.');
+        }
+    };
+
+    window.deleteVerificationType = async function (id, btn) {
+        if (!window.confirm('Remove this verification document option?')) return;
+        const wrap = btn.closest('[data-ver-maint]');
+        showVerMsg(wrap, '');
+        try {
+            const res = await fetch('/file-maintenance/verification-types/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken() }
+            });
+            if (!res.ok) throw new Error('Could not remove verification document.');
+            document.querySelectorAll(`[data-ver-row="${id}"]`).forEach(el => el.remove());
+        } catch (err) {
+            showVerMsg(wrap, err.message || 'Failed to remove verification document.');
+        }
+    };
+})();
+</script>
+@endpush

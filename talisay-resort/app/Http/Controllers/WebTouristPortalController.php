@@ -316,6 +316,10 @@ class WebTouristPortalController extends WebControllers
         }
 
         $discountVerification = $this->validateAndStoreDiscountVerification($request);
+        [$guestManifest, $manifestDiscountOverlay] = $this->extractGuestManifest($request, $discountVerification);
+        if ($manifestDiscountOverlay !== []) {
+            $discountVerification = array_merge($discountVerification, $manifestDiscountOverlay);
+        }
 
         $ids = array_map('intval', $request->input('units') ?: [$request->accommodation_unit_id]);
         $found = AccommodationUnit::whereIn('id', $ids)->get()->keyBy('id');
@@ -336,13 +340,15 @@ class WebTouristPortalController extends WebControllers
                 'special_requests' => $request->special_requests,
                 'activity_ids'     => $request->input('activity_ids', []),
                 'activity_people'  => $request->input('activity_people', []),
-                'payment_method'   => $request->payment_method,
-                'payment_plan'     => $request->input('payment_plan', 'full'),
-                'discount_id'      => $request->input('discount_id') ?: null,
+                'payment_method'            => $request->payment_method,
+                'payment_plan'              => $request->input('payment_plan', 'full'),
+                'custom_downpayment_amount' => $request->filled('custom_downpayment_amount') ? (float) $request->input('custom_downpayment_amount') : null,
+                'discount_id'               => $discountVerification['discount_id'] ?? ($request->input('discount_id') ?: null),
                 'discount_code'    => $request->input('discount_code') ?: null,
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
                 'card_last_four'   => PaymentMethod::isCard($request->payment_method) ? $request->card_last_four : null,
                 'booking_source'   => 'online',
+                'guest_manifest'   => $guestManifest,
             ] + $discountVerification);
         } catch (BookingConflictException $e) {
             return back()->with('error', $e->getMessage())->withInput();
@@ -350,7 +356,7 @@ class WebTouristPortalController extends WebControllers
 
         $booking = $group[0];
         $names = implode(', ', array_map(fn ($made) => $made->accommodationUnit->unit_number, $group));
-        $refs = implode(', ', array_map(fn ($made) => $made->reference_no, $group));
+        $refs = $booking->displayReference();
 
         $this->attachOnlineProof($request, $booking);
 
@@ -418,9 +424,11 @@ class WebTouristPortalController extends WebControllers
             ? ' This is a ' . (int) ($meta['down_payment_percent'] ?? 50) . "% down payment of ₱{$due}. The remaining ₱{$balance} is due at the resort."
             : " The amount due now is ₱{$due}.";
         $hasProof = $request->hasFile('proof_image') || trim((string) $request->input('reference_number')) !== '';
-        $cardSettled = PaymentMethod::isCard($request->payment_method) && $booking->payment->status === 'success';
+        $cardSettled = PaymentMethod::isCard($request->payment_method)
+            && ($booking->payment->status === 'success' || ! empty($meta['card_settlement']));
         $msg = match (true) {
-            $cardSettled => "{$made} created for {$names}. Card payment of ₱{$due} was automatically credited to the Admin Card (Ref: {$booking->payment->transaction_id}).",
+            $cardSettled && $booking->payment->status === 'success' => "{$made} created for {$names}. Card payment of ₱{$due} was automatically credited to the Admin Card (Ref: {$booking->payment->transaction_id}).",
+            $cardSettled => "{$made} created for {$names}. Card payment of ₱{$due} was submitted and is waiting for Admin/Staff approval (Ref: {$booking->payment->transaction_id}).",
             PaymentMethod::needsProof($request->payment_method) => ($request->input('gcash_method') === 'qr'
                 ? "{$made} created for {$names}. The payment QR is fixed at ₱{$due}."
                 : ($hasProof
@@ -1162,8 +1170,25 @@ class WebTouristPortalController extends WebControllers
             return back()->with('error', $check['reason'] ?? 'This reservation can no longer be cancelled.');
         }
 
+        $payoutData = $request->validate([
+            'refund_method'         => 'nullable|in:gcash,gotyme,bank,cash,resort_credit',
+            'recipient_name'        => 'nullable|string|max:120',
+            'recipient_account'     => 'nullable|string|max:120',
+            'request_force_majeure' => 'nullable|boolean',
+        ]);
+
         try {
-            $booking = $this->bookings->cancel($booking, $request->input('cancellation_reason'), 'booking_cancelled_by_tourist');
+            $booking = $this->bookings->cancel(
+                $booking,
+                $request->input('cancellation_reason'),
+                'booking_cancelled_by_tourist',
+                [
+                    'refund_method'         => $payoutData['refund_method'] ?? null,
+                    'recipient_name'        => $payoutData['recipient_name'] ?? null,
+                    'recipient_account'     => $payoutData['recipient_account'] ?? null,
+                    'request_force_majeure' => $request->boolean('request_force_majeure'),
+                ]
+            );
         } catch (InvalidBookingTransitionException $e) {
             return back()->with('error', $e->getMessage());
         }
@@ -1233,9 +1258,10 @@ class WebTouristPortalController extends WebControllers
                 'guests_count'     => $request->guests_count,
                 'user_id'          => $user->id,
                 'special_requests' => $this->occasionNote($request),
-                'payment_method'   => $request->payment_method,
-                'payment_plan'     => $request->input('payment_plan', 'full'),
-                'discount_id'      => $request->input('discount_id') ?: null,
+                'payment_method'            => $request->payment_method,
+                'payment_plan'              => $request->input('payment_plan', 'full'),
+                'custom_downpayment_amount' => $request->filled('custom_downpayment_amount') ? (float) $request->input('custom_downpayment_amount') : null,
+                'discount_id'               => $request->input('discount_id') ?: null,
                 'discount_code'    => $request->input('discount_code') ?: null,
                 'gcash_method'     => $request->input('gcash_method', 'receipt'),
                 'card_last_four'   => PaymentMethod::isCard($request->payment_method) ? $request->card_last_four : null,
@@ -1464,10 +1490,27 @@ class WebTouristPortalController extends WebControllers
             return [];
         }
 
+        $eligibleCount = max(1, (int) $request->input('eligible_discount_guests', 1));
+
         $validated = $request->validate([
-            'discount_holder_name' => 'required|string|min:2|max:120',
-            'discount_id_number'   => 'required|string|min:2|max:80',
-            'discount_proof_image' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
+            'discount_holder_name'           => 'required|string|min:2|max:120',
+            'discount_id_number'             => 'required|string|min:2|max:80',
+            'discount_proof_image'           => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
+            'eligible_discount_guests'       => 'nullable|integer|min:1|max:50',
+            'discount_extra_holders'         => 'nullable|array',
+            'discount_extra_holders.*'       => 'nullable|string|min:2|max:120',
+            'discount_extra_id_numbers'      => 'nullable|array',
+            'discount_extra_id_numbers.*'    => 'nullable|string|min:2|max:80',
+            'discount_extra_proof_images'    => 'nullable|array',
+            'discount_extra_proof_images.*'  => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
+            'discount_claim_ids'             => 'nullable|array',
+            'discount_claim_ids.*'           => 'nullable|integer|exists:discounts,id',
+            'discount_claim_holders'         => 'nullable|array',
+            'discount_claim_holders.*'       => 'nullable|string|min:2|max:120',
+            'discount_claim_numbers'         => 'nullable|array',
+            'discount_claim_numbers.*'       => 'nullable|string|min:2|max:80',
+            'discount_claim_proofs'          => 'nullable|array',
+            'discount_claim_proofs.*'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
         ], [
             'discount_holder_name.required' => "Enter the ID holder's full name to apply {$discount->name}.",
             'discount_id_number.required'   => "Enter the valid ID number to apply {$discount->name}.",
@@ -1477,12 +1520,242 @@ class WebTouristPortalController extends WebControllers
 
         $path = $request->file('discount_proof_image')->store('discount-proofs', 'public');
 
-        return [
+        $extraIds = [];
+        $extraHolders = (array) $request->input('discount_extra_holders', []);
+        $extraNums = (array) $request->input('discount_extra_id_numbers', []);
+        $extraFiles = (array) $request->file('discount_extra_proof_images', []);
+        $neededExtras = max(0, $eligibleCount - 1);
+        for ($idx = 0; $idx < $neededExtras; $idx++) {
+            $h = trim((string) ($extraHolders[$idx] ?? ''));
+            $n = trim((string) ($extraNums[$idx] ?? ''));
+            $f = $extraFiles[$idx] ?? null;
+            if ($h !== '' && $n !== '' && $f) {
+                $extraIds[] = [
+                    'holder_name' => $h,
+                    'id_number'   => $n,
+                    'proof_path'  => $f->store('discount-proofs', 'public'),
+                ];
+            }
+        }
+
+        // Mixed guest discount claims (e.g., Grandma Senior Citizen + 2 Students in the same booking)
+        $mixedDiscIds = (array) $request->input('discount_claim_ids', []);
+        $mixedHolders = (array) $request->input('discount_claim_holders', []);
+        $mixedNumbers = (array) $request->input('discount_claim_numbers', []);
+        $mixedProofs = (array) $request->file('discount_claim_proofs', []);
+        $mixedClaims = [];
+        $seenIdNumbers = [strtoupper(trim($validated['discount_id_number'])) => true];
+
+        foreach ($mixedDiscIds as $mIdx => $mDiscId) {
+            $mDiscId = (int) $mDiscId;
+            $mHolder = trim((string) ($mixedHolders[$mIdx] ?? ''));
+            $mNum = trim((string) ($mixedNumbers[$mIdx] ?? ''));
+            $mFile = $mixedProofs[$mIdx] ?? null;
+            if ($mDiscId <= 0 || $mHolder === '' || $mNum === '' || ! $mFile) {
+                continue;
+            }
+            $normNum = strtoupper($mNum);
+            if (isset($seenIdNumbers[$normNum])) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'discount_claim_numbers' => "Duplicate ID number ({$mNum}). Each guest may only claim one discount.",
+                ]);
+            }
+            $seenIdNumbers[$normNum] = true;
+            $mixedClaims[] = [
+                'discount_id' => $mDiscId,
+                'holder_name' => $mHolder,
+                'id_number'   => $mNum,
+                'proof_path'  => $mFile->store('discount-proofs', 'public'),
+            ];
+        }
+
+        $result = [
             'discount_holder_name'         => trim($validated['discount_holder_name']),
             'discount_id_number'           => trim($validated['discount_id_number']),
             'discount_proof_path'          => $path,
             'discount_verification_status' => 'pending',
+            'eligible_discount_guests'     => max(1, 1 + count($extraIds) + count($mixedClaims)),
+            'discount_additional_ids'      => $extraIds,
         ];
+
+        if ($mixedClaims !== []) {
+            $allClaims = [[
+                'discount_id' => $discount->id,
+                'holder_name' => trim($validated['discount_holder_name']),
+                'id_number'   => trim($validated['discount_id_number']),
+                'proof_path'  => $path,
+            ]];
+            foreach ($extraIds as $ex) {
+                $allClaims[] = [
+                    'discount_id' => $discount->id,
+                    'holder_name' => $ex['holder_name'],
+                    'id_number'   => $ex['id_number'],
+                    'proof_path'  => $ex['proof_path'],
+                ];
+            }
+            foreach ($mixedClaims as $mc) {
+                $allClaims[] = $mc;
+            }
+            $result['discount_claims'] = $allClaims;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Parse optional per-guest manifest rows (guests[*]) from the booking form.
+     * Any blank companion row is safely skipped; any row claiming an ID-required discount
+     * is validated (age >= 60 for Senior, non-duplicate ID number, uploaded ID photo) and merged into discount_claims.
+     *
+     * @return array{0: list<array<string, mixed>>, 1: array<string, mixed>}
+     */
+    private function extractGuestManifest(Request $request, array $existingDiscountVerification = []): array
+    {
+        $rawGuests = $request->input('guests', []);
+        if (! is_array($rawGuests) || $rawGuests === []) {
+            return [[], []];
+        }
+
+        $request->validate([
+            'guests'                => 'nullable|array|max:100',
+            'guests.*.first_name'   => 'nullable|string|max:80',
+            'guests.*.middle_name'  => 'nullable|string|max:80',
+            'guests.*.last_name'    => 'nullable|string|max:80',
+            'guests.*.age'          => 'nullable|integer|min:0|max:120',
+            'guests.*.discount_id'  => 'nullable|integer|exists:discounts,id',
+            'guests.*.id_number'    => 'nullable|string|max:80',
+            'guests.*.proof_image'  => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
+        ]);
+
+        $manifest = [];
+        $rosterClaims = [];
+        $seenIdNumbers = [];
+        if (! empty($existingDiscountVerification['discount_id_number'])) {
+            $seenIdNumbers[strtoupper(trim((string) $existingDiscountVerification['discount_id_number']))] = true;
+        }
+        foreach ((array) ($existingDiscountVerification['discount_claims'] ?? []) as $ec) {
+            if (! empty($ec['id_number'])) {
+                $seenIdNumbers[strtoupper(trim((string) $ec['id_number']))] = true;
+            }
+        }
+
+        $guestNumber = 0;
+        foreach ($rawGuests as $idx => $gRow) {
+            if (! is_array($gRow)) {
+                continue;
+            }
+            $first = trim((string) ($gRow['first_name'] ?? ''));
+            $middle = trim((string) ($gRow['middle_name'] ?? ''));
+            $last = trim((string) ($gRow['last_name'] ?? ''));
+            $ageRaw = $gRow['age'] ?? null;
+            $age = ($ageRaw !== null && $ageRaw !== '') ? (int) $ageRaw : null;
+            $discId = ! empty($gRow['discount_id']) ? (int) $gRow['discount_id'] : null;
+            $idNum = trim((string) ($gRow['id_number'] ?? ''));
+            $proofFile = $request->file("guests.{$idx}.proof_image");
+
+            // Skip completely empty optional companion rows
+            if ($first === '' && $last === '' && $discId === null) {
+                continue;
+            }
+
+            $guestNumber++;
+            $displayIdx = $guestNumber;
+            $category = \App\Models\BookingGuest::categoryForAge($age);
+
+            $claimPayload = null;
+            if ($discId && \App\Models\Discount::ready()) {
+                $discModel = \App\Models\Discount::find($discId);
+                if ($discModel && $discModel->isCurrentlyValid()) {
+                    if ($category === \App\Models\BookingGuest::CATEGORY_INFANT_FREE) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            "guests.{$idx}.discount_id" => "Guest #{$displayIdx} is aged 2 or below (already free of charge) and does not need a discount.",
+                        ]);
+                    }
+                    if (str_contains(strtolower($discModel->name), 'senior') && $age !== null && $age < 60) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            "guests.{$idx}.age" => "Guest #{$displayIdx}: Senior Citizen discount requires age 60 or above.",
+                        ]);
+                    }
+                    if ($discModel->requires_id) {
+                        if ($first === '' || $last === '') {
+                            throw \Illuminate\Validation\ValidationException::withMessages([
+                                "guests.{$idx}.first_name" => "Guest #{$displayIdx}: Enter first and last name to claim {$discModel->name}.",
+                            ]);
+                        }
+                        if ($idNum === '') {
+                            throw \Illuminate\Validation\ValidationException::withMessages([
+                                "guests.{$idx}.id_number" => "Guest #{$displayIdx}: Enter the {$discModel->requiredIdSummary()} number to claim {$discModel->name}.",
+                            ]);
+                        }
+                        if (! $proofFile) {
+                            throw \Illuminate\Validation\ValidationException::withMessages([
+                                "guests.{$idx}.proof_image" => "Guest #{$displayIdx}: Upload a photo of the {$discModel->requiredIdSummary()} to claim {$discModel->name}.",
+                            ]);
+                        }
+                        $normNum = strtoupper($idNum);
+                        if (isset($seenIdNumbers[$normNum])) {
+                            throw \Illuminate\Validation\ValidationException::withMessages([
+                                "guests.{$idx}.id_number" => "Guest #{$displayIdx}: Duplicate ID number ({$idNum}). Each guest may only claim one discount.",
+                            ]);
+                        }
+                        $seenIdNumbers[$normNum] = true;
+                        $proofPath = $proofFile->store('discount-proofs', 'public');
+                        $fullName = trim(collect([$first, $middle, $last])->filter()->implode(' '));
+                        $claimPayload = [
+                            'discount_id' => $discModel->id,
+                            'holder_name' => $fullName,
+                            'id_number'   => $idNum,
+                            'proof_path'  => $proofPath,
+                            'guest_index' => $displayIdx,
+                        ];
+                        $rosterClaims[] = $claimPayload;
+                    }
+                } else {
+                    $discId = null;
+                }
+            }
+
+            $manifest[] = [
+                'guest_index'    => $displayIdx,
+                'is_primary'     => $displayIdx === 1,
+                'first_name'     => $first !== '' ? $first : 'Guest',
+                'middle_name'    => $middle !== '' ? $middle : null,
+                'last_name'      => $last !== '' ? $last : "#{$displayIdx}",
+                'age'            => $age,
+                'guest_category' => $category,
+                'discount_id'    => $discId,
+                'id_number'      => $idNum !== '' ? $idNum : null,
+            ];
+        }
+
+        $overlay = [];
+        if ($rosterClaims !== []) {
+            $mergedClaims = (array) ($existingDiscountVerification['discount_claims'] ?? []);
+            // If top-level discount already had a single claim without discount_claims array, include it first
+            if ($mergedClaims === [] && ! empty($existingDiscountVerification['discount_proof_path']) && $request->filled('discount_id')) {
+                $mergedClaims[] = [
+                    'discount_id' => (int) $request->input('discount_id'),
+                    'holder_name' => $existingDiscountVerification['discount_holder_name'] ?? 'Guest',
+                    'id_number'   => $existingDiscountVerification['discount_id_number'] ?? 'N/A',
+                    'proof_path'  => $existingDiscountVerification['discount_proof_path'],
+                ];
+            }
+            foreach ($rosterClaims as $rc) {
+                $mergedClaims[] = $rc;
+            }
+            $first = $mergedClaims[0];
+            $overlay = [
+                'discount_id'                  => $first['discount_id'],
+                'discount_holder_name'         => $first['holder_name'],
+                'discount_id_number'           => $first['id_number'],
+                'discount_proof_path'          => $first['proof_path'],
+                'discount_verification_status' => 'pending',
+                'eligible_discount_guests'     => count($mergedClaims),
+                'discount_claims'              => $mergedClaims,
+            ];
+        }
+
+        return [$manifest, $overlay];
     }
 
     private function proofLater(Request $request): bool

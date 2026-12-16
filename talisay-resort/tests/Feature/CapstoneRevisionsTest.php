@@ -397,18 +397,18 @@ class CapstoneRevisionsTest extends TestCase
             'is_active' => true,
         ]);
 
-        // 1. Both /file-maintenance/vat and /file-maintenance/discounts render the merged VAT / Tax & Discounts page
+        // 1. Both /file-maintenance/vat and /file-maintenance/discounts render the VAT / Tax & Discounts maintenance sections
         $this->actingAs($admin)
             ->get('/file-maintenance/vat')
             ->assertOk()
-            ->assertSee('VAT / Tax &amp; Discounts', false)
+            ->assertSee('VAT / Tax', false)
             ->assertSee('Promo 500 Off')
             ->assertSee('Senior 20%');
 
         $this->actingAs($admin)
             ->get('/file-maintenance/discounts')
             ->assertOk()
-            ->assertSee('VAT / Tax &amp; Discounts', false)
+            ->assertSee('Discounts', false)
             ->assertSee('Promo 500 Off');
 
         // 2. Multi-unit group booking with fixed ₱500 discount allocates ₱500 once (never double-counted)

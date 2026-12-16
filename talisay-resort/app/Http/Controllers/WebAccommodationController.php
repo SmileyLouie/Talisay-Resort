@@ -99,6 +99,9 @@ class WebAccommodationController extends WebControllers
             'max_adults'        => 'exclude_if:unit_type,cottage|required|integer|min:1|max:50',
             'max_children'      => 'exclude_if:unit_type,cottage|nullable|integer|min:0|max:50',
             'max_guests'        => 'exclude_unless:unit_type,cottage|required|integer|min:1|max:50',
+            'extra_guests_allowed' => 'nullable|integer|min:0|max:20',
+            'extra_guest_max_age'  => 'nullable|integer|min:0|max:17',
+            'extra_guest_fee'      => 'nullable|numeric|min:0|max:100000',
             'amenities'         => 'nullable|string',
             'description'       => 'nullable|string',
             'price_per_night'   => 'required|numeric|min:0',
@@ -150,6 +153,13 @@ class WebAccommodationController extends WebControllers
             'max_adults'        => $data['max_adults'],
             'max_children'      => (int) ($data['max_children'] ?? 0),
             'max_occupancy'     => $data['max_adults'] + (int) ($data['max_children'] ?? 0),
+            'extra_guests_allowed' => (int) ($data['extra_guests_allowed'] ?? 0),
+            'extra_guest_max_age'  => ((int) ($data['extra_guests_allowed'] ?? 0) > 0 && filled($data['extra_guest_max_age'] ?? null))
+                ? (int) $data['extra_guest_max_age']
+                : null,
+            'extra_guest_fee'      => (int) ($data['extra_guests_allowed'] ?? 0) > 0
+                ? round((float) ($data['extra_guest_fee'] ?? 0), 2)
+                : 0,
             'amenities'         => $amenitiesArray,
             'description'       => $data['description'] ?? null,
             'images'            => $imagePaths,
@@ -180,6 +190,9 @@ class WebAccommodationController extends WebControllers
             'max_adults'        => 'exclude_if:unit_type,cottage|required|integer|min:1|max:50',
             'max_children'      => 'exclude_if:unit_type,cottage|nullable|integer|min:0|max:50',
             'max_guests'        => 'exclude_unless:unit_type,cottage|required|integer|min:1|max:50',
+            'extra_guests_allowed' => 'nullable|integer|min:0|max:20',
+            'extra_guest_max_age'  => 'nullable|integer|min:0|max:17',
+            'extra_guest_fee'      => 'nullable|numeric|min:0|max:100000',
             'amenities'         => 'nullable|string',
             'description'       => 'nullable|string',
             'price_per_night'   => 'required|numeric|min:0',
@@ -250,6 +263,13 @@ class WebAccommodationController extends WebControllers
             'max_adults'        => $data['max_adults'],
             'max_children'      => (int) ($data['max_children'] ?? 0),
             'max_occupancy'     => $data['max_adults'] + (int) ($data['max_children'] ?? 0),
+            'extra_guests_allowed' => (int) ($data['extra_guests_allowed'] ?? 0),
+            'extra_guest_max_age'  => ((int) ($data['extra_guests_allowed'] ?? 0) > 0 && filled($data['extra_guest_max_age'] ?? null))
+                ? (int) $data['extra_guest_max_age']
+                : null,
+            'extra_guest_fee'      => (int) ($data['extra_guests_allowed'] ?? 0) > 0
+                ? round((float) ($data['extra_guest_fee'] ?? 0), 2)
+                : 0,
             'amenities'         => $amenitiesArray,
             'description'       => $data['description'] ?? null,
             'images'            => $imagePaths,

@@ -14,6 +14,7 @@
         'resort'    => ['Resort profile', 'bi-building', 'Property'],
         'property'  => ['Booking rules', 'bi-calendar-check', 'Property'],
         'downpayment' => ['Downpayment policy', 'bi-wallet2', 'Property'],
+        'resort_policies' => ['Stay, House & Privacy Policies', 'bi-shield-check', 'Property'],
         'hours'     => ['Hours & capacity', 'bi-sun', 'Property'],
         'arrivals'  => ['Arrivals', 'bi-box-arrow-in-right', 'Property'],
         'holds'     => ['Holds & selling', 'bi-hourglass', 'Property'],
@@ -175,8 +176,24 @@
                     <div class="fm-row">
                         <label for="dpPercentInput">{{ __('Downpayment percentage') }}<span class="hint">{{ __('Standard resort requirement is 50%. Guests can choose this downpayment or Full Payment.') }}</span></label>
                         <div class="flex items-center gap-2">
-                            <input type="number" id="dpPercentInput" min="1" max="99" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
+                            <input type="number" id="dpPercentInput" min="0" max="100" step="1" name="settings[down_payment_percent]" value="{{ $val('down_payment_percent', '50') }}" class="form-control-clean text-xs" style="max-width: 120px;" required>
                             <span class="text-xs text-slate-400">%</span>
+                        </div>
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Flexible custom amount') }}<span class="hint">{{ __('Allow guests to pay any amount from the minimum % up to 100% full payment.') }}</span></label>
+                        <label class="flex items-center gap-2 text-sm text-slate-600 mb-0">
+                            <input type="hidden" name="settings[down_payment_allow_custom]" value="0">
+                            <input type="checkbox" name="settings[down_payment_allow_custom]" value="1" @checked($on('down_payment_allow_custom', '1'))>
+                            {{ __('Allow custom amount above minimum %') }}
+                        </label>
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Per-category minimum % (optional)') }}<span class="hint">{{ __('Leave blank to inherit the default percentage above.') }}</span></label>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full">
+                            <input type="number" min="0" max="100" step="1" name="settings[down_payment_percent_room]" value="{{ $val('down_payment_percent_room') }}" placeholder="{{ __('Rooms (%)') }}" class="form-control-clean text-xs">
+                            <input type="number" min="0" max="100" step="1" name="settings[down_payment_percent_cottage]" value="{{ $val('down_payment_percent_cottage') }}" placeholder="{{ __('Cottages (%)') }}" class="form-control-clean text-xs">
+                            <input type="number" min="0" max="100" step="1" name="settings[down_payment_percent_exclusive]" value="{{ $val('down_payment_percent_exclusive') }}" placeholder="{{ __('Exclusive (%)') }}" class="form-control-clean text-xs">
                         </div>
                     </div>
                     <div class="fm-row">
@@ -208,6 +225,73 @@
                         @endforeach
                     </ul>
                 </div>
+            @elseif($tab === 'resort_policies')
+                <h1 class="fm-title">{{ __('Stay, House & Data Privacy Policies') }}</h1>
+                <p class="fm-lead">{{ __('Manage late check-out fees, extra person charges, exclusive security deposits, resort house rules, and RA 10173 ID photo retention. Changes sync automatically to Terms & Conditions and booking snapshots.') }}</p>
+
+                <div class="fm-panel">
+                    <div class="fm-row">
+                        <label>{{ __('Late check-out grace period (minutes)') }}<span class="hint">{{ __('Free grace window after 12:00 PM before hourly fees begin.') }}</span></label>
+                        <input type="number" name="settings[late_checkout_grace_minutes]" min="0" max="180" value="{{ $val('late_checkout_grace_minutes', \App\Support\ResortPolicy::lateCheckoutGraceMinutes()) }}" class="form-control-clean text-xs">
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Late check-out hourly fee (₱)') }}<span class="hint">{{ __('Charged per extra hour past the grace period.') }}</span></label>
+                        <input type="number" name="settings[late_checkout_hourly_fee]" step="0.01" min="0" max="100000" value="{{ $val('late_checkout_hourly_fee', \App\Support\ResortPolicy::lateCheckoutHourlyFee()) }}" class="form-control-clean text-xs">
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Full extra night cutoff time') }}<span class="hint">{{ __('Check-outs after this time are billed as a full extra night (24-hour HH:MM).') }}</span></label>
+                        <input type="time" name="settings[late_checkout_full_night_after]" value="{{ $val('late_checkout_full_night_after', \App\Support\ResortPolicy::lateCheckoutFullNightAfter()) }}" class="form-control-clean text-xs">
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Extra person fee (₱ / head)') }}<span class="hint">{{ __('Optional charge per additional guest above standard unit occupancy (0 = none).') }}</span></label>
+                        <input type="number" name="settings[extra_person_fee]" step="0.01" min="0" max="50000" value="{{ $val('extra_person_fee', \App\Support\ResortPolicy::extraPersonFee()) }}" class="form-control-clean text-xs">
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Exclusive full-resort security deposit (₱)') }}<span class="hint">{{ __('Refundable cash deposit collected at check-in for full-resort bookings (0 = none).') }}</span></label>
+                        <input type="number" name="settings[exclusive_security_deposit]" step="0.01" min="0" max="500000" value="{{ $val('exclusive_security_deposit', \App\Support\ResortPolicy::exclusiveSecurityDeposit()) }}" class="form-control-clean text-xs">
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Pets policy') }}<span class="hint">{{ __('Allow or disallow pets on resort grounds.') }}</span></label>
+                        <div class="flex items-center gap-2 text-xs font-medium text-slate-700">
+                            <input type="hidden" name="settings[policy_pets_allowed]" value="0">
+                            <input type="checkbox" name="settings[policy_pets_allowed]" value="1" @checked((string) $val('policy_pets_allowed', \App\Support\ResortPolicy::petsAllowed() ? '1' : '0') === '1')>
+                            <span>{{ __('Pets are allowed (must be leashed and supervised)') }}</span>
+                        </div>
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Outside food & corkage') }}<span class="hint">{{ __('Control whether outside food/drinks are permitted and specify any corkage note.') }}</span></label>
+                        <div class="space-y-2 w-full">
+                            <div class="flex items-center gap-2 text-xs font-medium text-slate-700">
+                                <input type="hidden" name="settings[policy_outside_food_allowed]" value="0">
+                                <input type="checkbox" name="settings[policy_outside_food_allowed]" value="1" @checked((string) $val('policy_outside_food_allowed', \App\Support\ResortPolicy::outsideFoodAllowed() ? '1' : '0') === '1')>
+                                <span>{{ __('Outside food and drinks are allowed') }}</span>
+                            </div>
+                            <input type="text" name="settings[policy_corkage_note]" maxlength="200" value="{{ $val('policy_corkage_note', \App\Support\ResortPolicy::corkageFeeNote()) }}" placeholder="{{ __('Optional corkage note (e.g., No corkage fee, or ₱200 per liquor bottle)') }}" class="form-control-clean text-xs">
+                        </div>
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('Quiet hours') }}<span class="hint">{{ __('Displayed in Resort Policies and Terms & Conditions.') }}</span></label>
+                        <input type="text" name="settings[policy_quiet_hours]" maxlength="80" value="{{ $val('policy_quiet_hours', \App\Support\ResortPolicy::quietHours()) }}" placeholder="10:00 PM – 6:00 AM" class="form-control-clean text-xs">
+                    </div>
+                    <div class="fm-row">
+                        <label>{{ __('RA 10173 ID photo retention (days)') }}<span class="hint">{{ __('Uploaded Senior/PWD/Student ID photos are automatically purged from storage this many days after check-out or cancellation (audit record & masked ID remain).') }}</span></label>
+                        <input type="number" name="settings[id_proof_retention_days]" min="1" max="365" value="{{ $val('id_proof_retention_days', \App\Support\ResortPolicy::idProofRetentionDays()) }}" class="form-control-clean text-xs">
+                    </div>
+                </div>
+
+                <div class="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950">
+                    <div class="flex items-center gap-2 font-bold mb-1.5">
+                        <i class="bi bi-shield-check"></i>
+                        <span>{{ __('Live Policy Summary (synced to Terms & Conditions)') }}</span>
+                    </div>
+                    <ul class="mb-2 pl-4 space-y-1 text-slate-700">
+                        @foreach(\App\Support\ResortPolicy::stayAndPropertyPolicyLines() as $spLine)
+                            <li>{{ $spLine }}</li>
+                        @endforeach
+                    </ul>
+                    <p class="mb-0 text-[11.5px] font-semibold text-emerald-900">{{ \App\Support\ResortPolicy::idPrivacyNotice() }}</p>
+                </div>
+
             @elseif($tab === 'hours')
                 <h1 class="fm-title">{{ __('Hours & capacity') }}</h1>
                 <p class="fm-lead">{{ __('When the resort is open, and how many visitors it takes in a day.') }}</p>

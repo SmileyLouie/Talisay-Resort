@@ -15,8 +15,14 @@
     $proof = $payment->proofUrl();
     $canVerify = auth()->user()->isAdmin() || auth()->user()->hasPermission('payments', 'verify');
     $plan = $meta['payment_plan'] ?? null;
-    $paidAmount = $payment->amountCollected();
-    $refundableBalance = $payment->refundableBalance();
+    $groupSiblings = $booking ? $booking->groupSiblings() : collect();
+    $isMultiGroup = $groupSiblings->count() > 1;
+    $displayRef = $booking ? $booking->displayReference() : 'booking';
+    $groupUnitsLabel = $booking ? $booking->groupUnitsLabel() : '—';
+    $groupVariantsLabel = $booking ? $booking->groupVariantsLabel() : '—';
+    $groupGuestsCount = $booking ? $booking->groupGuestsCount() : 0;
+    $paidAmount = $payment->groupAmountCollected();
+    $refundableBalance = $payment->groupRefundableBalance();
     $refundEligibility = app(\App\Services\RefundEligibilityService::class)->evaluate($payment, null, auth()->user());
     $displayStatus = app(\App\Services\RefundEligibilityService::class)->displayStatus($payment);
     $refundState = $payment->refundState();
@@ -25,9 +31,9 @@
     $balanceParts = $payment->balancePayments();
     $cashParts = $payment->cashCollections();
     $balanceCollected = round(collect($balanceParts)->sum('amount'), 2);
-    $balanceDue = $booking ? $booking->balanceDue() : 0;
+    $balanceDue = $booking ? $booking->groupBalanceDue() : 0;
     $isCash = $payment->isCashStyle();
-    $stayTotal = round((float) (($meta['stay_total'] ?? null) ?: ($booking->total_amount ?? $payment->amount)), 2);
+    $stayTotal = $booking ? $booking->groupTotalAmount() : round((float) (($meta['stay_total'] ?? null) ?: $payment->amount), 2);
     $cashRemaining = max(0, round($stayTotal - $paidAmount, 2));
     $canCollectCash = $canVerify && $isCash && $booking && $booking->status !== \App\Models\Booking::STATUS_CANCELLED
         && in_array($payment->status, ['pending', 'success'], true) && $cashRemaining > 0;
@@ -54,8 +60,26 @@
     $initials = collect(preg_split('/\s+/', trim($guestName)))->filter()->take(2)->map(fn ($part) => mb_strtoupper(mb_substr($part, 0, 1)))->implode('');
     $effectiveRemaining = $balanceDue > 0 ? $balanceDue : $cashRemaining;
     $isUnpaidCash = $isCash && $paidAmount <= 0 && $cashRemaining > 0;
-    $coveragePill = $booking ? ($booking->paymentCoverageStatus()['label'] ?? 'Unpaid') : ($paidAmount > 0 ? 'Paid' : 'Unpaid');
-    $timingPill = $booking ? ($booking->paymentTimingStatus()['label'] ?? ($isCash ? 'Pay Later' : 'Pay Now')) : ($isCash ? 'Pay Later' : 'Pay Now');
+    $downPctMeta = (int) ($meta['down_payment_percent'] ?? (\App\Support\BookingRules::downPaymentPercent() ?: 50));
+    if ($stayTotal > 0 && $paidAmount >= $stayTotal - 0.01) {
+        $coveragePill = 'Fully Paid';
+    } elseif ($plan === 'down' || ($paidAmount > 0.01 && $effectiveRemaining > 0.01)) {
+        $pctLive = ($stayTotal > 0 && $paidAmount > 0)
+            ? (int) round(($paidAmount / $stayTotal) * 100)
+            : $downPctMeta;
+        $coveragePill = ($pctLive > 0 ? $pctLive : $downPctMeta) . '% Downpayment';
+    } else {
+        $coveragePill = 'Unpaid';
+    }
+    if ($isCash || ($meta['pay_timing'] ?? '') === 'pay_later' || ($meta['payment_timing'] ?? '') === 'pay_later') {
+        $timingPill = 'Pay Later';
+    } elseif ($plan === 'down' && $effectiveRemaining > 0.01) {
+        $timingPill = 'Pay Later (Balance)';
+    } elseif ($payment->status === 'pending' && ! $payment->proof_path && ! $payment->guestReference()) {
+        $timingPill = 'Pay Later';
+    } else {
+        $timingPill = 'Pay Now';
+    }
 @endphp
 
 <a href="{{ route('payments.index') }}" class="pay-back"><i class="bi bi-arrow-left"></i> Payments</a>
@@ -63,7 +87,10 @@
 <div class="res-head pay-detail-head">
     <div>
         <h1 class="detail-title">
-            Payment for {{ $booking->reference_no ?? 'booking' }}
+            Payment for {{ $displayRef }}
+            @if($isMultiGroup)
+            <span class="res-status" style="background:#e0f2fe;color:#0369a1;">{{ $groupSiblings->count() }} Units</span>
+            @endif
             @if($refundState === 'due')
             <span class="res-status pay-status-pending">Refund due</span>
             @elseif($isUnpaidCash)
@@ -80,7 +107,7 @@
     @include('partials.price-breakdown', [
         'booking' => $booking,
         'amountPaid' => $paidAmount,
-        'amountDue' => (float) $payment->amount,
+        'amountDue' => (float) $payment->chargeAmount(),
         'remainingBalance' => $effectiveRemaining,
         'title' => __('Booking financial breakdown'),
     ])
@@ -89,32 +116,56 @@
 <div class="pay-detail">
     <div class="pay-detail-main">
         <section class="pay-card">
+            @php
+                $downPct = (int) ($meta['down_payment_percent'] ?? 50);
+                $downDueAmt = round((float) $payment->chargeAmount(), 2);
+                $isDownPlan = $plan === 'down' && $downDueAmt > 0 && $downDueAmt < $stayTotal;
+                $checkInBalance = ($isDownPlan && $paidAmount <= 0)
+                    ? max(0.0, round($stayTotal - $downDueAmt, 2))
+                    : $effectiveRemaining;
+            @endphp
             <div class="pay-amount-box">
                 <div class="pay-amount-head">
-                    <span>{{ $isUnpaidCash ? 'Amount collected' : ($plan === 'down' && ! $balanceParts ? 'Down payment' : 'Amount collected') }}</span>
+                    <span>{{ __('Amount collected') }}</span>
                     <div class="pay-pill-row">
                         <span class="pay-pill {{ $effectiveRemaining <= 0 && $paidAmount > 0 ? 'is-good' : ($paidAmount > 0 ? 'is-info' : 'is-warn') }}">{{ $coveragePill }}</span>
                         <span class="pay-pill">{{ $timingPill }}</span>
                     </div>
                 </div>
                 <strong>₱{{ number_format($paidAmount, 2) }}</strong>
-                @if($isCash && $paidAmount <= 0)
+                @if($paidAmount <= 0 && $isDownPlan)
+                    <em>{{ $isCash ? 'Cash on arrival' : 'Pending verification' }} · {{ $downPct }}% downpayment ₱{{ number_format($downDueAmt, 2) }} · Balance at check-in ₱{{ number_format($checkInBalance, 2) }} · Booking total ₱{{ number_format($stayTotal, 2) }}.</em>
+                @elseif($isCash && $paidAmount <= 0)
                     <em>Cash on arrival · payment will be collected at the resort. Booking total ₱{{ number_format($stayTotal, 2) }}.</em>
-                @elseif($isCash && $cashRemaining > 0)
-                    <em>₱{{ number_format($paidAmount, 2) }} collected of ₱{{ number_format($stayTotal, 2) }}. ₱{{ number_format($cashRemaining, 2) }} remaining.</em>
+                @elseif($paidAmount > 0 && $effectiveRemaining > 0)
+                    <em>₱{{ number_format($paidAmount, 2) }} collected of ₱{{ number_format($stayTotal, 2) }} · Balance at check-in ₱{{ number_format($effectiveRemaining, 2) }}.</em>
+                @elseif($paidAmount > 0 && $effectiveRemaining <= 0)
+                    <em>Fully paid · ₱{{ number_format($paidAmount, 2) }} collected of ₱{{ number_format($stayTotal, 2) }}.</em>
                 @elseif($balanceParts)
                     <em>
                         Includes ₱{{ number_format($balanceCollected, 2) }} balance collected
                         {{ \Carbon\Carbon::parse(end($balanceParts)['at'])->timezone(config('app.timezone'))->format('m/d/Y') }}.
                         {{ $balanceDue > 0 ? '₱'.number_format($balanceDue, 2).' is still owed.' : 'The stay is fully paid.' }}
                     </em>
-                @elseif($plan === 'down')
-                    <em>{{ (int) ($meta['down_payment_percent'] ?? 50) }}% down payment. Balance of ₱{{ number_format((float) ($meta['balance'] ?? 0), 2) }} is paid at the resort.</em>
                 @elseif($plan === 'full')
                     <em>Full payment{{ ($meta['gcash_method'] ?? null) === 'qr' ? ' · guest paid through the GCash QR' : '' }}</em>
                 @elseif(($meta['gcash_method'] ?? null) === 'qr')
                     <em>Guest paid through the GCash QR</em>
                 @endif
+                <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;">
+                    <div>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">Booking total</span>
+                        <span style="font-size:13.5px;font-weight:700;color:#0f172a;">₱{{ number_format($stayTotal, 2) }}</span>
+                    </div>
+                    <div>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">{{ $isDownPlan ? 'Downpayment ('.$downPct.'%)' : 'Amount due' }}</span>
+                        <span style="font-size:13.5px;font-weight:700;color:#0369a1;">₱{{ number_format($isDownPlan ? $downDueAmt : $stayTotal, 2) }}</span>
+                    </div>
+                    <div>
+                        <span style="display:block;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#64748b;">{{ $isDownPlan ? 'Balance at check-in' : 'Remaining' }}</span>
+                        <span style="font-size:13.5px;font-weight:700;color:{{ $checkInBalance > 0 ? '#c2410c' : '#15803d' }};">₱{{ number_format($checkInBalance, 2) }}</span>
+                    </div>
+                </div>
             </div>
 
             <div class="manual-row">
@@ -164,6 +215,17 @@
                 </div>
             </div>
             @endif
+            @if(!empty($meta['cash_tendered']) && is_numeric($meta['cash_tendered']))
+            <div class="manual-row">
+                <label>Cash tendered</label>
+                <div class="detail-value">
+                    <strong>₱{{ number_format((float) $meta['cash_tendered'], 2) }}</strong>
+                    @if(isset($meta['cash_change']) && is_numeric($meta['cash_change']))
+                        <span class="detail-muted ms-1">· Change given: ₱{{ number_format((float) $meta['cash_change'], 2) }}</span>
+                    @endif
+                </div>
+            </div>
+            @endif
             <div class="manual-row">
                 <label>Logged</label>
                 <div class="detail-value">{{ $payment->created_at->format('m/d/Y · g:i A') }}</div>
@@ -173,16 +235,17 @@
                 <label>Refund</label>
                 <div class="detail-value">
                     @if($refundState === 'sent')
-                        <strong class="detail-ok">₱{{ number_format($refundSent['amount'], 2) }} refunded</strong>
+                        @php $grpRefundedAmt = $payment->groupAmountRefunded() ?: (float) ($refundSent['amount'] ?? 0); $keptDisplay = max(0.0, round($paidAmount - $grpRefundedAmt, 2)); @endphp
+                        <strong class="detail-ok">₱{{ number_format($grpRefundedAmt, 2) }} refunded</strong>
                         <span class="manual-hint">
                             {{ \Carbon\Carbon::parse($refundSent['at'])->timezone(config('app.timezone'))->format('m/d/Y · g:i A') }}{{ $refundSent['by'] ? ' by '.$refundSent['by'] : '' }}{{ $refundSent['reference'] ? ' · ref '.$refundSent['reference'] : '' }}
-                            @if((float) ($meta['kept_amount'] ?? 0) > 0)
-                                · the resort keeps ₱{{ number_format((float) $meta['kept_amount'], 2) }}
+                            @if($keptDisplay > 0)
+                                · the resort keeps ₱{{ number_format($keptDisplay, 2) }}
                             @endif
                         </span>
-                        @if($refundSent['note'])<span class="manual-hint detail-notes">{{ $refundSent['note'] }}</span>@endif
+                        @if(! empty($refundSent['note']))<span class="manual-hint detail-notes">{{ $refundSent['note'] }}</span>@endif
                     @elseif($refundState === 'due')
-                        <strong class="pay-refund-due">₱{{ number_format($payment->suggestedRefund(), 2) }} owed to the guest</strong>
+                        <strong class="pay-refund-due">₱{{ number_format($payment->groupSuggestedRefund(), 2) }} owed to the guest</strong>
                         <span class="manual-hint">The booking was cancelled. The policy refunds {{ (int) ($meta['refund_percent'] ?? 0) }}% of the ₱{{ number_format($paidAmount, 2) }} paid. Record it here once you send the money.</span>
                     @elseif($refundState === 'available' && $payment->status === 'failed')
                         Declined. If the money did reach the resort, you can refund it to the guest.
@@ -206,19 +269,74 @@
             <div class="manual-row">
                 <label>Reference</label>
                 <div class="detail-value">
-                    <a href="{{ route('bookings.index', ['search' => $booking->reference_no]) }}" class="pay-link">{{ $booking->reference_no }}</a>
-                    <span class="res-status res-status-{{ $booking->listStage() }} ms-1">{{ $booking->listStageLabel() }}</span>
+                    <a href="{{ route('bookings.index', ['search' => $displayRef]) }}" class="pay-link">{{ $displayRef }}</a>
+                    <span class="res-status res-status-{{ $booking->displayStage() }} ms-1">{{ $booking->listStageLabel() }}</span>
                 </div>
             </div>
+            @php
+                $payGuestManifest = \App\Models\BookingGuest::ready()
+                    ? $groupSiblings->flatMap(fn ($sb) => $sb->guests()->with(['discount', 'discountClaim'])->get())
+                    : collect();
+            @endphp
+            @if($payGuestManifest->isNotEmpty())
+            <div class="manual-row manual-row-top">
+                <label>Guest List<br><span class="text-[11px] font-semibold text-sky-600">{{ $payGuestManifest->count() }} registered</span></label>
+                <div style="width:100%;max-height:240px;overflow:auto;border:1px solid #e2e8f0;border-radius:10px;background:#fff;">
+                    <table style="width:100%;border-collapse:collapse;font-size:12px;">
+                        <thead style="background:#f8fafc;position:sticky;top:0;">
+                            <tr>
+                                <th style="padding:6px 8px;text-align:left;color:#64748b;font-size:10.5px;border-bottom:1px solid #e2e8f0;">#</th>
+                                <th style="padding:6px 8px;text-align:left;color:#64748b;font-size:10.5px;border-bottom:1px solid #e2e8f0;">Full Name</th>
+                                <th style="padding:6px 8px;text-align:left;color:#64748b;font-size:10.5px;border-bottom:1px solid #e2e8f0;">Age / Category</th>
+                                <th style="padding:6px 8px;text-align:left;color:#64748b;font-size:10.5px;border-bottom:1px solid #e2e8f0;">Discount</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($payGuestManifest as $pg)
+                            <tr>
+                                <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-weight:700;color:#64748b;">#{{ $pg->guest_index }}</td>
+                                <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-weight:700;color:#0f172a;">
+                                    {{ $pg->fullName() }}
+                                    @if($pg->is_primary)
+                                        <span style="font-size:10px;padding:1px 6px;border-radius:999px;background:#e0f2fe;color:#0369a1;font-weight:700;">Primary</span>
+                                    @endif
+                                </td>
+                                <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;color:#334155;">
+                                    {{ $pg->age !== null ? $pg->age . ' yrs' : '—' }} · {{ $pg->categoryLabel() }}
+                                </td>
+                                <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;">
+                                    @if($pg->discountClaim)
+                                        <strong style="color:#0f172a;">{{ $pg->discountClaim->discount_name }}</strong>
+                                        <span style="font-size:10.5px;color:#64748b;">({{ ucfirst($pg->discountClaim->status) }} · #{{ $pg->discountClaim->id_number }})</span>
+                                    @elseif($pg->discount)
+                                        {{ $pg->discount->name }}
+                                    @else
+                                        <span style="color:#94a3b8;">—</span>
+                                    @endif
+                                </td>
+                            </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            @endif
             <div class="manual-row">
-                <label>{{ $booking->isSpecialResort() ? 'Booking' : 'Room' }}</label>
+                <label>{{ $booking->isSpecialResort() ? 'Booking' : ($isMultiGroup ? 'Rooms / Cottages' : 'Room') }}</label>
                 <div class="detail-value">
                     @if($booking->isSpecialResort())
                         Exclusive full-resort booking
                     @else
-                        {{ $booking->accommodationUnit->unit_number ?? '—' }}
-                        @if($booking->accommodationUnit?->variant_label)
-                        <span class="detail-muted">· {{ $booking->accommodationUnit->variant_label }}</span>
+                        {{ $groupUnitsLabel }}
+                        @if($groupVariantsLabel && $groupVariantsLabel !== '—')
+                        <span class="detail-muted">· {{ $groupVariantsLabel }}</span>
+                        @endif
+                        @if($isMultiGroup)
+                        <div class="mt-1 space-y-0.5 text-xs text-slate-600">
+                            @foreach($groupSiblings as $gs)
+                                <div>{{ $gs->accommodationUnit?->unit_number ?? 'Unit' }} ({{ $gs->accommodationUnit?->variant_label ?? '—' }}) · <strong>₱{{ number_format((float) $gs->total_amount, 2) }}</strong></div>
+                            @endforeach
+                        </div>
                         @endif
                     @endif
                 </div>
@@ -229,27 +347,189 @@
             </div>
             <div class="manual-row">
                 <label>Guests</label>
-                <div class="detail-value">{{ $booking->guests_count }} {{ (int) $booking->guests_count === 1 ? 'guest' : 'guests' }}</div>
+                <div class="detail-value">{{ $groupGuestsCount }} {{ $groupGuestsCount === 1 ? 'guest' : 'guests' }}</div>
             </div>
-            @if($booking->discount_holder_name || $booking->discount_id_number || $booking->discount_proof_path)
+            @php
+                $groupDiscountBookings = collect([$payment])
+                    ->merge($payment->groupPayments())
+                    ->map(fn ($p) => $p->booking)
+                    ->filter(fn ($b) => $b && ($b->discount_holder_name || $b->discount_id_number || $b->discount_proof_path || $b->discount_id))
+                    ->unique('id')
+                    ->values();
+                if ($groupDiscountBookings->isEmpty() && ($booking->discount_holder_name || $booking->discount_id_number || $booking->discount_proof_path || $booking->discount_id)) {
+                    $groupDiscountBookings = collect([$booking]);
+                }
+                if (\App\Models\BookingDiscountClaim::ready()) {
+                    $groupDiscountBookings->each(fn ($b) => $b->loadMissing('discountClaims'));
+                }
+                $allDiscountClaims = \App\Models\BookingDiscountClaim::ready()
+                    ? $groupDiscountBookings->flatMap(fn ($b) => $b->discountClaims->map(fn ($c) => ['booking' => $b, 'claim' => $c]))
+                    : collect();
+                $canVerifyDiscount = auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'confirm');
+            @endphp
+            @if($allDiscountClaims->isNotEmpty())
             <div class="manual-row manual-row-top">
-                <label>Discount ID</label>
-                <div class="detail-value">
-                    <strong>{{ $booking->discount_label ?: 'Verified Discount' }}</strong>
-                    <span class="manual-hint">
-                        {{ $booking->discount_holder_name ? 'Holder: '.$booking->discount_holder_name : '' }}{{ ($booking->discount_holder_name && $booking->discount_id_number) ? ' · ' : '' }}{{ $booking->discount_id_number ? 'ID #: '.$booking->discount_id_number : '' }}
-                    </span>
-                    @if($booking->discountProofUrl())
-                        <a href="{{ $booking->discountProofUrl() }}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:4px;display:inline-flex;align-items:center;gap:5px;">
-                            <i class="bi bi-person-vcard"></i> View ID proof
-                        </a>
-                    @endif
+                <label>Discount Claims ({{ $allDiscountClaims->count() }})</label>
+                <div class="detail-value" style="width:100%;display:flex;flex-direction:column;gap:10px;">
+                    @foreach($groupDiscountBookings as $grpB)
+                        @php $pendingForB = $grpB->discountClaims->where('status', \App\Models\BookingDiscountClaim::STATUS_PENDING)->count(); @endphp
+                        @if($pendingForB > 1 && $canVerifyDiscount)
+                            <div style="display:flex;justify-content:flex-end;">
+                                <form method="POST" action="{{ route('bookings.discount-claims-approve-all', $grpB) }}"
+                                      onsubmit="return confirm('Approve all {{ $pendingForB }} pending discount IDs for {{ $grpB->reference_no }}?');">
+                                    @csrf
+                                    <button type="submit" class="btn-ocean" style="padding:5px 12px;font-size:12px;">
+                                        <i class="bi bi-check2-all me-1"></i> Approve All Pending IDs ({{ $pendingForB }})
+                                    </button>
+                                </form>
+                            </div>
+                        @endif
+                    @endforeach
+
+                    @foreach($allDiscountClaims as $entry)
+                        @php
+                            $cBooking = $entry['booking'];
+                            $claim = $entry['claim'];
+                            $cBadgeClass = match ($claim->status) {
+                                'approved' => 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;',
+                                'rejected' => 'background:#ffe4e6;color:#be123c;border:1px solid #fecdd3;',
+                                default    => 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;',
+                            };
+                            $cBadgeText = match ($claim->status) {
+                                'approved' => 'Approved · -₱' . number_format((float) $claim->computed_amount, 2),
+                                'rejected' => 'Rejected · ₱0.00',
+                                default    => 'Pending ID Approval',
+                            };
+                            $cUnitLabel = $cBooking->accommodationUnit?->unit_number ?: $cBooking->reference_no;
+                        @endphp
+                        <div style="padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:4px;">
+                                <strong>{{ $claim->discount_name }} ({{ $claim->formattedValue() }})</strong>
+                                @if($groupDiscountBookings->count() > 1)
+                                    <span style="font-size:11px;font-weight:700;color:#475569;background:#e2e8f0;padding:2px 7px;border-radius:999px;">{{ $cUnitLabel }}</span>
+                                @endif
+                                <span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;{{ $cBadgeClass }}">
+                                    {{ $cBadgeText }}
+                                </span>
+                            </div>
+                            <span class="manual-hint" style="display:block;margin-bottom:6px;">
+                                Holder: {{ $claim->holder_name }} · ID #: {{ $claim->id_number }}
+                                @if($claim->status === 'rejected' && $claim->rejection_reason)
+                                    · Reason: {{ $claim->rejection_reason }}
+                                @endif
+                            </span>
+                            @if($claim->proofUrl())
+                                <div style="margin:6px 0 8px;">
+                                    <a href="{{ $claim->proofUrl() }}" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:4px;">
+                                        <img src="{{ $claim->proofUrl() }}" alt="Discount ID Proof"
+                                             style="max-width:200px;max-height:120px;object-fit:cover;border-radius:8px;border:1px solid #cbd5e1;display:block;">
+                                    </a>
+                                    <a href="{{ $claim->proofUrl() }}" target="_blank" rel="noopener" class="pay-proof" style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
+                                        <i class="bi bi-person-vcard"></i> Open full ID photo
+                                    </a>
+                                </div>
+                            @endif
+                            @if($claim->status === 'pending' && $canVerifyDiscount)
+                                <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                                    <form method="POST" action="{{ route('bookings.discount-claim-verify', [$cBooking, $claim]) }}" class="d-inline"
+                                          onsubmit="return confirm('Approve {{ $claim->discount_name }} ID for {{ $claim->holder_name }}?');">
+                                        @csrf
+                                        <input type="hidden" name="decision" value="approved">
+                                        <button type="submit" class="btn-ocean" style="padding:5px 11px;font-size:12px;">
+                                            <i class="bi bi-check-circle me-1"></i> Approve ID
+                                        </button>
+                                    </form>
+                                    <form method="POST" action="{{ route('bookings.discount-claim-verify', [$cBooking, $claim]) }}" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"
+                                          onsubmit="return confirm('Reject {{ $claim->discount_name }} ID for {{ $claim->holder_name }}?');">
+                                        @csrf
+                                        <input type="hidden" name="decision" value="rejected">
+                                        <input type="text" name="note" placeholder="Rejection reason (optional)" maxlength="300" class="form-control-clean" style="padding:5px 8px;font-size:11.5px;min-width:150px;">
+                                        <button type="submit" class="btn-secondary-clean" style="padding:5px 10px;font-size:12px;color:#be123c;border-color:#fecdd3;">
+                                            <i class="bi bi-x-circle me-1"></i> Reject ID
+                                        </button>
+                                    </form>
+                                </div>
+                            @endif
+                        </div>
+                    @endforeach
+                </div>
+            </div>
+            @elseif($groupDiscountBookings->isNotEmpty())
+            <div class="manual-row manual-row-top">
+                <label>{{ $groupDiscountBookings->count() > 1 ? 'Discount IDs (' . $groupDiscountBookings->count() . ')' : 'Discount ID' }}</label>
+                <div class="detail-value" style="width:100%;display:flex;flex-direction:column;gap:12px;">
+                    @foreach($groupDiscountBookings as $discBooking)
+                        @php
+                            $discStatus = strtolower(trim((string) ($discBooking->discount_verification_status ?? '')));
+                            $needsDiscApproval = $discBooking->needsDiscountApproval();
+                            $discBadgeClass = match ($discStatus) {
+                                'approved' => 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;',
+                                'rejected' => 'background:#ffe4e6;color:#be123c;border:1px solid #fecdd3;',
+                                default    => 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;',
+                            };
+                            $discBadgeText = match ($discStatus) {
+                                'approved' => 'Approved · Discount Applied',
+                                'rejected' => 'Rejected · No Discount',
+                                default    => $needsDiscApproval ? 'Pending ID Approval (Discount Not Yet Applied)' : 'Applied',
+                            };
+                            $discUnitLabel = $discBooking->accommodationUnit?->unit_number ?: $discBooking->reference_no;
+                        @endphp
+                        <div style="{{ $groupDiscountBookings->count() > 1 ? 'padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;' : '' }}">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:4px;">
+                                <strong>{{ $discBooking->discount_label ?: 'Verified Discount' }}</strong>
+                                @if($groupDiscountBookings->count() > 1)
+                                    <span style="font-size:11px;font-weight:700;color:#475569;background:#e2e8f0;padding:2px 7px;border-radius:999px;">{{ $discUnitLabel }}</span>
+                                @endif
+                                <span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;{{ $discBadgeClass }}">
+                                    {{ $discBadgeText }}
+                                </span>
+                            </div>
+                            @if($discBooking->discount_holder_name || $discBooking->discount_id_number)
+                                <span class="manual-hint" style="display:block;margin-bottom:6px;">
+                                    {{ $discBooking->discount_holder_name ? 'Holder: '.$discBooking->discount_holder_name : '' }}{{ ($discBooking->discount_holder_name && $discBooking->discount_id_number) ? ' · ' : '' }}{{ $discBooking->discount_id_number ? 'ID #: '.$discBooking->discount_id_number : '' }}
+                                </span>
+                            @endif
+                            @if($discBooking->discountProofUrl())
+                                <div style="margin:6px 0 8px;">
+                                    <a href="{{ $discBooking->discountProofUrl() }}" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:6px;">
+                                        <img src="{{ $discBooking->discountProofUrl() }}" alt="Uploaded Discount ID"
+                                             style="max-width:220px;max-height:140px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;display:block;">
+                                    </a>
+                                    <div>
+                                        <a href="{{ $discBooking->discountProofUrl() }}" target="_blank" rel="noopener" class="pay-proof" style="display:inline-flex;align-items:center;gap:5px;">
+                                            <i class="bi bi-person-vcard"></i> Open full ID photo
+                                        </a>
+                                    </div>
+                                </div>
+                            @endif
+                            @if($needsDiscApproval && $canVerifyDiscount)
+                                <div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                                    <form method="POST" action="{{ route('bookings.discount-verify', $discBooking) }}" class="d-inline"
+                                          onsubmit="return confirm('Approve this Senior/PWD ID and apply the discount to booking {{ $discBooking->reference_no }}?');">
+                                        @csrf
+                                        <input type="hidden" name="decision" value="approved">
+                                        <button type="submit" class="btn-ocean" style="padding:6px 12px;font-size:12px;">
+                                            <i class="bi bi-check-circle me-1"></i> Approve ID &amp; Apply Discount
+                                        </button>
+                                    </form>
+                                    <form method="POST" action="{{ route('bookings.discount-verify', $discBooking) }}" class="d-inline"
+                                          onsubmit="return confirm('Reject this ID? The booking will remain at full undiscounted price.');">
+                                        @csrf
+                                        <input type="hidden" name="decision" value="rejected">
+                                        <button type="submit" class="btn-secondary-clean" style="padding:6px 12px;font-size:12px;color:#be123c;border-color:#fecdd3;">
+                                            <i class="bi bi-x-circle me-1"></i> Reject ID
+                                        </button>
+                                    </form>
+                                </div>
+                            @endif
+                        </div>
+                    @endforeach
                 </div>
             </div>
             @endif
             <div class="manual-total">
-                <span>Booking total</span>
-                <strong>₱{{ number_format((float) $booking->total_amount, 2) }}</strong>
+                <span>Booking total{{ $isMultiGroup ? ' (' . $groupSiblings->count() . ' units)' : '' }}</span>
+                <strong>₱{{ number_format($stayTotal, 2) }}</strong>
             </div>
             @else
             <div class="manual-row"><div class="detail-value detail-muted">This payment is not linked to a booking.</div></div>
@@ -359,7 +639,7 @@
                 <strong>{{ $payment->status === 'pending' ? 'Review this payment' : 'Verification' }}</strong>
                 <span>
                     @switch($payment->status)
-                        @case('pending') {{ $isGateway ? 'Xendit confirms this automatically once the guest pays. Approve by hand only if Xendit\'s dashboard shows the money arrived.' : 'Match the amount and receipt number with your '.$methodName.' records.' }} @break
+                        @case('pending') {{ $isCash ? 'Cash on arrival — record the cash received below once the guest pays at the resort.' : ($isGateway ? 'Xendit confirms this automatically once the guest pays. Approve by hand only if Xendit\'s dashboard shows the money arrived.' : 'Match the amount and receipt number with your '.$methodName.' records.') }} @break
                         @case('success') {{ $isUnpaidCash ? 'Booking is confirmed. Cash payment of ₱'.number_format($cashRemaining, 2).' will be collected at the resort.' : ($refundState === 'sent' ? 'This payment was approved, then partly refunded after the booking was cancelled.' : ($refundState === 'due' ? 'This payment was approved, but the booking was cancelled and part of it is owed back.' : 'This payment was approved.')) }} @break
                         @case('failed') This payment was declined or not completed. @break
                         @case('refunded') {{ $refundState === 'sent' ? 'The money was returned to the guest.' : 'A full refund is owed to the guest.' }} @break
@@ -371,7 +651,7 @@
             <div class="pay-actions">
                 @if($canVerify)
                 <form method="POST" action="{{ route('payments.approve', $payment) }}"
-                      onsubmit="return confirm('Approve ₱{{ number_format($payment->amount, 2) }} and mark {{ $booking->reference_no ?? 'the booking' }} as paid?')">
+                      onsubmit="return confirm('Approve ₱{{ number_format($payment->chargeAmount(), 2) }} and mark {{ $displayRef }} as paid?')">
                     @csrf
                     <button type="submit" class="btn-ocean w-100 justify-content-center">
                         <i class="bi bi-check2-circle"></i>
@@ -396,12 +676,20 @@
                     </button>
                 </form>
                 @endif
-                <form method="POST" action="{{ route('payments.reject', $payment) }}"
-                      onsubmit="return confirm('Decline this payment? A pending booking is cancelled and its room or cottage is freed.')">
+                <form method="POST" action="{{ route('payments.reject', $payment) }}" class="pay-resend"
+                      onsubmit="return confirm('Reject this booking? A pending booking is cancelled and its room or cottage is freed.')">
                     @csrf
+                    <label for="declineReasonCode" class="manual-hint m-0">Rejection reason <span class="text-danger">*</span></label>
+                    <select name="reason_code" id="declineReasonCode" class="form-select form-select-sm" required>
+                        <option value="" disabled selected>Select a rejection reason...</option>
+                        @foreach(\App\Models\Booking::REJECTION_REASONS as $rCode => $rLabel)
+                            <option value="{{ $rCode }}">{{ $rLabel }}</option>
+                        @endforeach
+                    </select>
+                    <input type="text" name="reason" maxlength="300" class="form-control form-control-sm" placeholder="Additional notes (optional)">
                     <button type="submit" class="btn-secondary-clean detail-danger w-100 justify-content-center">
                         <i class="bi bi-x-circle"></i>
-                        <span>Decline and cancel booking</span>
+                        <span>Reject and cancel booking</span>
                     </button>
                 </form>
                 <span class="manual-hint m-0">Approving confirms the booking and notifies the guest.</span>
@@ -446,10 +734,18 @@
                 @if($errors->has('cash_amount') || $errors->has('cash_received_confirm'))
                 <div class="unit-modal-error m-0">{{ $errors->first('cash_amount') ?: $errors->first('cash_received_confirm') }}</div>
                 @endif
+                @php
+                    $defaultCashInput = ($isDownPlan && $paidAmount <= 0 && $downDueAmt > 0 && $downDueAmt <= $cashRemaining)
+                        ? $downDueAmt
+                        : $cashRemaining;
+                @endphp
                 <div class="pay-cash-summary">
                     <div class="pay-cash-summary-head">
                         <span>Booking</span>
-                        <strong>{{ $booking->reference_no ?? ('#'.$payment->booking_id) }} · {{ $guestName }}</strong>
+                        <strong>{{ $displayRef }} · {{ $guestName }}</strong>
+                        @if($booking)
+                            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">{{ $groupUnitsLabel }}@if($groupVariantsLabel && $groupVariantsLabel !== '—') · {{ $groupVariantsLabel }}@endif</div>
+                        @endif
                     </div>
                     <div class="pay-cash-metrics">
                         <div>
@@ -461,20 +757,38 @@
                             <strong class="{{ $paidAmount > 0 ? 'is-good' : '' }}">₱{{ number_format($paidAmount, 2) }}</strong>
                         </div>
                         <div>
-                            <span>Remaining</span>
+                            <span>{{ $isDownPlan && $paidAmount <= 0 ? 'Unpaid' : 'Remaining' }}</span>
                             <strong class="is-warn">₱{{ number_format($cashRemaining, 2) }}</strong>
                         </div>
                     </div>
+                    @if($isDownPlan && $paidAmount <= 0)
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1;font-size:12px;">
+                        <span style="color:#0369a1;font-weight:700;">Downpayment ({{ $downPct }}%): ₱{{ number_format($downDueAmt, 2) }}</span>
+                        <span style="color:#c2410c;font-weight:700;">Check-in bal: ₱{{ number_format($checkInBalance, 2) }}</span>
+                    </div>
+                    @endif
                 </div>
                 <div class="pay-field">
                     <div class="pay-field-head">
                         <label for="cashAmount">Amount received</label>
                         <span class="pay-field-meta">Max ₱{{ number_format($cashRemaining, 2) }}</span>
                     </div>
+                    @if($isDownPlan && $paidAmount <= 0 && $downDueAmt > 0 && $downDueAmt < $cashRemaining)
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                        <button type="button" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;border-color:#bae6fd;color:#0369a1;background:#f0f9ff;"
+                                onclick="document.getElementById('cashAmount').value='{{ number_format($downDueAmt, 2, '.', '') }}'">
+                            {{ $downPct }}% Downpayment (₱{{ number_format($downDueAmt, 2) }})
+                        </button>
+                        <button type="button" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;"
+                                onclick="document.getElementById('cashAmount').value='{{ number_format($cashRemaining, 2, '.', '') }}'">
+                            Full (₱{{ number_format($cashRemaining, 2) }})
+                        </button>
+                    </div>
+                    @endif
                     <span class="unit-affix pay-amount-input">
                         <span>₱</span>
                         <input type="number" id="cashAmount" name="cash_amount" class="form-control-clean" step="0.01" min="0.01" max="{{ $cashRemaining }}"
-                               value="{{ old('cash_amount', number_format($cashRemaining, 2, '.', '')) }}" required>
+                               value="{{ old('cash_amount', number_format($defaultCashInput, 2, '.', '')) }}" required>
                     </span>
                 </div>
                 <label class="pay-field">
@@ -521,7 +835,7 @@
         <section class="pay-card" id="balance">
             <div class="detail-section">
                 <strong>Record balance payment</strong>
-                <span>The guest still owes ₱{{ number_format($balanceDue, 2) }} of the ₱{{ number_format((float) $booking->total_amount, 2) }} stay. Record it here when they pay, usually at check-in.</span>
+                <span>The guest still owes ₱{{ number_format($balanceDue, 2) }} of the ₱{{ number_format($stayTotal, 2) }} stay. Record it here when they pay, usually at check-in.</span>
             </div>
             <form method="POST" action="{{ route('payments.collect-balance', $payment) }}" class="pay-actions"
                   onsubmit="return confirm('Record ₱' + Number(this.balance_amount.value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 }) + ' paid by the guest?')">
@@ -587,7 +901,7 @@
                     @endif
                 </span>
             </div>
-            <form method="POST" action="{{ route('payments.refund', $payment) }}" class="pay-actions"
+            <form method="POST" action="{{ route('payments.refund', $payment) }}" enctype="multipart/form-data" class="pay-actions"
                   onsubmit="return confirm('Record a refund of ₱' + Number(this.refund_amount.value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 }) + ' to the guest? This cannot be undone.')">
                 @csrf
                 @if($errors->has('refund_amount'))
@@ -601,7 +915,7 @@
                     <span class="unit-affix pay-amount-input">
                         <span>₱</span>
                         <input type="number" id="refundAmount" name="refund_amount" class="form-control-clean" step="0.01" min="0.01" max="{{ $refundableBalance }}"
-                               value="{{ old('refund_amount', number_format($payment->suggestedRefund() ?: $refundableBalance, 2, '.', '')) }}" required>
+                               value="{{ old('refund_amount', number_format($payment->groupSuggestedRefund() ?: $refundableBalance, 2, '.', '')) }}" required>
                     </span>
                 </div>
                 <label class="pay-field">
@@ -626,6 +940,10 @@
                 <strong>Guest</strong>
                 <span>{{ $booking?->user ? 'Registered account' : 'Walk-in guest' }}</span>
             </div>
+                    <div class="mt-2">
+                        <label class="manual-hint m-0">Attach Refund Receipt (JPG/PNG/WEBP)</label>
+                        <input type="file" name="refund_proof" accept="image/jpeg,image/png,image/webp" class="form-control form-control-sm mt-1">
+                    </div>
             <div class="pay-guest">
                 <div class="pay-avatar">{{ $initials ?: 'G' }}</div>
                 <div class="min-w-0">

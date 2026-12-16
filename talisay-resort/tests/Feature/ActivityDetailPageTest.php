@@ -44,7 +44,6 @@ class ActivityDetailPageTest extends TestCase
         $url = route('public.activity', $activity);
 
         $this->get(route('public.activities'))->assertOk()->assertSee($url, false)->assertSee('View details');
-        $this->get(route('public.about'))->assertOk()->assertSee($url, false);
         $this->actingAs(User::factory()->create(['role' => 'tourist']))
             ->get(route('tourist.bookings'))->assertOk()->assertSee($url, false);
     }

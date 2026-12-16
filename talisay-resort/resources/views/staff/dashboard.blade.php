@@ -37,9 +37,11 @@
         @endif
         @if($staff->hasModuleAccess('bookings'))
             <a href="{{ route('bookings.index') }}" class="btn-ocean btn-sm"><i class="bi bi-calendar-check"></i> Bookings</a>
+            <a href="{{ route('bookings.checkins') }}" class="rpt-chip"><i class="bi bi-door-open"></i> Check-In &amp; Out</a>
         @endif
         @if($staff->hasModuleAccess('payments'))
             <a href="{{ route('payments.index') }}" class="rpt-chip"><i class="bi bi-credit-card"></i> Payments</a>
+            <a href="{{ route('refunds.index') }}" class="rpt-chip"><i class="bi bi-arrow-counterclockwise"></i> Refunds @if(($paymentStats['pending_refunds'] ?? 0) > 0)<span class="badge rounded-pill bg-warning text-dark ms-1">{{ $paymentStats['pending_refunds'] }}</span>@endif</a>
         @endif
         @if($staff->hasModuleAccess('activities'))
             <a href="{{ route('activities.manage') }}" class="rpt-chip"><i class="bi bi-water"></i> Activities</a>
@@ -171,24 +173,24 @@
 
     <div class="unit-stats dash-stats">
         <div>
-            <span>Today’s bookings</span>
+            <span>Today’s Arrivals</span>
             <strong>{{ $bookingStats['today_count'] }}</strong>
-            <em>{{ now()->format('m/d/Y') }}</em>
+            <em><a href="{{ route('bookings.index', ['today' => 'arrivals']) }}" class="pay-link">{{ ph_date(now(), 'm/d/Y') }} · view arrivals</a></em>
         </div>
         <div>
-            <span>Pending confirm</span>
+            <span>Pending Approval</span>
             <strong class="{{ $bookingStats['pending_count'] > 0 ? 'is-warn' : '' }}">{{ $bookingStats['pending_count'] }}</strong>
-            <em>Awaiting approval</em>
+            <em><a href="{{ route('bookings.index', ['status' => 'pending']) }}" class="pay-link">Waiting for approval</a></em>
         </div>
         <div>
-            <span>Checked in</span>
+            <span>Checked In</span>
             <strong class="{{ $bookingStats['checked_in'] > 0 ? 'is-good' : '' }}">{{ $bookingStats['checked_in'] }}</strong>
-            <em>Currently in-house</em>
+            <em><a href="{{ route('bookings.checkins', ['tab' => 'checked_in']) }}" class="pay-link">Currently in-house</a></em>
         </div>
         <div>
-            <span>Guests today</span>
+            <span>Expected Guests Today</span>
             <strong>{{ $bookingStats['total_guests'] }}</strong>
-            <em>On today’s bookings</em>
+            <em><a href="{{ route('bookings.checkins') }}" class="pay-link">Open Check-In &amp; Out</a></em>
         </div>
     </div>
 </div>
@@ -196,10 +198,13 @@
 <section class="rpt-panel mb-4">
     <div class="rpt-panel-head">
         <div>
-            <h2>Today’s schedule</h2>
-            <p>{{ now()->format('m/d/Y') }} · recent bookings for quick follow-up.</p>
+            <h2>Recent Bookings</h2>
+            <p>{{ ph_date(now(), 'm/d/Y') }} · newest reservations for quick front-desk follow-up.</p>
         </div>
-        <a href="{{ route('bookings.index') }}" class="rpt-chip">Bookings</a>
+        <div class="res-head-actions">
+            <a href="{{ route('bookings.checkins') }}" class="rpt-chip">Check-In &amp; Out</a>
+            <a href="{{ route('bookings.index') }}" class="rpt-chip">Bookings</a>
+        </div>
     </div>
     <div class="table-responsive">
         <table class="table-clean">
@@ -207,8 +212,9 @@
                 <tr>
                     <th>Ref #</th>
                     <th>Guest</th>
-                    <th>Accommodation</th>
-                    <th>Booking date</th>
+                    <th>Room / Cottage</th>
+                    <th>Check-in</th>
+                    <th>Check-out</th>
                     <th>Guests</th>
                     <th>Status</th>
                     <th class="text-end">Action</th>
@@ -216,32 +222,41 @@
             </thead>
             <tbody>
                 @forelse($recentReservations as $b)
+                @php
+                    $stRef = $b->displayReference();
+                    $stUnits = $b->isSpecialResort() ? 'Full Resort' : $b->groupUnitsLabel();
+                    $stVariants = $b->isSpecialResort() ? 'Exclusive' : $b->groupVariantsLabel();
+                @endphp
                 <tr>
-                    <td class="font-monospace fw-semibold text-sky-700">{{ $b->reference_no }}</td>
-                    <td>{{ $b->guest_name ?? $b->user?->name }}</td>
-                    <td>{{ $b->accommodationUnit?->type_label ?? 'General Resort Access' }}</td>
-                    <td>{{ \Carbon\Carbon::parse($b->booking_date)->format('m/d/Y') }}</td>
-                    <td>{{ $b->guests_count }}</td>
+                    <td class="font-monospace fw-semibold text-sky-700">{{ $stRef }}</td>
                     <td>
-                        @php
-                            $statusClass = [
-                                'pending' => 'is-warn',
-                                'paid' => 'is-good',
-                                'checked_in' => 'is-info',
-                                'checked_out' => '',
-                                'completed' => 'is-good',
-                                'cancelled' => 'is-bad',
-                            ][$b->status] ?? '';
-                        @endphp
-                        <span class="res-status {{ $statusClass }}">{{ str_replace('_', ' ', $b->status) }}</span>
+                        <div class="fw-semibold">{{ $b->guest_name ?? $b->user?->name ?? 'Guest' }}</div>
+                        @if($b->guest_contact)
+                            <div class="res-note">{{ $b->guest_contact }}</div>
+                        @endif
+                    </td>
+                    <td>
+                        <span class="fw-semibold">{{ $stUnits }}</span>
+                        <div class="res-note">{{ $stVariants ?: ($b->accommodationUnit?->type_label ?? '—') }}</div>
+                    </td>
+                    <td>{{ ph_date($b->checkInDate()) }}</td>
+                    <td>{{ ph_date($b->checkOutDate()) }}</td>
+                    <td>
+                        <span>{{ $b->groupGuestsCount() }}</span>
+                        @if($b->guests && $b->guests->isNotEmpty())
+                            <div class="res-note">{{ $b->guests->count() }} listed</div>
+                        @endif
+                    </td>
+                    <td>
+                        <span class="res-status res-status-{{ $b->displayStage() }}">{{ __($b->listStageLabel()) }}</span>
                     </td>
                     <td class="text-end">
-                        <a href="{{ route('bookings.index', ['search' => $b->reference_no]) }}" class="pay-link">View</a>
+                        <a href="{{ route('bookings.index', ['search' => $stRef]) }}" class="pay-link">View</a>
                     </td>
                 </tr>
                 @empty
                 <tr>
-                    <td colspan="7" class="text-center text-slate-400 py-4">No bookings recorded for today yet.</td>
+                    <td colspan="8" class="text-center text-slate-400 py-4">No bookings recorded yet.</td>
                 </tr>
                 @endforelse
             </tbody>
@@ -257,24 +272,32 @@
             <h2 class="dash-group-title mb-0">Payment verification</h2>
             <p class="mb-0 text-slate-500" style="font-size:.8rem;">GCash proofs, cash collections, and today’s totals.</p>
         </div>
-        <a href="{{ route('payments.index') }}" class="rpt-chip">View all payments</a>
+        <div class="res-head-actions">
+            <a href="{{ route('payments.index') }}" class="rpt-chip">View all payments</a>
+            <a href="{{ route('refunds.index') }}" class="rpt-chip">Refunds queue</a>
+        </div>
     </div>
 
     <div class="unit-stats dash-stats">
         <div>
-            <span>Pending proofs</span>
+            <span>Pending Proofs</span>
             <strong class="{{ $paymentStats['pending_count'] > 0 ? 'is-warn' : '' }}">{{ $paymentStats['pending_count'] }}</strong>
-            <em>Awaiting verification</em>
+            <em><a href="{{ route('payments.index', ['status' => 'pending']) }}" class="pay-link">Awaiting verification</a></em>
         </div>
         <div>
-            <span>Verified today</span>
+            <span>Verified Today</span>
             <strong class="{{ $paymentStats['verified_today'] > 0 ? 'is-good' : '' }}">{{ $paymentStats['verified_today'] }}</strong>
             <em>Marked successful today</em>
         </div>
         <div>
-            <span>Today’s collections</span>
+            <span>Today’s Collections</span>
             <strong>₱{{ number_format($paymentStats['today_collected'], 2) }}</strong>
             <em>Verified revenue today</em>
+        </div>
+        <div>
+            <span>Pending Refunds</span>
+            <strong class="{{ ($paymentStats['pending_refunds'] ?? 0) > 0 ? 'is-warn' : '' }}">{{ $paymentStats['pending_refunds'] ?? 0 }}</strong>
+            <em><a href="{{ route('refunds.index', ['status' => 'pending']) }}" class="pay-link">Open refunds queue</a></em>
         </div>
     </div>
 </div>
@@ -302,18 +325,25 @@
             <tbody>
                 @forelse($pendingPayments as $p)
                 <tr>
-                    <td class="font-monospace fw-semibold text-sky-700">{{ $p->booking?->reference_no }}</td>
-                    <td>{{ $p->booking?->user?->name ?? 'Guest' }}</td>
-                    <td class="fw-semibold">₱{{ number_format($p->amount, 2) }}</td>
+                    <td class="font-monospace fw-semibold text-sky-700">{{ $p->booking?->displayReference() }}</td>
+                    <td>{{ $p->booking?->guest_name ?? $p->booking?->user?->name ?? 'Guest' }}</td>
+                    <td class="fw-semibold">₱{{ number_format($p->chargeAmount(), 2) }}</td>
                     <td class="text-uppercase">{{ $p->gateway ?? $p->payment_channel ?? 'GCash' }}</td>
                     <td>
+                        @php $pendingClaimCount = $p->booking?->discountClaims?->where('verification_status', 'pending')->count() ?? 0; @endphp
                         @if($p->proofUrl())
                             <a href="{{ $p->proofUrl() }}" target="_blank" class="pay-link"><i class="bi bi-image"></i> View receipt</a>
                         @endif
                         @if($p->guestReference())
                             <div class="res-note font-monospace">Ref: {{ $p->guestReference() }}</div>
                         @endif
-                        @if($p->booking?->discountProofUrl())
+                        @if($pendingClaimCount > 0)
+                            <div class="mt-1">
+                                <a href="{{ route('payments.show', $p->id) }}" class="pay-link">
+                                    <i class="bi bi-person-vcard"></i> {{ $pendingClaimCount }} {{ $pendingClaimCount === 1 ? 'discount ID' : 'discount IDs' }} pending
+                                </a>
+                            </div>
+                        @elseif($p->booking?->discountProofUrl())
                             <div class="mt-1">
                                 <a href="{{ $p->booking->discountProofUrl() }}" target="_blank" rel="noopener" class="pay-link">
                                     <i class="bi bi-person-vcard"></i> View discount ID
@@ -323,7 +353,7 @@
                                 @endif
                             </div>
                         @endif
-                        @if(!$p->proofUrl() && !$p->guestReference() && !$p->booking?->discountProofUrl())
+                        @if(!$p->proofUrl() && !$p->guestReference() && $pendingClaimCount === 0 && !$p->booking?->discountProofUrl())
                             <span class="text-slate-400">Waiting for guest proof</span>
                         @endif
                     </td>
@@ -383,6 +413,7 @@
             <span>{{ $unit->unit_number }}</span>
             <strong style="font-size:1rem;">{{ $unit->variant_label ?: ucfirst($unit->unit_type) }}</strong>
             <em class="{{ $uStatusClass }}">{{ $uStatusText }}</em>
+            <div class="text-slate-500 mt-1" style="font-size:.73rem;line-height:1.3;">{{ $unit->partyLabel() }}</div>
         </div>
         @endforeach
     </div>

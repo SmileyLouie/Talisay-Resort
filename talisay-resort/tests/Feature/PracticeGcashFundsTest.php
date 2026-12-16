@@ -193,11 +193,12 @@ class PracticeGcashFundsTest extends TestCase
         $this->sendReceipt($payment)->assertSessionHas('success');
 
         $payment->refresh();
-        $this->assertSame('success', $payment->status);
+        $this->assertSame('pending', $payment->status);
+        $this->assertTrue((bool) ($payment->metadata['xendit']['awaiting_staff_approval'] ?? false));
         $this->assertSame(self::PAYMENT_ID, $payment->transaction_id);
         $this->assertSame(self::REQUEST_ID, $payment->metadata['xendit']['payment_request_id']);
         $this->assertSame('QRPH', $payment->metadata['xendit']['channel']);
-        $this->assertSame(Booking::STATUS_PAID, $payment->booking->status);
+        $this->assertSame(Booking::STATUS_PENDING, $payment->booking->status);
         $this->assertSame(49000.0, (float) PracticeWallet::where('number', '09171230001')->value('balance'));
 
         Http::assertSent(fn (HttpRequest $request) => str_ends_with($request->url(), '/v3/payment_requests')
@@ -208,6 +209,10 @@ class PracticeGcashFundsTest extends TestCase
             && str_starts_with($request['reference_id'], 'TBR-'.$payment->id.'-')
             && $request->hasHeader('api-version', '2024-11-11'));
         Http::assertSent(fn (HttpRequest $request) => str_ends_with($request->url(), '/simulate') && (float) $request['amount'] === 1000.0);
+
+        $this->actingAs($this->admin)->post(route('payments.approve', $payment))->assertRedirect();
+        $this->assertSame('success', $payment->fresh()->status);
+        $this->assertSame(Booking::STATUS_PAID, $payment->booking->fresh()->status);
 
         $this->actingAs($this->guest)->post(route('tourist.payments.gcash.pay', $payment))->assertRedirect(route('tourist.bookings'));
     }
@@ -247,6 +252,7 @@ class PracticeGcashFundsTest extends TestCase
         $payment = $this->bookWithGcash();
         $this->payWithWallet($payment);
         $this->sendReceipt($payment);
+        $this->actingAs($this->admin)->post(route('payments.approve', $payment))->assertRedirect();
 
         app(BookingService::class)->cancel($payment->booking->fresh(), 'Change of plans');
         $payment->refresh();

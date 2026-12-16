@@ -151,7 +151,7 @@ class SystemSettingsUserAccountsTest extends TestCase
 
         $this->actingAs($admin)->get(route('maintenance.section', ['section' => 'accounts', 'status' => 'deleted']))
             ->assertOk()->assertSee('Lena Guest')->assertSee('Restore')->assertSee('1 booking');
-        $this->actingAs($admin)->get(route('bookings.index'))
+        $this->actingAs($admin)->get(route('bookings.index', ['search' => 'TBR-KEEP1']))
             ->assertOk()->assertSee('Account deleted')->assertSee('data-account-deleted="1"', false);
 
         $this->actingAs($admin)->post(route('users.restore', $guest->id))->assertSessionHas('success');

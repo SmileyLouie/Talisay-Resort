@@ -142,7 +142,12 @@ class PaymentRefundEligibilityTest extends TestCase
             'metadata' => ['stay_total' => 1500, 'amount_collected' => 0, 'paid_amount' => 0],
         ]);
 
-        app(BookingService::class)->changeStatus($booking, Booking::STATUS_CHECKED_IN, ['audit_action' => 'test_check_in']);
+        try {
+            app(BookingService::class)->changeStatus($booking, Booking::STATUS_CHECKED_IN, ['audit_action' => 'test_check_in']);
+            $this->fail('Expected check-in with zero payment to be blocked.');
+        } catch (\App\Exceptions\InvalidBookingTransitionException $e) {
+            $this->assertStringContainsString('partial or full payment', strtolower($e->getMessage()));
+        }
         $payment->refresh();
 
         $this->assertSame('pending', $payment->status);

@@ -41,21 +41,34 @@ class DashboardController extends WebControllers
 
         // 1. Booking Data (if assigned)
         if ($staff->hasModuleAccess('bookings')) {
-            $today = now()->format('Y-m-d');
-            $data['todaysBookings'] = Booking::whereDate('booking_date', $today)
-                ->with(['user', 'accommodationUnit'])
+            $today = now('Asia/Manila')->format('Y-m-d');
+            $data['todaysBookings'] = Booking::leadOnly()->where(function ($q) use ($today) {
+                    $q->whereDate('check_in_date', $today)
+                      ->orWhere(function ($q2) use ($today) {
+                          $q2->whereNull('check_in_date')->whereDate('booking_date', $today);
+                      });
+                })
+                ->with(['user', 'accommodationUnit', 'guests'])
                 ->orderBy('created_at', 'desc')
                 ->take(8)
                 ->get();
 
+            $todayArrivalsQ = Booking::leadOnly()->whereNotIn('status', [Booking::STATUS_CANCELLED, Booking::STATUS_NO_SHOW])
+                ->where(function ($q) use ($today) {
+                    $q->whereDate('check_in_date', $today)
+                      ->orWhere(function ($q2) use ($today) {
+                          $q2->whereNull('check_in_date')->whereDate('booking_date', $today);
+                      });
+                });
+
             $data['bookingStats'] = [
-                'today_count'   => Booking::whereDate('booking_date', $today)->count(),
-                'pending_count' => Booking::where('status', 'pending')->count(),
-                'checked_in'    => Booking::listStage('check_in')->count(),
-                'total_guests'  => Booking::whereDate('booking_date', $today)->sum('guests_count'),
+                'today_count'   => (clone $todayArrivalsQ)->count(),
+                'pending_count' => Booking::leadOnly()->where('status', Booking::STATUS_PENDING)->count(),
+                'checked_in'    => Booking::leadOnly()->where('status', Booking::STATUS_CHECKED_IN)->count(),
+                'total_guests'  => (int) (clone $todayArrivalsQ)->get()->sum(fn($b) => $b->groupGuestsCount()),
             ];
 
-            $data['recentReservations'] = Booking::with(['user', 'accommodationUnit'])
+            $data['recentReservations'] = Booking::leadOnly()->with(['user', 'accommodationUnit', 'guests', 'payment'])
                 ->latest()
                 ->take(6)
                 ->get();
@@ -64,7 +77,7 @@ class DashboardController extends WebControllers
         // 2. Payment Data (if assigned)
         if ($staff->hasModuleAccess('payments')) {
             $data['pendingPayments'] = Payment::where('status', 'pending')
-                ->with('booking.user')
+                ->with(['booking.user', 'booking.discountClaims'])
                 ->latest()
                 ->take(8)
                 ->get();
@@ -73,6 +86,9 @@ class DashboardController extends WebControllers
                 'pending_count'   => Payment::where('status', 'pending')->count(),
                 'verified_today'  => Payment::where('status', 'success')->whereDate('updated_at', today())->count(),
                 'today_collected' => Payment::revenueBetween(today(), now()->endOfDay()),
+                'pending_refunds' => \App\Models\RefundRequest::ready()
+                    ? \App\Models\RefundRequest::where('status', \App\Models\RefundRequest::STATUS_PENDING)->count()
+                    : 0,
             ];
         }
 

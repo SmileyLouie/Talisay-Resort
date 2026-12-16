@@ -218,7 +218,11 @@
                         customInput.required = isCustom;
                         if (isCustom) customInput.focus();
                     }
-                    if (isCustom) return;
+                    if (isCustom) {
+                        var reqCustom = form.querySelector('input[type=&quot;checkbox&quot;][name=&quot;requires_id&quot;]');
+                        if (reqCustom) reqCustom.dispatchEvent(new Event('change'));
+                        return;
+                    }
                     var map = {};
                     try { map = JSON.parse(sel.getAttribute('data-discount-presets') || '{}'); } catch (e) {}
                     var cfg = map[sel.value];
@@ -230,7 +234,10 @@
                     if (typeEl && cfg.type) { typeEl.value = cfg.type; typeEl.dispatchEvent(new Event('change')); }
                     if (valEl && cfg.value !== undefined) valEl.value = cfg.value;
                     if (descEl && cfg.description) descEl.value = cfg.description;
-                    if (reqEl) reqEl.checked = !!cfg.requires_id;
+                    if (reqEl) {
+                        reqEl.checked = !!cfg.requires_id;
+                        reqEl.dispatchEvent(new Event('change'));
+                    }
                 })(this)">
                 <option value="" disabled @selected($selectDiscVal === '')>Select discount...</option>
                 <option value="__custom__" @selected($selectDiscVal === '__custom__')>+ Add new / custom discount name</option>
@@ -242,6 +249,7 @@
                 <input type="text" name="custom_name" value="{{ $oldCustomName }}"
                     class="form-control-clean text-xs w-full" maxlength="120"
                     placeholder="Enter new discount name" aria-label="Custom discount name"
+                    oninput="(function(inp){ var f=inp.closest('form'); var r=f?f.querySelector('input[type=checkbox][name=requires_id]'):null; if(r) r.dispatchEvent(new Event('change')); })(this)"
                     @disabled($selectDiscVal !== '__custom__') @required($selectDiscVal === '__custom__')>
             </div>
         </div>
@@ -327,6 +335,26 @@
         </select>
     </div>
     <div class="fm-row">
+        <label>Calculation scope<span class="hint">Controls how multi-room or multi-guest bookings are discounted (e.g., 1 room per verified Senior/PWD ID).</span></label>
+        <select name="discount_scope" class="form-select-clean text-xs">
+            @foreach(\App\Models\Discount::scopeOptions() as $scopeVal => $scopeLbl)
+                <option value="{{ $scopeVal }}" @selected(old('discount_scope', $row?->effectiveScope() ?? \App\Models\Discount::SCOPE_ENTIRE_BOOKING) === $scopeVal)>{{ $scopeLbl }}</option>
+            @endforeach
+        </select>
+    </div>
+    <div class="fm-row">
+        <label>Max discount cap (₱)<span class="hint">Optional ceiling per discounted booking (leave blank for no cap).</span></label>
+        <input type="number" name="max_discount_amount" step="0.01" min="0" max="1000000" value="{{ old('max_discount_amount', $row->max_discount_amount ?? '') }}" class="form-control-clean text-xs" placeholder="No cap" aria-label="Max discount cap">
+    </div>
+    <div class="fm-row">
+        <label>Cottage sharing rule<span class="hint">Recommended for Senior/PWD/Student IDs since cottages hold 8–15 shared guests.</span></label>
+        <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0">
+            <input type="hidden" name="cottage_proportional" value="0">
+            <input type="checkbox" name="cottage_proportional" value="1" {{ old('cottage_proportional', $row->cottage_proportional ?? ($row->requires_id ?? false)) ? 'checked' : '' }}>
+            Use proportional per-guest share on cottages (cottage price ÷ total guests)
+        </label>
+    </div>
+    <div class="fm-row">
         <label>Maximum bookings<span class="hint">Optional. Leave blank for unlimited bookings.</span></label>
         <input type="number" name="max_bookings" step="1" min="1" max="100000" value="{{ old('max_bookings', $row->max_bookings ?? '') }}" class="form-control-clean text-xs" placeholder="Unlimited" aria-label="Maximum bookings">
     </div>
@@ -341,15 +369,52 @@
         <label>Description<span class="hint">Optional rules or eligibility notes shown to guests/staff.</span></label>
         <textarea name="description" rows="2" maxlength="500" class="form-control-clean text-xs" placeholder="Description">{{ old('description', $row->description ?? '') }}</textarea>
     </div>
-    <div class="fm-row">
-        <label>Options</label>
-        <div class="flex flex-col gap-2">
-            <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0">
+    @php
+        $initialRequiresId = (bool) old('requires_id', $row->requires_id ?? false);
+        $initialDiscNameForId = $selectDiscVal === '__custom__' ? (string) $oldCustomName : (string) $selectDiscVal;
+        $initialAutoIdLabel = \App\Models\Discount::inferRequiredIdLabel($initialDiscNameForId);
+    @endphp
+    <div class="fm-row" style="align-items:flex-start;">
+        <label>
+            ID Verification
+            <span class="hint">Check if guests must upload a valid ID. The required ID type is assigned automatically based on the discount name.</span>
+        </label>
+        <div class="w-full space-y-2.5" data-ver-maint>
+            <label class="flex items-center gap-2 text-xs font-medium text-slate-700 mb-0 cursor-pointer">
                 <input type="hidden" name="requires_id" value="0">
-                <input type="checkbox" name="requires_id" value="1" {{ old('requires_id', $row->requires_id ?? false) ? 'checked' : '' }}>
-                Requires valid ID verification (Senior Citizen / PWD / Student)
+                <input type="checkbox" name="requires_id" value="1" {{ $initialRequiresId ? 'checked' : '' }}
+                    onchange="(function(cb){
+                        var form = cb.closest('form');
+                        if (!form) return;
+                        var preview = form.querySelector('[data-auto-id-preview]');
+                        var labelEl = form.querySelector('[data-auto-id-label]');
+                        var sel = form.querySelector('select[name=&quot;name&quot;]');
+                        var customInp = form.querySelector('input[name=&quot;custom_name&quot;]');
+                        var rawName = (sel && sel.value === '__custom__') ? (customInp ? customInp.value : '') : (sel ? sel.value : '');
+                        var n = (rawName || '').toLowerCase().trim();
+                        var idLabel = 'Government-Issued ID';
+                        if (n.includes('senior') || n.includes('osca') || n.includes('elder')) idLabel = 'Senior Citizen ID';
+                        else if (n.includes('pwd') || n.includes('disab')) idLabel = 'PWD ID';
+                        else if (n.includes('student') || n.includes('school') || n.includes('scholar')) idLabel = 'Student ID';
+                        else if (n.includes('athlete') || n.includes('coach') || n.includes('pnstm')) idLabel = 'PNSTM / Athlete ID';
+                        else if (n.includes('birth')) idLabel = 'Government-Issued ID / Birth Certificate';
+                        else if (n.includes('corporate') || n.includes('partner') || n.includes('company') || n.includes('employee') || n.includes('staff')) idLabel = 'Company / Partner ID';
+                        else if (n.includes('military') || n.includes('afp') || n.includes('pnp') || n.includes('frontliner') || n.includes('teacher') || n.includes('gov')) idLabel = 'Official / Employment ID';
+                        if (labelEl) labelEl.textContent = idLabel;
+                        if (preview) preview.hidden = !cb.checked;
+                    })(this)">
+                Requires valid ID / document verification
             </label>
-            <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0">
+
+            <div data-auto-id-preview @if(! $initialRequiresId) hidden @endif
+                class="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs text-sky-900">
+                <i class="bi bi-person-vcard-fill text-sky-600"></i>
+                <span>
+                    Automatic required ID: <strong data-auto-id-label>{{ $initialAutoIdLabel }}</strong>
+                </span>
+            </div>
+
+            <label class="flex items-center gap-2 text-xs font-medium text-slate-600 mb-0 pt-1 cursor-pointer">
                 <input type="hidden" name="is_active" value="0">
                 <input type="checkbox" name="is_active" value="1" {{ old('is_active', $row->is_active ?? true) ? 'checked' : '' }}>
                 Active (available for bookings)

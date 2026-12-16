@@ -99,8 +99,9 @@ class ClientDiscountVerificationTest extends TestCase
             ->assertRedirect();
 
         $booking = Booking::where('accommodation_unit_id', $unit->id)->latest('id')->firstOrFail();
-        $this->assertEquals(400.00, (float) $booking->discount_amount);
-        $this->assertEquals(1600.00, (float) $booking->total_amount);
+        // ID-required discounts stay pending (₱0 deducted) until Admin verifies the ID proof.
+        $this->assertEquals(0.00, (float) $booking->discount_amount);
+        $this->assertEquals(2000.00, (float) $booking->total_amount);
         $this->assertSame('Elena Santos', $booking->discount_holder_name);
         $this->assertSame('PWD-2026-00412', $booking->discount_id_number);
         $this->assertSame('pending', $booking->discount_verification_status);
@@ -113,7 +114,16 @@ class ClientDiscountVerificationTest extends TestCase
             ->assertOk()
             ->assertSee('Elena Santos')
             ->assertSee('PWD-2026-00412')
-            ->assertSee('View ID proof');
+            ->assertSee('Open full ID photo');
+
+        // 4. Once Admin approves the ID proof, the 20% PWD discount (₱400) is applied.
+        $this->actingAs($admin)
+            ->post(route('bookings.discount-verify', $booking), ['decision' => 'approved'])
+            ->assertRedirect();
+        $booking->refresh();
+        $this->assertSame('approved', $booking->discount_verification_status);
+        $this->assertEquals(400.00, (float) $booking->discount_amount);
+        $this->assertEquals(1600.00, (float) $booking->total_amount);
     }
 
     public function test_promo_code_discount_requires_matching_code(): void

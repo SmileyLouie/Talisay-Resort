@@ -284,6 +284,8 @@
     $cancelled = $booking?->status === \App\Models\Booking::STATUS_CANCELLED;
     $amountFormatted = number_format((float) $qr['amount'], 2);
     $gcashMeta = $payment->metadata['gcash_qr'] ?? [];
+    $submitted = ! $paid && ! empty($gcashMeta['paid_at']) && ($payment->metadata['proof_status'] ?? '') === 'submitted';
+    $showReceipt = $paid || $submitted;
     $guestPhone = preg_replace('/\D+/', '', (string) ($booking?->user?->phone ?? ''));
     if (strlen($guestPhone) === 10 && str_starts_with($guestPhone, '9')) {
         $guestPhone = '0'.$guestPhone;
@@ -302,21 +304,27 @@
 
     <div class="gc-card">
         <div class="gc-merchant-bar">
-            <div class="kicker">{{ $paid ? 'Paid to Merchant' : 'Pay Merchant via QR' }}</div>
+            <div class="kicker">{{ $paid ? 'Paid to Merchant' : ($submitted ? 'Submitted to Merchant' : 'Pay Merchant via QR') }}</div>
             <div class="merchant">{{ $resortInfo['name'] ?? 'Talisay Beach Resort' }}</div>
             <div class="sub">{{ $qr['account_name'] }} · {{ $qr['account_number'] }}</div>
             <div class="gc-amount-box">
-                <span>{{ $paid ? 'Amount Paid' : 'Fixed Amount Due' }}</span>
+                <span>{{ $showReceipt ? 'Amount Paid' : 'Fixed Amount Due' }}</span>
                 <strong>₱{{ $amountFormatted }}</strong>
             </div>
         </div>
 
         <div class="gc-body">
-            @if($paid)
+            @if($showReceipt)
                 <div class="gc-success-head">
                     <div class="gc-check-circle"><i class="bi bi-check-lg"></i></div>
-                    <h2>Successfully Paid!</h2>
-                    <p>Your reservation <strong>{{ $qr['booking_ref'] }}</strong> is now confirmed.</p>
+                    <h2>{{ $paid ? 'Successfully Paid!' : 'Payment Submitted!' }}</h2>
+                    <p>
+                        @if($paid)
+                            Your reservation <strong>{{ $qr['booking_ref'] }}</strong> is now confirmed.
+                        @else
+                            Your GCash payment for <strong>{{ $qr['booking_ref'] }}</strong> was submitted and is waiting for Admin/Staff approval.
+                        @endif
+                    </p>
                 </div>
 
                 <div class="gc-ref-pill">

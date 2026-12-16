@@ -1212,23 +1212,23 @@
                     <div class="manual-head">
                         <div>
                             <h5 id="deleteUnitModalTitle">{{ __('Delete Room / Cottage') }}</h5>
-                            <p>{{ __('Provide a reason for removing this unit from the resort inventory.') }}</p>
+                            <p id="deleteUnitModalSub">{{ __('Provide a reason for removing this unit from the resort inventory.') }}</p>
                         </div>
                         <button type="button" class="manual-close" data-bs-dismiss="modal" aria-label="Close">
                             <i class="bi bi-x-lg"></i>
                         </button>
                     </div>
                     <div class="modal-body space-y-3">
-                        <div id="deleteUnitBookingWarn" class="hidden rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs font-semibold text-rose-900">
-                            <i class="bi bi-lock-fill me-1"></i>
-                            {{ __('Cannot delete: This room/cottage has active or upcoming bookings.') }}
+                        <div id="deleteUnitBookingWarn" class="hidden rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-xs font-semibold text-rose-900 leading-relaxed">
+                            <i class="bi bi-info-circle-fill me-1.5"></i>
+                            <span id="deleteUnitBookingWarnText">{{ __('This room/cottage cannot be deleted because it currently has an active or upcoming booking on a scheduled date.') }}</span>
                         </div>
-                        <div class="manual-row manual-row-top">
+                        <div id="deleteUnitReasonWrap" class="manual-row manual-row-top">
                             <label for="deleteUnitReason">{{ __('Reason for deletion') }} <span class="req-star">*</span></label>
                             <textarea name="deleted_reason" id="deleteUnitReason" rows="2" minlength="3" maxlength="500" required class="form-control-clean text-xs" placeholder="{{ __('Reason for deletion') }}"></textarea>
                         </div>
                     </div>
-                    <div class="manual-foot">
+                    <div id="deleteUnitFooter" class="manual-foot">
                         <button type="button" class="btn-secondary-clean" data-bs-dismiss="modal">{{ __('Cancel') }}</button>
                         <button type="submit" id="deleteUnitSubmitBtn" class="btn-ocean" style="background:#dc2626;border-color:#dc2626;">{{ __('Delete unit') }}</button>
                     </div>
@@ -1247,17 +1247,51 @@
             @endif
     });
         function autoCalcHourlyRate(nightInput, hourlyId) {
-    const hourlyField = document.getElementById(hourlyId);
-    if (!hourlyField) return;
-    const raw = String(nightInput.value || '').trim();
-    const nightly = Number(raw);
-    if (raw !== '' && Number.isFinite(nightly) && nightly > 0) {
-        hourlyField.value = (Math.round((nightly / 12) * 100) / 100).toFixed(2);
-    } else {
-        hourlyField.value = '';
-    }
-    hourlyField.dispatchEvent(new Event('input', { bubbles: true }));
-}
+            const hourlyField = document.getElementById(hourlyId);
+            if (!hourlyField) return;
+            const prefix = hourlyId.replace(/Hourly$/, '');
+            const autoCb = document.getElementById(prefix + 'AutoHourly');
+            if (autoCb && !autoCb.checked) return;
+            const nightly = parseFloat(nightInput.value);
+            if (!isNaN(nightly) && nightly > 0) {
+                hourlyField.value = (Math.round((nightly / 12) * 100) / 100).toFixed(2);
+            } else {
+                hourlyField.value = '';
+            }
+            hourlyField.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        function toggleHourlyAutoMode(checkbox, priceId, hourlyId) {
+            const priceField = document.getElementById(priceId);
+            const hourlyField = document.getElementById(hourlyId);
+            if (!hourlyField) return;
+            if (checkbox.checked && priceField) {
+                autoCalcHourlyRate(priceField, hourlyId);
+            } else {
+                hourlyField.focus();
+            }
+        }
+        function syncExtraGuestRulePreview(prefix) {
+            const preview = document.getElementById(prefix + 'ExtraGuestPreview');
+            if (!preview) return;
+            const extra = Math.max(0, parseInt(document.getElementById(prefix + 'ExtraGuests')?.value || '0', 10) || 0);
+            const rawAge = String(document.getElementById(prefix + 'ExtraMaxAge')?.value ?? '').trim();
+            const fee = Math.max(0, parseFloat(document.getElementById(prefix + 'ExtraFee')?.value || '0') || 0);
+            if (extra <= 0) {
+                preview.innerHTML = 'Leave extra = 0 for no add-on. Example: <strong>+2 extra</strong>, <strong>≤ 3 yrs old</strong>, <strong>₱0</strong> allows 2 extra kids aged 3 &amp; below for free.';
+                return;
+            }
+            const feeText = fee > 0 ? ('₱' + fee.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' / extra') : 'Free';
+            if (rawAge !== '' && !Number.isNaN(Number(rawAge))) {
+                const maxAge = Math.max(0, Math.min(17, parseInt(rawAge, 10) || 0));
+                const noun = extra === 1 ? 'kid' : 'kids';
+                const ageText = maxAge === 0 ? 'under 1 yr old' : ('age ' + maxAge + ' & below');
+                preview.innerHTML = '<span class="text-sky-700 font-semibold"><i class="bi bi-check-circle-fill me-1"></i>Rule preview:</span> Allows <strong>+' + extra + ' extra ' + noun + '</strong> (' + ageText + ' · ' + feeText + '). Adults cannot use kid-only extra slots.';
+            } else {
+                const noun = extra === 1 ? 'guest' : 'guests';
+                preview.innerHTML = '<span class="text-sky-700 font-semibold"><i class="bi bi-check-circle-fill me-1"></i>Rule preview:</span> Allows <strong>+' + extra + ' extra ' + noun + '</strong> (any age · ' + feeText + ').';
+            }
+        }
 function openEditModal(unit) {
             document.getElementById('editModalTitle').textContent = 'Edit ' + unit.unit_number;
             document.getElementById('editUnitForm').action = '/accommodations/' + unit.id;
@@ -1289,6 +1323,13 @@ function openEditModal(unit) {
             } else {
                 document.getElementById('editAdults').value = unit.max_adults || unit.max_occupancy;
                 document.getElementById('editChildren').value = unit.max_children || 0;
+                const extraGuestsEl = document.getElementById('editExtraGuests');
+                const extraMaxAgeEl = document.getElementById('editExtraMaxAge');
+                const extraFeeEl = document.getElementById('editExtraFee');
+                if (extraGuestsEl) extraGuestsEl.value = unit.extra_guests_allowed ?? 0;
+                if (extraMaxAgeEl) extraMaxAgeEl.value = (unit.extra_guest_max_age !== null && unit.extra_guest_max_age !== undefined) ? unit.extra_guest_max_age : '';
+                if (extraFeeEl) extraFeeEl.value = Number(unit.extra_guest_fee || 0) > 0 ? Number(unit.extra_guest_fee).toFixed(2) : 0;
+                syncExtraGuestRulePreview('edit');
             }
             document.getElementById('editFloorArea').value = unit.floor_area_sqm || '';
             document.getElementById('editDescription').value = unit.description || '';
@@ -1989,17 +2030,29 @@ function openEditModal(unit) {
         function openDeleteUnitModal(unit) {
             const form = document.getElementById('deleteUnitForm');
             const title = document.getElementById('deleteUnitModalTitle');
+            const sub = document.getElementById('deleteUnitModalSub');
             const reason = document.getElementById('deleteUnitReason');
+            const reasonWrap = document.getElementById('deleteUnitReasonWrap');
+            const footer = document.getElementById('deleteUnitFooter');
             const warn = document.getElementById('deleteUnitBookingWarn');
+            const warnText = document.getElementById('deleteUnitBookingWarnText');
             const submitBtn = document.getElementById('deleteUnitSubmitBtn');
             if (!form) return;
             form.action = '/accommodations/' + encodeURIComponent(unit.id);
-            if (title) title.textContent = 'Delete ' + unit.name;
-            if (reason) reason.value = '';
             const blocked = !!unit.has_bookings;
+            if (title) title.textContent = blocked ? ('Cannot Delete ' + unit.name) : ('Delete ' + unit.name);
+            if (sub) sub.classList.toggle('hidden', blocked);
             if (warn) warn.classList.toggle('hidden', !blocked);
+            if (warnText && blocked) {
+                warnText.textContent = unit.name + ' cannot be deleted because it currently has an active booking on a scheduled date. Complete or cancel all active bookings first.';
+            }
+            if (reasonWrap) reasonWrap.classList.toggle('hidden', blocked);
+            if (footer) footer.classList.toggle('hidden', blocked);
+            if (reason) {
+                reason.value = '';
+                reason.disabled = blocked;
+            }
             if (submitBtn) submitBtn.disabled = blocked;
-            if (reason) reason.disabled = blocked;
             bootstrap.Modal.getOrCreateInstance(document.getElementById('deleteUnitModal')).show();
         }
         function checkUnitNumber(input) {
@@ -2564,6 +2617,35 @@ function openEditModal(unit) {
             document.getElementById('createTourVideo')?.addEventListener('change', () => renderVideoFileBar('create', null));
             document.getElementById('createPhotos')?.addEventListener('change', () => renderPhotoFileBar('create', null));
             document.getElementById('createUnitModal')?.addEventListener('show.bs.modal', () => {
+                const form = document.querySelector('#createUnitModal form');
+                if (form) {
+                    form.querySelectorAll('input[type="text"], input[type="number"], textarea').forEach((el) => {
+                        el.value = '';
+                        el.setCustomValidity?.('');
+                    });
+                    form.querySelectorAll('select').forEach((sel) => {
+                        sel.selectedIndex = 0;
+                    });
+                    form.querySelectorAll('input[type="checkbox"].js-amenity-check').forEach((cb) => {
+                        cb.checked = false;
+                    });
+                    form.querySelectorAll('input[type="file"]').forEach((fi) => {
+                        fi.value = '';
+                    });
+                    const autoHr = document.getElementById('createAutoHourly');
+                    if (autoHr) autoHr.checked = true;
+                    const hiddenUnitNo = document.getElementById('createUnitNumber');
+                    if (hiddenUnitNo) hiddenUnitNo.value = '';
+                    const amenityTxt = form.querySelector('.js-amenity-dd-text');
+                    if (amenityTxt) {
+                        amenityTxt.textContent = 'Select amenities';
+                        amenityTxt.classList.add('is-placeholder');
+                    }
+                    const hint = document.getElementById('createUnitNoHint');
+                    if (hint) hint.textContent = '';
+                    const wrap = document.getElementById('createUnitNoWrap');
+                    if (wrap) wrap.classList.remove('is-taken');
+                }
                 renderVideoFileBar('create', null);
                 renderPhotoFileBar('create', null);
             });

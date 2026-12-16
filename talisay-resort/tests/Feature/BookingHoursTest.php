@@ -42,11 +42,11 @@ class BookingHoursTest extends TestCase
             'booking_date' => $in, 'check_in_date' => $in, 'check_out_date' => $out,
             'nights_count' => 1, 'guests_count' => 2, 'status' => $status, 'total_amount' => 1000,
         ]);
-        $book('TBR-BUSY1', '2026-11-20', '2026-11-22', Booking::STATUS_PAID);
+        $busy = $book('TBR-BUSY1', '2026-11-20', '2026-11-22', Booking::STATUS_PAID);
         $book('TBR-GONE1', '2026-11-25', '2026-11-26', 'cancelled');
         $book('TBR-PAST1', '2026-11-01', '2026-11-03', Booking::STATUS_PAID);
 
-        $this->assertSame([['check_in' => '2026-11-20', 'check_out' => '2026-11-22']], Booking::exclusiveBlockedRanges());
+        $this->assertSame([['booking_id' => $busy->id, 'check_in' => '2026-11-20', 'check_out' => '2026-11-22']], Booking::exclusiveBlockedRanges());
         $this->assertTrue(Booking::hasSpecialResortConflict('2026-11-21', '2026-11-23'));
         $this->assertFalse(Booking::hasSpecialResortConflict('2026-11-22', '2026-11-24'));
 

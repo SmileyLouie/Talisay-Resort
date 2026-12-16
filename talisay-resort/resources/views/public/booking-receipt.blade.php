@@ -173,14 +173,47 @@
     $allActs = $groupBookings->flatMap(fn ($b) => $b->activities ?? collect())->values();
     $activitiesTotal = (float) $allActs->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity));
     $grandTotal = round((float) $groupBookings->sum(fn ($b) => (float) $b->total_amount), 2);
-    $subtotalBase = round((float) $groupBookings->sum(fn ($b) => (float) ($b->subtotal_amount ?? 0) > 0 ? (float) $b->subtotal_amount : (float) $b->total_amount), 2);
+    $discountTotal = round((float) $groupBookings->sum(fn ($b) => (float) ($b->discount_amount ?? 0)), 2);
+    $rawSubtotalBase = round((float) $groupBookings->sum(fn ($b) => (float) ($b->subtotal_amount ?? 0) > 0 ? (float) $b->subtotal_amount : (float) $b->total_amount), 2);
+    // Keep subtotal synced with current total + discount even if stay was rescheduled/extended.
+    $expectedSubtotal = round($grandTotal + $discountTotal, 2);
+    $subtotalBase = abs($rawSubtotalBase - $expectedSubtotal) > 0.05 && $booking->tax_pricing_method !== 'exclusive'
+        ? $expectedSubtotal
+        : $rawSubtotalBase;
     $roomAmount = max(0, $subtotalBase - $activitiesTotal);
+
+    $collectedTotal = round((float) $groupBookings->sum(fn ($b) => $b->payment ? (float) $b->payment->amountCollected() : 0.0), 2);
     $dueNow = round((float) ($pay?->chargeAmount() ?? $grandTotal), 2);
-    $balance = round((float) $groupBookings->sum(fn ($b) => (float) ($b->payment?->metadata['balance'] ?? 0)), 2);
-    if ($balance <= 0 && $dueNow < $grandTotal) {
-        $balance = round(max(0, $grandTotal - $dueNow), 2);
+    $payMeta = is_array($pay?->metadata) ? $pay->metadata : [];
+    $isDownpaymentPlan = ($payMeta['payment_plan'] ?? 'full') === 'down'
+        || ! empty($payMeta['is_downpayment'])
+        || ! empty($payMeta['custom_downpayment'])
+        || ($collectedTotal > 0 && $collectedTotal + 0.01 < $grandTotal)
+        || ($dueNow > 0 && $dueNow + 0.01 < $grandTotal);
+    $dpPercent = (int) ($payMeta['down_payment_percent'] ?? 0);
+    $downpaymentAmt = 0.0;
+    if ($isDownpaymentPlan) {
+        if (! empty($payMeta['downpayment_amount']) && (float) $payMeta['downpayment_amount'] > 0) {
+            $downpaymentAmt = round((float) $payMeta['downpayment_amount'], 2);
+        } elseif ($collectedTotal > 0 && $collectedTotal < $grandTotal) {
+            $downpaymentAmt = $collectedTotal;
+        } elseif ($dueNow > 0 && $dueNow < $grandTotal) {
+            $downpaymentAmt = $dueNow;
+        } elseif ($dpPercent > 0 && $dpPercent < 100) {
+            $downpaymentAmt = round($grandTotal * ($dpPercent / 100), 2);
+        }
     }
+    $rescheduleDiff = round((float) ($payMeta['reschedule_diff'] ?? 0), 2);
     $paidOk = in_array($payStatus, ['success', 'paid'], true) || in_array($booking->status, ['paid', 'checked_in', 'checked_out', 'completed'], true);
+    $displayPaidAmt = $collectedTotal > 0 ? $collectedTotal : ($paidOk ? $dueNow : 0.0);
+    if ($displayPaidAmt > 0) {
+        $balance = round(max(0, $grandTotal - $displayPaidAmt), 2);
+    } else {
+        $balance = round((float) $groupBookings->sum(fn ($b) => (float) ($b->payment?->metadata['balance'] ?? 0)), 2);
+        if ($balance <= 0 && $dueNow < $grandTotal) {
+            $balance = round(max(0, $grandTotal - $dueNow), 2);
+        }
+    }
     $badgeStatus = $paidOk ? 'paid' : $booking->status;
     $unitName = $booking->isSpecialResort()
         ? 'Exclusive full resort'
@@ -210,7 +243,7 @@
     <div class="lp-banner-box">
         <div class="lp-eyebrow">Receipt</div>
         <h1>Booking receipt</h1>
-        <p>{{ $booking->reference_no }} · {{ $unitName }}</p>
+        <p>{{ $booking->displayReference() }} · {{ $unitName }}</p>
     </div>
 </section>
 
@@ -247,7 +280,7 @@
                 <div class="rc-ref">
                     <div>
                         <strong>Booking reference</strong>
-                        <span>{{ $booking->reference_no }}</span>
+                        <span>{{ $booking->displayReference() }}</span>
                     </div>
                 </div>
 
@@ -260,7 +293,7 @@
                             <strong>Room / cottage</strong>
                             <span>{{ $unitName }}@if($unitMeta)<small>{{ $unitMeta }}</small>@endif</span>
                         </div>
-                        <div class="rc-fact"><strong>Guests</strong><span>{{ $booking->guests_count }}</span></div>
+                        <div class="rc-fact"><strong>Guests</strong><span>{{ $booking->groupGuestsCount() }}</span></div>
                         <div class="rc-fact" style="grid-column: 1 / -1;"><strong>Stay</strong><span>{{ $stayLabel }}</span></div>
                     </div>
                 </div>
@@ -271,10 +304,15 @@
                     @php
                         $cov = $booking->paymentCoverageStatus();
                         $tim = $booking->paymentTimingStatus();
+                        $isCustomDp = ! empty($pay?->metadata['custom_downpayment']);
+                        $customDpPct = (int) ($pay?->metadata['down_payment_percent'] ?? 0);
+                        $covDisplay = ($isCustomDp && $customDpPct > 0 && $customDpPct < 100)
+                            ? "Custom Downpayment ({$customDpPct}%)"
+                            : $cov['label'];
                     @endphp
                     <div class="rc-facts">
                         <div class="rc-fact"><strong>Method</strong><span>{{ $methodLabel }}</span></div>
-                        <div class="rc-fact"><strong>Payment Status</strong><span>{{ $cov['label'] }} · {{ $tim['label'] }}</span></div>
+                        <div class="rc-fact"><strong>Payment Status</strong><span>{{ $covDisplay }} · {{ $tim['label'] }}</span></div>
                         <div class="rc-fact"><strong>Verification</strong><span>{{ ucfirst(str_replace('_', ' ', $payStatus)) }}</span></div>
                         <div class="rc-fact"><strong>Transaction</strong><span>{{ $pay?->transaction_id ?: '—' }}</span></div>
                     </div>
@@ -285,7 +323,9 @@
                     @foreach($groupBookings as $gb)
                         @php
                             $gbActs = (float) ($gb->activities ?? collect())->sum(fn ($row) => (float) $row->price * max(1, (int) $row->quantity));
-                            $gbSub = (float) ($gb->subtotal_amount ?? 0) > 0 ? (float) $gb->subtotal_amount : (float) $gb->total_amount;
+                            $gbRawSub = (float) ($gb->subtotal_amount ?? 0) > 0 ? (float) $gb->subtotal_amount : (float) $gb->total_amount;
+                            $gbExpectedSub = round((float) $gb->total_amount + (float) ($gb->discount_amount ?? 0), 2);
+                            $gbSub = abs($gbRawSub - $gbExpectedSub) > 0.05 && $gb->tax_pricing_method !== 'exclusive' ? $gbExpectedSub : $gbRawSub;
                             $gbUnitAmt = max(0, $gbSub - $gbActs);
                             $gbIsCottage = ! $gb->isSpecialResort() && ($gb->accommodationUnit?->unit_type === 'cottage');
                             $gbUnitMeta = $gb->accommodationUnit
@@ -326,15 +366,15 @@
                             ? ($booking->price_breakdown['tax_note'] ?? null)
                             : null;
 
-                        // For legacy bookings created before VAT snapshot columns were populated,
-                        // display inclusive VAT breakdown when resort is VAT-registered.
-                        if ($taxAmt <= 0 && empty($booking->tax_registration_type) && $taxCfg->chargesGuestVat()) {
-                            $taxRateVal = (float) ($taxCfg->vat_rate ?? 12);
+                        // Recompute inclusive VAT if legacy booking or if stay total changed after reschedule/extension.
+                        $vatTotalMismatch = $taxPricing !== 'exclusive' && $taxAmt > 0 && abs(($taxableAmt + $taxAmt) - $grandTotal) > 0.05;
+                        if (($taxAmt <= 0 && empty($booking->tax_registration_type) && $taxCfg->chargesGuestVat()) || $vatTotalMismatch) {
+                            $taxRateVal = $taxRateVal > 0 ? $taxRateVal : (float) ($taxCfg->vat_rate ?? 12);
                             $taxPricing = 'inclusive';
                             $divisor = 1 + ($taxRateVal / 100);
                             $taxableAmt = round($grandTotal / $divisor, 2);
                             $taxAmt = round($grandTotal - $taxableAmt, 2);
-                            $taxNote = 'Prices include '.rtrim(rtrim(number_format($taxRateVal, 2), '0'), '.').'% VAT.';
+                            $taxNote = $taxNote ?: ('Prices include '.rtrim(rtrim(number_format($taxRateVal, 2), '0'), '.').'% VAT.');
                         }
                         $taxRateLabel = rtrim(rtrim(number_format($taxRateVal, 2), '0'), '.');
                         $taxIncludedLabel = $taxPricing === 'inclusive' ? ' included' : '';
@@ -342,7 +382,15 @@
                     <div class="rc-totals">
                         <div class="row"><span>Subtotal</span><span>₱{{ number_format($subtotalBase, 2) }}</span></div>
                         @if($discountAmt > 0)
-                            <div class="row"><span>Discount{{ $booking->discount_label ? ' ('.$booking->discount_label.')' : '' }}</span><span>-₱{{ number_format($discountAmt, 2) }}</span></div>
+                            @php
+                                $rcDiscModel = $booking->discount;
+                                $rcGuests = max(1, (int) ($booking->guests_count ?? 1));
+                                $rcElig = max(1, (int) ($booking->eligible_discount_guests ?? 1));
+                                $rcShareNote = ($rcGuests > 1 && $rcDiscModel && $rcDiscModel->usesProportionalForUnit($booking->accommodationUnit?->unit_type))
+                                    ? " · {$rcElig} of {$rcGuests} guests"
+                                    : '';
+                            @endphp
+                            <div class="row"><span>Discount{{ $booking->discount_label ? ' ('.$booking->discount_label.$rcShareNote.')' : '' }}</span><span>-₱{{ number_format($discountAmt, 2) }}</span></div>
                         @endif
                         @if($taxAmt > 0)
                             <div class="row"><span>VATable sales</span><span>₱{{ number_format($taxableAmt, 2) }}</span></div>
@@ -352,18 +400,82 @@
                             </div>
                         @endif
                         <div class="row"><span>Total charge</span><span>₱{{ number_format($grandTotal, 2) }}</span></div>
+                        @if($isDownpaymentPlan && $downpaymentAmt > 0)
+                            <div class="row" style="color:#0369a1;">
+                                <span>Downpayment{{ $dpPercent > 0 && $dpPercent < 100 ? " ({$dpPercent}%)" : '' }}{{ $collectedTotal > 0 ? ' · Paid' : '' }}</span>
+                                <span>₱{{ number_format($downpaymentAmt, 2) }}</span>
+                            </div>
+                        @endif
+                        @if($rescheduleDiff > 0 && $payStatus === 'pending')
+                            <div class="row due">
+                                <span>Additional stay charge (rescheduled)</span>
+                                <span>+₱{{ number_format($rescheduleDiff, 2) }}</span>
+                            </div>
+                        @endif
                         @if($taxNote)
                             <p style="margin:.35rem 0 0;font-size:.72rem;color:#64748b;font-weight:600;">{{ $taxNote }}</p>
                         @endif
+                        @if($displayPaidAmt > 0 || ! $isDownpaymentPlan)
                         <div class="row {{ $dueNow > 0 && ! $paidOk ? 'due' : '' }} grand">
-                            <span>{{ $paidOk ? 'Paid' : 'Amount due now' }}</span>
-                            <span>₱{{ number_format($dueNow, 2) }}</span>
+                            <span>{{ $displayPaidAmt > 0 ? 'Amount paid' : 'Amount due now' }}</span>
+                            <span>₱{{ number_format($displayPaidAmt > 0 ? $displayPaidAmt : $dueNow, 2) }}</span>
                         </div>
+                        @endif
                         @if($balance > 0)
-                        <div class="row"><span>Balance at check-in</span><span>₱{{ number_format($balance, 2) }}</span></div>
+                        <div class="row due" @if($displayPaidAmt <= 0 && $isDownpaymentPlan) style="margin-top:.35rem;padding-top:.45rem;border-top:1px solid rgba(148,163,184,.25);font-size:.95rem;" @endif><span>Balance at check-in</span><span>₱{{ number_format($balance, 2) }}</span></div>
                         @endif
                     </div>
                 </div>
+
+                @php
+                    $receiptGuests = \App\Models\BookingGuest::ready()
+                        ? $booking->guests()->with(['discount', 'discountClaim'])->get()
+                        : collect();
+                @endphp
+                @if($receiptGuests->isNotEmpty())
+                <div class="rc-card">
+                    <span class="rc-kicker">Registered Guest List ({{ $receiptGuests->count() }})</span>
+                    <div style="margin-top:8px;overflow-x:auto;">
+                        <table style="width:100%;border-collapse:collapse;font-size:.8rem;">
+                            <thead>
+                                <tr style="border-bottom:1px solid #e2e8f0;color:#64748b;text-align:left;">
+                                    <th style="padding:5px 6px;">#</th>
+                                    <th style="padding:5px 6px;">Full Name</th>
+                                    <th style="padding:5px 6px;">Age</th>
+                                    <th style="padding:5px 6px;">Discount</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach($receiptGuests as $rg)
+                                <tr style="border-bottom:1px solid #f1f5f9;">
+                                    <td style="padding:6px;font-weight:700;color:#64748b;">{{ $rg->guest_index }}</td>
+                                    <td style="padding:6px;font-weight:600;color:#0f172a;">
+                                        {{ $rg->fullName() }}
+                                        @if($rg->is_primary)
+                                            <span style="font-size:.68rem;background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:999px;font-weight:700;">Primary</span>
+                                        @endif
+                                    </td>
+                                    <td style="padding:6px;color:#334155;">
+                                        {{ $rg->age !== null ? $rg->age . ' yrs' : '—' }}
+                                        <span style="font-size:.68rem;color:#64748b;">({{ $rg->categoryLabel() }})</span>
+                                    </td>
+                                    <td style="padding:6px;color:#334155;">
+                                        @if($rg->discountClaim)
+                                            <strong>{{ $rg->discountClaim->discount_name }}</strong>
+                                            <span style="font-size:.7rem;color:#64748b;">({{ ucfirst($rg->discountClaim->status) }})</span>
+                                        @elseif($rg->discount)
+                                            {{ $rg->discount->name }}
+                                        @else
+                                            <span style="color:#94a3b8;">—</span>
+                                        @endif
+                                    </td>
+                                </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                @endif
 
                 @if($booking->special_requests)
                 <div class="rc-card">

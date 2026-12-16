@@ -55,3 +55,86 @@ Artisan::command('integration:retry', function () {
 })->purpose('Retry failed Supabase synchronization jobs');
 
 Schedule::command('integration:retry')->everyFiveMinutes();
+
+Artisan::command('privacy:purge-expired-id-proofs', function () {
+    $days = \App\Support\ResortPolicy::idProofRetentionDays();
+    $cutoff = now('Asia/Manila')->subDays($days);
+    $disk = \Illuminate\Support\Facades\Storage::disk('public');
+    $mask = static function (?string $num): ?string {
+        $clean = trim((string) $num);
+        if ($clean === '' || str_starts_with($clean, '****')) {
+            return $clean !== '' ? $clean : null;
+        }
+        $tail = mb_substr($clean, -4);
+        return '****' . $tail;
+    };
+
+    $purgedBookings = 0;
+    $bookings = \App\Models\Booking::query()
+        ->whereNotNull('discount_proof_path')
+        ->whereIn('status', [
+            \App\Models\Booking::STATUS_CHECKED_OUT,
+            \App\Models\Booking::STATUS_COMPLETED,
+            \App\Models\Booking::STATUS_CANCELLED,
+            \App\Models\Booking::STATUS_EXPIRED,
+            \App\Models\Booking::STATUS_NO_SHOW,
+        ])
+        ->where(function ($q) use ($cutoff) {
+            $q->where('checked_out_at', '<=', $cutoff)
+                ->orWhere(function ($sub) use ($cutoff) {
+                    $sub->whereNull('checked_out_at')->where('updated_at', '<=', $cutoff);
+                });
+        })
+        ->get();
+
+    foreach ($bookings as $b) {
+        if ($b->discount_proof_path && $disk->exists($b->discount_proof_path)) {
+            $disk->delete($b->discount_proof_path);
+        }
+        $b->update([
+            'discount_proof_path' => null,
+            'discount_id_number'  => $mask($b->discount_id_number),
+        ]);
+        \App\Models\AuditLog::log('id_proof_purged_privacy', $b, null, [
+            'retention_days' => $days,
+            'masked_id'      => $b->discount_id_number,
+        ]);
+        $purgedBookings++;
+    }
+
+    $purgedClaims = 0;
+    if (\App\Models\BookingDiscountClaim::ready()) {
+        $claims = \App\Models\BookingDiscountClaim::query()
+            ->whereNotNull('proof_path')
+            ->whereHas('booking', function ($q) use ($cutoff) {
+                $q->whereIn('status', [
+                    \App\Models\Booking::STATUS_CHECKED_OUT,
+                    \App\Models\Booking::STATUS_COMPLETED,
+                    \App\Models\Booking::STATUS_CANCELLED,
+                    \App\Models\Booking::STATUS_EXPIRED,
+                    \App\Models\Booking::STATUS_NO_SHOW,
+                ])->where(function ($sub) use ($cutoff) {
+                    $sub->where('checked_out_at', '<=', $cutoff)
+                        ->orWhere(function ($s2) use ($cutoff) {
+                            $s2->whereNull('checked_out_at')->where('updated_at', '<=', $cutoff);
+                        });
+                });
+            })
+            ->get();
+
+        foreach ($claims as $c) {
+            if ($c->proof_path && $disk->exists($c->proof_path)) {
+                $disk->delete($c->proof_path);
+            }
+            $c->update([
+                'proof_path' => null,
+                'id_number'  => $mask($c->id_number) ?: '****',
+            ]);
+            $purgedClaims++;
+        }
+    }
+
+    $this->info("RA 10173 purge complete (retention={$days}d): bookings={$purgedBookings}, claims={$purgedClaims}");
+})->purpose('Purge expired Senior/PWD/Student ID proof photos per RA 10173 retention policy');
+
+Schedule::command('privacy:purge-expired-id-proofs')->dailyAt('03:15')->withoutOverlapping(15);

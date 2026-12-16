@@ -49,7 +49,44 @@ class AutomationService
     /** @return array<string, int> */
     public function runHourly(): array
     {
-        return ['arrival_reminders' => $this->sendArrivalReminders()];
+        return [
+            'arrival_reminders'         => $this->sendArrivalReminders(),
+            'upgrade_balance_reminders' => $this->sendUpgradeBalanceReminders(),
+        ];
+    }
+
+    /**
+     * Pre-arrival reminder for upgraded bookings that still have a remaining balance due.
+     */
+    public function sendUpgradeBalanceReminders(): int
+    {
+        $sent = 0;
+        $today = now('Asia/Manila')->startOfDay();
+        $horizon = $today->copy()->addDays(2)->toDateString();
+
+        $bookings = Booking::with(['payment', 'accommodationUnit'])
+            ->whereIn('status', [Booking::STATUS_PENDING, Booking::STATUS_PAID])
+            ->whereNotNull('modified_at')
+            ->whereNull('upgrade_balance_notified_at')
+            ->whereDate('check_in_date', '>=', $today->toDateString())
+            ->whereDate('check_in_date', '<=', $horizon)
+            ->get();
+
+        foreach ($bookings as $booking) {
+            $balance = $booking->balanceDue();
+            if ($balance <= 0) {
+                continue;
+            }
+            $this->tellGuest(
+                $booking,
+                'Remaining Balance Reminder for Your Upgraded Stay',
+                "Your arrival for upgraded booking {$booking->reference_no} (" . ($booking->accommodationUnit->unit_number ?? 'Unit') . ', check-in ' . $booking->checkInDate()->format('m/d/Y') . ') is approaching. Remaining balance due: ₱' . number_format($balance, 2) . '.'
+            );
+            $booking->update(['upgrade_balance_notified_at' => now()]);
+            $sent++;
+        }
+
+        return $sent;
     }
 
     /** @return array<string, int> */
@@ -131,9 +168,8 @@ class AutomationService
     }
 
     /**
-     * After check-in time plus the grace period, an unpaid booking whose
-     * guest never arrived is cancelled as a no-show. Bookings where the
-     * guest already sent money are never cancelled; the desk is alerted.
+     * After check-in time plus the configured grace period, any booking whose
+     * guest has neither checked in nor checked out is automatically marked as No-show.
      */
     public function handleNoShows(): int
     {
@@ -142,7 +178,7 @@ class AutomationService
             return 0;
         }
 
-        $cancelled = 0;
+        $marked = 0;
         $bookings = Booking::with('payment')
             ->whereIn('status', [Booking::STATUS_PENDING, Booking::STATUS_PAID])
             ->where('booking_type', 'regular')
@@ -155,7 +191,8 @@ class AutomationService
             if ($booking->created_at && $booking->created_at->gt($arrival) && $booking->created_at->lt($booking->departureAt())) {
                 $arrival = $booking->created_at->copy();
             }
-            $deadline = $arrival->addMinutes($grace);
+            $effectiveGrace = $booking->isHourly() ? min($grace, 60) : $grace;
+            $deadline = $arrival->copy()->addMinutes($effectiveGrace);
             if (now()->lt($deadline)) {
                 continue;
             }
@@ -165,29 +202,24 @@ class AutomationService
                 $booking->refresh();
             }
 
-            $moneySent = $booking->status === Booking::STATUS_PAID
-                || ($booking->payment && ($booking->payment->status === 'success' || $booking->payment->proof_path || $this->hasReference($booking)));
-
-            if (! $moneySent) {
-                if ($this->safely(fn () => $this->bookings->cancel($booking, "No-show: the guest did not arrive within {$grace} minutes of check-in time.", 'booking_no_show'))) {
-                    $cancelled++;
-                    $this->tellGuest($booking, 'Reservation Marked as No-Show', "You did not arrive for {$booking->reference_no} by " . $deadline->format('g:i A') . ', so the reservation was cancelled. Contact the resort if this is a mistake.');
-                }
-                continue;
-            }
-
-            if (now()->lt($booking->departureAt())) {
-                if (! $this->alreadyLogged('booking_no_show_alert', $booking)) {
-                    AuditLog::log('booking_no_show_alert', $booking);
-                    NotificationModel::notifyAdminsAndStaff('booking', 'Guest Has Not Checked In', "{$booking->guest_name} has not checked in for {$booking->reference_no} and has already sent payment. Contact the guest or update the booking.", ['booking_id' => $booking->id]);
-                }
-            } elseif ($booking->status === Booking::STATUS_PAID && ! $this->alreadyLogged('booking_ended_no_checkin', $booking)) {
-                AuditLog::log('booking_ended_no_checkin', $booking);
-                NotificationModel::notifyAdminsAndStaff('booking', 'Paid Stay Ended Without Check-in', "{$booking->reference_no} ({$booking->guest_name}) was paid but the guest never checked in, and the stay has ended. Mark it completed if the guest stayed, or cancel it and settle the refund.", ['booking_id' => $booking->id]);
+            $reason = "No-show: guest did not check in by " . $deadline->format('m/d/Y g:i A') . '.';
+            if ($this->safely(fn () => $this->bookings->markNoShow($booking, $reason, 'booking_auto_no_show'))) {
+                $marked++;
+                $this->tellGuest(
+                    $booking,
+                    'Reservation Marked as No-Show',
+                    "Your reservation {$booking->reference_no} was marked as No-show because no check-in was recorded by " . $deadline->format('g:i A') . '. Contact the resort if this is a mistake.'
+                );
+                NotificationModel::notifyAdminsAndStaff(
+                    'booking',
+                    'Booking Marked as No-Show',
+                    "{$booking->reference_no} ({$booking->guest_name}) was automatically marked as No-show after the check-in deadline (" . $deadline->format('g:i A') . ') passed.',
+                    ['booking_id' => $booking->id]
+                );
             }
         }
 
-        return $cancelled;
+        return $marked;
     }
 
     /** A checked-in stay is closed once its check-out time has passed. */

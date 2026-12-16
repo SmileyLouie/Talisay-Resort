@@ -106,13 +106,35 @@ class LocalGcashQrPaymentTest extends TestCase
         $payment->refresh();
         $booking->refresh();
 
-        $this->assertSame('success', $payment->status);
-        $this->assertSame(Booking::STATUS_PAID, $booking->status);
+        $this->assertSame('pending', $payment->status);
+        $this->assertSame('submitted', $payment->metadata['proof_status'] ?? null);
+        $this->assertSame(Booking::STATUS_PENDING, $booking->status);
         $this->assertMatchesRegularExpression('/^\d{13}$/', (string) $payment->transaction_id);
         $this->assertNotEmpty($payment->proof_path);
         Storage::disk('public')->assertExists($payment->proof_path);
 
-        // 6. Live polling endpoint now reports paid = true so desktop checkout auto-updates.
+        // 6. Live polling endpoint reports submitted while waiting for Admin/Staff approval.
+        $this->actingAs($this->guest)
+            ->getJson(route('tourist.payments.gcash-status', $payment))
+            ->assertOk()
+            ->assertJson([
+                'paid' => false,
+                'submitted' => true,
+                'status' => 'pending',
+                'booking_status' => Booking::STATUS_PENDING,
+                'reference_no' => $payment->transaction_id,
+            ]);
+
+        // 7. Re-visiting the QR URL shows the submitted GCash receipt & reference number (no duplicate form).
+        $receiptResp = $this->get(route('gcash.qr.checkout', ['token' => $token]));
+        $receiptResp->assertOk();
+        $receiptResp->assertSee('Payment Submitted!');
+        $receiptResp->assertSee($payment->transaction_id);
+
+        // 8. Once Admin approves the payment, status updates to paid = true and shows Successfully Paid!
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $this->actingAs($admin)->post(route('payments.approve', $payment))->assertRedirect();
+
         $this->actingAs($this->guest)
             ->getJson(route('tourist.payments.gcash-status', $payment))
             ->assertOk()
@@ -123,10 +145,9 @@ class LocalGcashQrPaymentTest extends TestCase
                 'reference_no' => $payment->transaction_id,
             ]);
 
-        // 7. Re-visiting the QR URL shows the official GCash receipt.
-        $receiptResp = $this->get(route('gcash.qr.checkout', ['token' => $token]));
-        $receiptResp->assertOk();
-        $receiptResp->assertSee('Successfully Paid!');
-        $receiptResp->assertSee($payment->transaction_id);
+        $this->get(route('gcash.qr.checkout', ['token' => $token]))
+            ->assertOk()
+            ->assertSee('Successfully Paid!')
+            ->assertSee($payment->transaction_id);
     }
 }

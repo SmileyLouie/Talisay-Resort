@@ -135,7 +135,7 @@
                                                     <tr>
                                                         <td>{{ $unit->unit_number }}</td>
                                                         <td>{{ $unit->type_label }} · {{ $unit->variant_label }}</td>
-                                                        <td>{{ (int) $unit->max_occupancy }}</td>
+                                                        <td>{{ $unit->partyLabel() }}</td>
                                                         <td>{{ $peso($unit->price_per_night) }}</td>
                                                     </tr>
                                                 @endforeach

@@ -137,7 +137,7 @@ class DashboardMoneyTest extends TestCase
 
         app(AutomationService::class)->handleNoShows();
         app(AutomationService::class)->handleNoShows();
-        $this->assertSame(1, AuditLog::where('action', 'booking_ended_no_checkin')->count());
+        $this->assertSame(1, AuditLog::where('action', 'booking_auto_no_show')->count());
     }
 
     public function test_dashboard_shows_today_and_money_cards(): void
@@ -148,9 +148,9 @@ class DashboardMoneyTest extends TestCase
             ->get(route('admin.dashboard'))
             ->assertOk()
             ->assertSee('Arrivals')
-            ->assertSee('Departures')
-            ->assertSee('In-house now')
-            ->assertSee('New bookings')
+            ->assertSee('Check-outs')
+            ->assertSee('Checked In')
+            ->assertSee('New Bookings')
             ->assertSee('₱1,500.00', false);
     }
 
@@ -167,11 +167,51 @@ class DashboardMoneyTest extends TestCase
             ->assertOk()
             ->assertSee('data-live-region="dash-bookings"', false)
             ->assertSeeInOrder(['TBR-FEED7', 'TBR-FEED6', 'TBR-FEED5', 'TBR-FEED4', 'TBR-FEED3'])
-            ->assertDontSee('TBR-FEED2')
-            ->assertDontSee('TBR-FEED1')
             ->getContent();
 
         $this->assertSame(5, substr_count($html, 'class="booking-row'));
+        preg_match('/<tbody[^>]*data-live-region="dash-bookings"[^>]*>(.*?)<\/tbody>/s', $html, $feedMatch);
+        $this->assertNotEmpty($feedMatch[1] ?? '');
+        $this->assertStringNotContainsString('TBR-FEED2', $feedMatch[1]);
+        $this->assertStringNotContainsString('TBR-FEED1', $feedMatch[1]);
+    }
+
+    public function test_arrivals_show_ready_to_checkin_and_disappear_once_checked_in(): void
+    {
+        $arrival = $this->booking([
+            'reference_no' => 'TBR-ARR-NOW',
+            'status' => Booking::STATUS_PAID,
+            'booking_date' => '2026-12-10',
+            'check_in_date' => '2026-12-10',
+            'check_out_date' => '2026-12-11',
+        ]);
+
+        $this->assertSame('ready', $arrival->displayStage());
+        $this->assertSame('Ready to Check-in', $arrival->listStageLabel());
+
+        $this->actingAs($this->admin)
+            ->get(route('bookings.index', ['today' => 'arrivals']))
+            ->assertOk()
+            ->assertSee('TBR-ARR-NOW')
+            ->assertSee('Ready to Check-in');
+
+        app(BookingService::class)->changeStatus($arrival, Booking::STATUS_CHECKED_IN);
+        $arrival->refresh();
+
+        $this->assertSame('check_in', $arrival->displayStage());
+        $this->assertSame('Checked-in', $arrival->listStageLabel());
+
+        $arrivalsHtml = $this->actingAs($this->admin)
+            ->get(route('bookings.index', ['today' => 'arrivals']))
+            ->assertOk()
+            ->getContent();
+        preg_match('/<tbody[^>]*>(.*?)<\/tbody>/s', $arrivalsHtml, $tbMatch);
+        $this->assertStringNotContainsString('TBR-ARR-NOW', $tbMatch[1] ?? '');
+
+        // On departure day while still checked in, badge shows Due to Check-out (not Checked-out).
+        Carbon::setTestNow(Carbon::parse('2026-12-11 09:00'));
+        $this->assertSame('due_out', $arrival->displayStage());
+        $this->assertSame('Due to Check-out', $arrival->listStageLabel());
     }
 
     public function test_reports_page_refreshes_paid_money_and_sits_in_the_main_sidebar(): void

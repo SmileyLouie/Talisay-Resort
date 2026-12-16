@@ -263,7 +263,7 @@
                     @if($editOld && $errors->any())
                         <div class="unit-modal-error">{{ $errors->first() }}</div>
                     @endif
-                    <img src="" alt="" id="galleryEditPreview" class="gal-edit-preview">
+                    <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" id="galleryEditPreview" class="gal-edit-preview">
                     <div class="manual-row">
                         <label for="galleryEditTitleInput">{{ __('Title') }} <span class="req-star">*</span></label>
                         <input type="text" name="title" id="galleryEditTitleInput" class="form-control-clean w-100" minlength="2" maxlength="80" required>

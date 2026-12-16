@@ -163,39 +163,79 @@ class ResortActivity extends Model
         return $d->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate());
     }
 
-    public function effectiveStatus(): string
+    /**
+     * True when this activity has reached its maximum guests or daily bookings limit on a given date.
+     */
+    public function isAtCapacityOn(?string $date = null): bool
     {
+        $day = $date ? \Carbon\Carbon::parse($date)->toDateString() : now()->toDateString();
+        if (! $this->daily_limit && ! $this->max_guests) {
+            return false;
+        }
+
+        $stats = static::usageQuery()
+            ->where('booking_activities.resort_activity_id', $this->id)
+            ->whereDate('bookings.check_in_date', $day)
+            ->selectRaw('COUNT(DISTINCT booking_activities.booking_id) as booking_count, COALESCE(SUM(booking_activities.quantity), 0) as people_count')
+            ->first();
+
+        $people = (int) ($stats->people_count ?? 0);
+        $bookingsCount = (int) ($stats->booking_count ?? 0);
+
+        if ($this->daily_limit && ($people >= $this->daily_limit || $bookingsCount >= $this->daily_limit)) {
+            return true;
+        }
+        if ($this->max_guests && $people >= $this->max_guests) {
+            return true;
+        }
+
+        return false;
+    }
+
+    public function effectiveStatus(?string $date = null): string
+    {
+        $day = $date ? \Carbon\Carbon::parse($date)->startOfDay() : now()->startOfDay();
+
         if (! $this->is_active) {
             return in_array($this->status, [self::STATUS_UNDER_MAINTENANCE, self::STATUS_UNAVAILABLE], true)
                 ? $this->status
                 : self::STATUS_UNAVAILABLE;
         }
         if ($this->hasScheduledUnavailability()) {
-            $today = now()->startOfDay();
-            if ($today->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate())) {
+            if ($day->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate())) {
                 return (string) $this->status;
             }
+        }
+        if ($this->isAtCapacityOn($day->toDateString())) {
+            return self::STATUS_UNAVAILABLE;
         }
 
         return self::STATUS_AVAILABLE;
     }
 
-    public function statusLabel(): string
+    public function statusLabel(?string $date = null): string
     {
+        $day = $date ? \Carbon\Carbon::parse($date)->startOfDay() : now()->startOfDay();
+
         if (! $this->is_active) {
-            return match ($this->effectiveStatus()) {
+            return match ($this->effectiveStatus($day->toDateString())) {
                 self::STATUS_UNDER_MAINTENANCE => 'Under Maintenance',
                 self::STATUS_UNAVAILABLE => 'Unavailable',
                 default => 'Available',
             };
         }
         if ($this->hasScheduledUnavailability()) {
-            $today = now()->startOfDay();
-            if ($today->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate())) {
+            if ($day->betweenIncluded($this->unavailable_from->copy()->startOfDay(), $this->unavailableUntilDate())) {
                 return $this->status === self::STATUS_UNDER_MAINTENANCE ? 'Under Maintenance' : 'Unavailable';
+            }
+            if ($this->isAtCapacityOn($day->toDateString())) {
+                return 'Unavailable';
             }
 
             return $this->status === self::STATUS_UNDER_MAINTENANCE ? 'Scheduled Maintenance' : 'Scheduled Unavailable';
+        }
+        if ($this->isAtCapacityOn($day->toDateString())) {
+            return 'Unavailable';
         }
 
         return 'Available';

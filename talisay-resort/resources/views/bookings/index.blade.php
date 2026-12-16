@@ -33,6 +33,36 @@
         </div>
     </div>
 
+    {{-- Post-Create Manual Booking Quick Actions --}}
+    @if(session('manual_created_booking'))
+        @php $mcb = session('manual_created_booking'); @endphp
+        <div class="mb-4 bg-sky-50 border border-sky-200 text-sky-900 px-4 py-3 rounded-2xl shadow-sm d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div class="d-flex align-items-center gap-2 text-sm">
+                <i class="bi bi-check-circle-fill text-sky-600 fs-5"></i>
+                <div>
+                    <strong>{{ $mcb['ref'] }}</strong> · {{ $mcb['guest'] }}
+                    <span class="text-slate-600 ms-1">{{ __('Manual booking saved.') }}</span>
+                </div>
+            </div>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <button type="button" class="btn-ocean btn-sm"
+                    onclick="const b = document.querySelector('button[data-booking-view-btn=\'1\'][data-id=\'{{ (int) $mcb['id'] }}\']'); if (b && typeof window.viewBooking === 'function') window.viewBooking(b);">
+                    <i class="bi bi-eye"></i> {{ __('View Details') }}
+                </button>
+                @if(!empty($mcb['payment_id']))
+                    <a href="{{ route('payments.show', $mcb['payment_id']) }}" class="btn-secondary-clean btn-sm">
+                        <i class="bi bi-receipt"></i> {{ __('Payment / Receipt') }}
+                    </a>
+                @endif
+                @if(!empty($mcb['is_today']))
+                    <a href="{{ route('bookings.checkins', ['search' => $mcb['ref']]) }}" class="btn-secondary-clean btn-sm">
+                        <i class="bi bi-door-open"></i> {{ __('Check-In & Out') }}
+                    </a>
+                @endif
+            </div>
+        </div>
+    @endif
+
     {{-- Validation Errors Alert --}}
     @if(isset($errors) && $errors->any())
         <div class="mb-6 bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3.5 rounded-2xl shadow-sm">
@@ -141,8 +171,20 @@
                                         ])->values(),
                                     ];
                                 @endphp
+                                @php
+                                    $rowSiblings = $booking->groupSiblings();
+                                    $rowIsMulti = $rowSiblings->count() > 1;
+                                    $rowUnitsLabel = $booking->groupUnitsLabel();
+                                    $rowVariantsLabel = $booking->groupVariantsLabel();
+                                    $rowGroupTotal = $booking->groupTotalAmount();
+                                @endphp
                                 <tr class="booking-row" data-id="{{ $booking->id }}">
-                                    <td><span class="res-ref">{{ $booking->reference_no }}</span></td>
+                                    <td>
+                                        <span class="res-ref">{{ $booking->displayReference() }}</span>
+                                        @if($rowIsMulti)
+                                            <div class="res-note">{{ $rowSiblings->count() }} Units</div>
+                                        @endif
+                                    </td>
                                     <td>
                                         <span class="res-guest">{{ $booking->guest_name }}</span>
                                         @if($booking->user?->trashed())
@@ -150,12 +192,12 @@
                                         @endif
                                     </td>
                                     <td>
-                                        {{ $booking->booking_type === 'special_resort' ? 'Full resort' : ($booking->accommodationUnit->unit_number ?? '—') }}
+                                        {{ $booking->booking_type === 'special_resort' ? 'Full resort' : $rowUnitsLabel }}
                                         @if($booking->modified_at)
                                             <div class="res-note">Modified</div>
                                         @endif
                                     </td>
-                                    <td>{{ $booking->booking_type === 'special_resort' ? '—' : ($booking->accommodationUnit->variant_label ?? '—') }}
+                                    <td>{{ $booking->booking_type === 'special_resort' ? '—' : $rowVariantsLabel }}
                                     </td>
                                     @php
                                         $hourIn = $hourOut = null;
@@ -177,7 +219,7 @@
                                     </td>
                                     <td>
                                         <span
-                                            class="res-status res-status-{{ $booking->listStage() }}">{{ $booking->listStageLabel() }}</span>
+                                            class="res-status res-status-{{ $booking->displayStage() }}">{{ $booking->listStageLabel() }}</span>
                                         @if($booking->booking_type === 'special_resort' && $booking->admin_approval_status === 'pending')
                                             <div class="res-note">Needs approval</div>
                                         @endif
@@ -208,49 +250,129 @@
                                             {{ $booking->isHourly() ? 'Hourly' : 'Nightly' }}
                                         @endif
                                     </td>
-                                    <td class="res-money">₱{{ number_format($booking->total_amount, 2) }}</td>
+                                    <td class="res-money">₱{{ number_format($rowGroupTotal, 2) }}</td>
                                     <td class="text-end">
                                         <button class="res-icon-btn" type="button" aria-label="Details" title="Details"
-                                            data-id="{{ $booking->id }}" data-ref="{{ $booking->reference_no }}"
+                                            data-id="{{ $booking->id }}" data-ref="{{ $booking->displayReference() }}"
                                             data-user-id="{{ $booking->user_id ?? '' }}"
                                             data-hour-start="{{ $booking->hour_start ? substr((string) $booking->hour_start, 0, 5) : '' }}"
                                             data-hours-count="{{ (int) ($booking->hours_count ?? 1) }}"
                                             @php
-                                                $rowActIds = $booking->activities->pluck('resort_activity_id')->filter()->map(fn ($v) => (int) $v)->values()->all();
-                                                $rowActsPayload = $booking->activities->map(fn ($a) => [
+                                                $rowAllActs = $rowSiblings->flatMap(fn ($sb) => $sb->activities ?? collect());
+                                                $rowActIds = $rowAllActs->pluck('resort_activity_id')->filter()->map(fn ($v) => (int) $v)->values()->all();
+                                                $rowActsPayload = $rowAllActs->map(fn ($a) => [
                                                     'id' => (int) $a->id,
                                                     'resort_activity_id' => $a->resort_activity_id ? (int) $a->resort_activity_id : null,
                                                     'title' => (string) $a->title,
                                                     'price' => (float) $a->price,
                                                     'quantity' => max(1, (int) $a->quantity),
                                                 ])->values()->all();
+                                                $rowGuestManifest = $rowSiblings->flatMap(fn ($sb) => $sb->guests ?? collect())->values()->map(fn ($g, $gi) => [
+                                                    'index' => (int) ($g->guest_index ?: ($gi + 1)),
+                                                    'name' => $g->full_name,
+                                                    'age' => $g->age,
+                                                    'category' => $g->categoryLabel(),
+                                                    'discount' => $g->discount?->name,
+                                                    'claim_status' => $g->discountClaim?->verification_status,
+                                                    'checked_in' => $g->checked_in_at !== null,
+                                                ])->values()->all();
+                                                $rowDiscountClaims = $rowSiblings->flatMap(fn ($sb) => $sb->discountClaims ?? collect())->map(fn ($c) => [
+                                                    'id' => (int) $c->id,
+                                                    'name' => $c->discount_label ?: ($c->discount?->name ?? 'Discount'),
+                                                    'holder' => $c->holder_name,
+                                                    'id_number' => $c->id_number,
+                                                    'status' => $c->verification_status,
+                                                    'proof' => $c->proofUrl(),
+                                                    'amount' => (float) ($c->computed_amount ?? 0),
+                                                ])->values()->all();
+                                                $rowGroupGuests = $booking->groupGuestsCount();
+                                                $rowGroupAdults = (int) $rowSiblings->sum(fn ($sb) => (int) ($sb->partyBreakdown()['adults'] ?? 0));
+                                                $rowGroupChildren = (int) $rowSiblings->sum(fn ($sb) => (int) ($sb->partyBreakdown()['children'] ?? 0));
+                                                $rowGroupTaxable = round((float) $rowSiblings->sum(fn ($sb) => (float) ($sb->taxable_amount ?? 0)), 2);
+                                                $rowGroupTax = round((float) $rowSiblings->sum(fn ($sb) => (float) ($sb->tax_amount ?? 0)), 2);
+                                                $rowGroupDiscount = round((float) $rowSiblings->sum(fn ($sb) => (float) ($sb->discount_amount ?? 0)), 2);
+                                                $rowGroupSubtotal = round($rowGroupTotal + $rowGroupDiscount, 2);
+                                                $rowTaxRate = (float) ($booking->tax_rate_applied ?? 12);
+                                                if ($rowTaxRate <= 0) {
+                                                    $rowTaxRate = 12.0;
+                                                }
+                                                $rowTaxMethod = (string) ($booking->tax_pricing_method ?? 'inclusive');
+                                                if ($rowTaxMethod !== 'exclusive' && $rowGroupTotal > 0 && ($rowGroupTax <= 0 || abs(($rowGroupTaxable + $rowGroupTax) - $rowGroupTotal) > 0.05)) {
+                                                    $rowDivisor = 1 + ($rowTaxRate / 100);
+                                                    $rowGroupTaxable = round($rowGroupTotal / $rowDivisor, 2);
+                                                    $rowGroupTax = round($rowGroupTotal - $rowGroupTaxable, 2);
+                                                }
+                                                $rowGroupPaid = round((float) $rowSiblings->sum(fn ($sb) => (float) $sb->amountReceived()), 2);
+                                                $rowGroupBalance = $booking->groupBalanceDue();
+                                                $rowGroupUnitsPayload = $rowSiblings->map(function ($sb) {
+                                                    $sbActs = (float) ($sb->activities ?? collect())->sum(fn ($a) => (float) $a->price * max(1, (int) $a->quantity));
+                                                    $sbExpectedSub = round((float) $sb->total_amount + (float) ($sb->discount_amount ?? 0), 2);
+                                                    $sbUnitAmt = max(0, round($sbExpectedSub - $sbActs, 2));
+                                                    $sbIsCottage = ! $sb->isSpecialResort() && ($sb->accommodationUnit?->unit_type === 'cottage');
+                                                    $sbDur = $sb->isHourly()
+                                                        ? (($sb->hours_count ?? 1) . ' hour(s)')
+                                                        : (($sb->nights_count ?? 1) . ($sbIsCottage ? ' day(s)' : ' night(s)'));
+                                                    $sbMeta = $sb->accommodationUnit
+                                                        ? trim(($sb->accommodationUnit->variant_label ?? '') . ' ' . ($sb->accommodationUnit->type_label ?? ''))
+                                                        : '';
+                                                    return [
+                                                        'name' => $sb->isSpecialResort() ? 'Exclusive full resort' : (string) ($sb->accommodationUnit?->unit_number ?? 'Stay'),
+                                                        'variant' => (string) ($sb->accommodationUnit?->variant_label ?? ''),
+                                                        'meta' => trim($sbDur . ($sbMeta !== '' ? ' · ' . $sbMeta : '')),
+                                                        'total' => $sbUnitAmt,
+                                                    ];
+                                                })->values()->all();
+                                                $rowPayMeta = is_array($booking->payment?->metadata) ? $booking->payment->metadata : [];
+                                                $rowIsDownPlan = ($rowPayMeta['payment_plan'] ?? 'full') === 'down'
+                                                    || ! empty($rowPayMeta['is_downpayment'])
+                                                    || ! empty($rowPayMeta['custom_downpayment']);
+                                                $rowDownPct = (int) ($rowPayMeta['down_payment_percent'] ?? ($rowIsDownPlan ? 50 : 0));
+                                                $rowDownAmt = 0.0;
+                                                if ($rowIsDownPlan) {
+                                                    if (! empty($rowPayMeta['downpayment_amount']) && (float) $rowPayMeta['downpayment_amount'] > 0) {
+                                                        $rowDownAmt = round((float) $rowPayMeta['downpayment_amount'], 2);
+                                                    } elseif ($booking->payment) {
+                                                        $rowDownAmt = round((float) $booking->payment->chargeAmount(), 2);
+                                                    } elseif ($rowDownPct > 0 && $rowDownPct < 100) {
+                                                        $rowDownAmt = round($rowGroupTotal * ($rowDownPct / 100), 2);
+                                                    }
+                                                }
                                             @endphp
-                                            data-activity-ids='@json($rowActIds)'
-                                            data-activities='@json($rowActsPayload)'
+                                            data-booking-view-btn="1"
+                                            data-group-units="{{ json_encode($rowGroupUnitsPayload) }}"
+                                            data-subtotal-raw="{{ number_format($rowGroupSubtotal, 2, '.', '') }}"
+                                            data-pay-downpayment="{{ number_format($rowDownAmt, 2, '.', '') }}"
+                                            data-pay-downpayment-pct="{{ $rowDownPct }}"
+                                            data-activity-ids="{{ json_encode($rowActIds) }}"
+                                            data-activities="{{ json_encode($rowActsPayload) }}"
+                                            data-guest-manifest="{{ json_encode($rowGuestManifest) }}"
+                                            data-discount-claims="{{ json_encode($rowDiscountClaims) }}"
                                             data-source="{{ $booking->booking_source ?? 'online' }}"
                                             data-type="{{ $booking->booking_type }}"
                                             data-approval="{{ $booking->admin_approval_status }}" data-name="{{ $booking->guest_name }}"
                                             data-phone="{{ $booking->guest_contact }}" data-email="{{ $booking->user->email ?? 'N/A' }}"
-                                            data-unit="{{ $booking->booking_type === 'special_resort' ? 'Exclusive Full-Resort Booking (All ' . $openUnitCount . ' ' . ($openUnitCount === 1 ? 'Unit' : 'Units') . ')' : trim(($booking->accommodationUnit->unit_number ?? 'Accommodation Unit') . ($booking->accommodationUnit?->variant_label ? ' · ' . $booking->accommodationUnit->variant_label : '')) }}"
+                                            data-unit="{{ $booking->booking_type === 'special_resort' ? 'Exclusive Full-Resort Booking (All ' . $openUnitCount . ' ' . ($openUnitCount === 1 ? 'Unit' : 'Units') . ')' : ($rowIsMulti ? ($rowUnitsLabel . ' · ' . $rowVariantsLabel) : trim(($booking->accommodationUnit->unit_number ?? 'Accommodation Unit') . ($booking->accommodationUnit?->variant_label ? ' · ' . $booking->accommodationUnit->variant_label : ''))) }}"
                                             data-unit-id="{{ $booking->accommodation_unit_id ?? '' }}"
                                             data-extra-hours="{{ (int) ($booking->extra_hours ?? 0) }}"
                                             data-eff-out="{{ $booking->effective_check_out_time ?? '' }}"
-                                            data-taxable="{{ number_format((float) ($booking->taxable_amount ?? 0), 2) }}"
-                                            data-tax="{{ number_format((float) ($booking->tax_amount ?? 0), 2) }}"
+                                            data-taxable="{{ number_format($rowGroupTaxable, 2) }}"
+                                            data-tax="{{ number_format($rowGroupTax, 2) }}"
                                             data-tax-rate="{{ rtrim(rtrim(number_format((float) ($booking->tax_rate_applied ?? 12), 2), '0'), '.') }}"
                                             data-tax-method="{{ $booking->tax_pricing_method ?? 'inclusive' }}"
-                                            data-discount="{{ number_format((float) ($booking->discount_amount ?? 0), 2) }}"
+                                            data-discount="{{ number_format($rowGroupDiscount, 2) }}"
                                             data-discount-label="{{ $booking->discount_label ?? '' }}"
                                             data-discount-holder="{{ $booking->discount_holder_name ?? '' }}"
                                             data-discount-id-num="{{ $booking->discount_id_number ?? '' }}"
-                                            data-discount-proof="{{ $booking->discountProofUrl() ?? '' }}" @php
+                                            data-discount-id-number="{{ $booking->discount_id_number ?? '' }}"
+                                            data-discount-verification-status="{{ $booking->discount_verification_status ?? '' }}"
+                                            data-discount-proof="{{ $booking->discount_proof_path ? (str_starts_with($booking->discount_proof_path, 'http') ? $booking->discount_proof_path : '/storage/' . ltrim($booking->discount_proof_path, '/')) : '' }}" @php
                                                 $rowCov = $booking->paymentCoverageStatus();
                                                 $rowTim = $booking->paymentTimingStatus();
                                             @endphp
                                             data-pay-coverage="{{ $rowCov['label'] }}" data-pay-timing="{{ $rowTim['label'] }}"
-                                            data-pay-balance="{{ number_format((float) $rowCov['balance'], 2) }}"
-                                            data-pay-paid="{{ number_format((float) $booking->amountReceived(), 2, '.', '') }}"
-                                            data-total-raw="{{ number_format((float) $booking->total_amount, 2, '.', '') }}"
+                                            data-pay-balance="{{ number_format($rowGroupBalance, 2) }}"
+                                            data-pay-paid="{{ number_format($rowGroupPaid, 2, '.', '') }}"
+                                            data-total-raw="{{ number_format($rowGroupTotal, 2, '.', '') }}"
                                             data-unit-price="{{ number_format((float) ($booking->isSpecialResort() ? ($exclusiveNightlyRate ?? 0) : ($booking->isHourly() ? ($booking->accommodationUnit?->hourlyRate() ?? 0) : ($booking->accommodationUnit?->price_per_night ?? 0))), 2, '.', '') }}"
                                             data-unit-hour-price="{{ number_format((float) ($booking->isSpecialResort() ? round(($exclusiveNightlyRate ?? 0) / 24, 2) : ($booking->accommodationUnit?->hourlyRate() ?? 0)), 2, '.', '') }}"
                                             data-date="{{ $booking->booking_date->format('Y-m-d') }}"
@@ -260,11 +382,11 @@
                                                 $rowParty = $booking->partyBreakdown();
                                                 $rowCleanNotes = \App\Models\Booking::stripPartyPrefix($booking->special_requests);
                                             @endphp
-                                            data-nights="{{ $booking->nights_count ?? 1 }}" data-guests="{{ $booking->guests_count }}"
-                                            data-adults="{{ $rowParty['adults'] }}" data-children="{{ $rowParty['children'] }}"
+                                            data-nights="{{ $booking->nights_count ?? 1 }}" data-guests="{{ $rowGroupGuests }}"
+                                            data-adults="{{ $rowGroupAdults }}" data-children="{{ $rowGroupChildren }}"
                                             data-max-adults="{{ $booking->accommodationUnit?->adultLimit() ?? ($booking->accommodationUnit?->max_occupancy ?? 200) }}"
                                             data-max-children="{{ $booking->accommodationUnit?->childLimit() ?? ($booking->accommodationUnit?->max_occupancy ?? 200) }}"
-                                            data-amount="{{ number_format($booking->total_amount, 2) }}"
+                                            data-amount="{{ number_format($rowGroupTotal, 2) }}"
                                             data-status="{{ $booking->status }}" data-pay-id="{{ $booking->payment->id ?? '' }}"
                                             data-pay-method="{{ $booking->payment->gateway ?? '' }}"
                                             data-pay-ref="{{ $booking->payment?->guestReference() ?? '' }}"
@@ -275,7 +397,7 @@
                                             data-guest-manual="{{ $booking->guest_name_manual }}"
                                             data-contact-manual="{{ $booking->guest_contact_manual }}"
                                             data-reason="{{ $booking->cancellation_reason ?? 'None' }}"
-                                            data-stage="{{ $booking->listStage() }}" data-stage-label="{{ $booking->listStageLabel() }}"
+                                            data-stage="{{ $booking->displayStage() }}" data-stage-label="{{ $booking->listStageLabel() }}"
                                             data-kind="{{ $booking->isSpecialResort() ? 'Exclusive' : ($booking->isHourly() ? 'Hourly' : 'Nightly') }}"
                                             data-stay-summary="{{ $hourIn
                         ? $hourIn->format('m/d/Y') . ' · ' . $hourIn->format('g:i A') . ' – ' . $hourOut->format('g:i A') . ' (' . (int) $booking->hours_count . ' ' . ((int) $booking->hours_count === 1 ? 'hour' : 'hours') . ')'
@@ -284,7 +406,7 @@
                                             data-pay-status="{{ $booking->payment->status ?? '' }}"
                                             data-terms="{{ isset($termsAccepted[$booking->id]) ? $termsAccepted[$booking->id]->timezone(config('app.timezone'))->format('m/d/Y · g:i A') : '' }}"
                                             data-account-deleted="{{ $booking->user?->trashed() ? '1' : '0' }}"
-                                            data-stay='@json($stayPayload)' onclick="viewBooking(this)">
+                                            data-stay="{{ json_encode($stayPayload) }}" onclick="if (typeof window.viewBooking === 'function') window.viewBooking(this)">
                                             <i class="bi bi-eye"></i>
                                         </button>
                                     </td>
@@ -326,10 +448,14 @@
                 </div>
 
                 {{-- Form Body --}}
-                <form method="POST" action="{{ route('bookings.manual-store') }}" id="manualBookingForm" data-loading
-                    data-av-who="other">
+                <form method="POST" action="{{ route('bookings.manual-store') }}" id="manualBookingForm"
+                    enctype="multipart/form-data" data-loading data-av-who="other">
                     @csrf
                     <div class="manual-body">
+                        <div class="mgn-sec-head">
+                            <span>1</span>
+                            <strong>Stay &amp; Units</strong>
+                        </div>
                         <div class="manual-row">
                             <label>Guest</label>
                             <div class="manual-choice">
@@ -437,8 +563,15 @@
                                     @foreach($accommodationUnits as $unit)
                                         <label class="unit-pick" data-price="{{ $unit->price_per_night }}"
                                             data-hour-price="{{ $unit->hourlyRate() }}"
-                                            data-capacity="{{ $unit->max_occupancy }}" data-adults="{{ $unit->adultLimit() }}"
-                                            data-children="{{ $unit->childLimit() }}" data-type="{{ $unit->unit_type }}"
+                                            data-capacity="{{ $unit->max_occupancy }}"
+                                            data-total-capacity="{{ $unit->totalCapacityWithExtras() }}"
+                                            data-adults="{{ $unit->adultLimit() }}"
+                                            data-children="{{ $unit->childLimit() }}"
+                                            data-extra-guests="{{ $unit->extraGuestLimit() }}"
+                                            data-extra-max-age="{{ $unit->extraGuestMaxAge() ?? '' }}"
+                                            data-extra-fee="{{ $unit->extraGuestFee() }}"
+                                            data-extra-rule="{{ $unit->extraGuestRuleLabel() ?? '' }}"
+                                            data-type="{{ $unit->unit_type }}"
                                             data-variant="{{ $unit->variant }}" data-name="{{ $unit->unit_number }}">
                                             <input type="checkbox" name="accommodation_unit_ids[]" value="{{ $unit->id }}" {{ in_array($unit->id, $oldUnitIds, true) ? 'checked' : '' }}
                                                 onchange="calculateManualTotal(); syncManualUnitSelectLabel(); syncManualBookingGates(); window.manualStayPicker?.refresh();">
@@ -595,6 +728,10 @@
                                     data-opens-label="{{ \App\Support\BookingRules::display(\App\Support\BookingRules::openingTime()) }}"></span>
                             </div>
                         </div>
+                        <div class="mgn-sec-head" style="margin-top:8px;">
+                            <span>2</span>
+                            <strong>Guest Details &amp; Roster</strong>
+                        </div>
                         <div class="manual-row">
                             <label>Guests <span class="req-star">*</span></label>
                             <div>
@@ -649,6 +786,16 @@
                                             oninput="syncWalkInContact()">
                                     </div>
                                     <span class="manual-hint">Enter a contact number, an email address, or both.</span>
+                                    <div id="walkInMatchBanner" hidden
+                                        style="margin-top:7px;padding:8px 11px;border-radius:9px;border:1px solid #bae6fd;background:#f0f9ff;font-size:12px;color:#0c4a6e;">
+                                        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                                            <span><i class="bi bi-person-check-fill text-sky-600 me-1"></i>Matches registered account <strong id="walkInMatchName"></strong></span>
+                                            <button type="button" id="walkInMatchLinkBtn"
+                                                style="border:1px solid #0284c7;background:#0284c7;color:#fff;border-radius:7px;padding:3px 10px;font-size:11.5px;font-weight:700;cursor:pointer;">
+                                                Link account
+                                            </button>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -667,21 +814,37 @@
                             </div>
                         </div>
 
-                        <div class="manual-row">
-                            <label for="manualPaymentMethod">Payment <span class="req-star">*</span></label>
-                            <select name="payment_method" id="manualPaymentMethod" class="form-select-clean" required
-                                aria-label="Payment method">
-                                @foreach(\App\Models\PaymentMethod::deskCatalog() as $method)
-                                    <option value="{{ $method->code }}" {{ old('payment_method', 'cash') === $method->code ? 'selected' : '' }}>{{ $method->name }}</option>
-                                @endforeach
-                            </select>
-                        </div>
                         @php
                             $manualDiscounts = \App\Models\Discount::ready()
                                 ? \App\Models\Discount::activeValid()->orderBy('name')->get()
                                 : collect();
                             $manualTaxCfg = app(\App\Services\Tax\TaxConfigurationService::class)->current();
                         @endphp
+
+                        @include('bookings.partials.manual-guest-roster')
+
+                        <div class="mgn-sec-head" style="margin-top:8px;">
+                            <span>3</span>
+                            <strong>Payment, Cashier &amp; Discounts</strong>
+                        </div>
+
+                        <div class="manual-row">
+                            <label for="manualPaymentMethod">Payment <span class="req-star">*</span></label>
+                            <select name="payment_method" id="manualPaymentMethod" class="form-select-clean" required
+                                aria-label="Payment method">
+                                @foreach(\App\Models\PaymentMethod::deskCatalog() as $method)
+                                    @php
+                                        $deskMethodLabel = in_array(strtolower((string) $method->code), ['cash', 'cash_on_arrival'], true)
+                                            ? 'Cash (Front Desk)'
+                                            : $method->name;
+                                    @endphp
+                                    <option value="{{ $method->code }}" {{ old('payment_method', 'cash') === $method->code ? 'selected' : '' }}>{{ $deskMethodLabel }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+
+                        @include('bookings.partials.manual-cashier-fields')
+
                         <div class="manual-row">
                             <label for="manualDiscountSelect">Discount</label>
                             <div>
@@ -713,7 +876,9 @@
                             <textarea name="special_requests" id="manualNotes" rows="2" class="form-control-clean"
                                 placeholder="Special requests (optional)">{{ old('special_requests') }}</textarea>
                         </div>
-                        <div class="manual-total" style="flex-direction:column;align-items:stretch;gap:4px;">
+                    </div>
+                    <div class="manual-sticky-foot">
+                        <div class="manual-total" style="margin:0;border-radius:0;border-left:0;border-right:0;flex-direction:column;align-items:stretch;gap:4px;">
                             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                                 <span>Rate <strong id="calcRate">₱0</strong> · <strong id="calcNights">1 night</strong><span
                                         id="calcActivityNote"></span></span>
@@ -724,11 +889,13 @@
                                 <span id="calcDiscountInfo"></span>
                                 <span id="calcVatInfo"></span>
                             </div>
+                            <div id="calcCashierLine" class="text-[11.5px]"
+                                style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px dashed #cbd5e1;"></div>
                         </div>
-                    </div>
-                    <div class="manual-foot">
-                        <button type="button" class="btn-secondary-clean" data-bs-dismiss="modal">Cancel</button>
-                        <button type="submit" class="btn-ocean">Create booking</button>
+                        <div class="manual-foot">
+                            <button type="button" class="btn-secondary-clean" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn-ocean">Create booking</button>
+                        </div>
                     </div>
                 </form>
             </div>
@@ -1592,6 +1759,54 @@
         @php $registeredGuestList = collect($tourists ?? [])->map->only(['id', 'name', 'email', 'phone'])->values(); @endphp
         const registeredGuests = @json($registeredGuestList);
 
+        (function setupWalkInAccountMatcher() {
+            const phoneEl = document.getElementById('guestPhone');
+            const emailEl = document.getElementById('guestEmail');
+            const banner = document.getElementById('walkInMatchBanner');
+            const nameEl = document.getElementById('walkInMatchName');
+            const linkBtn = document.getElementById('walkInMatchLinkBtn');
+            if (!banner || !nameEl || !linkBtn) return;
+
+            let matchedGuest = null;
+            const normPhone = (s) => String(s || '').replace(/\D+/g, '').replace(/^63/, '0');
+
+            const checkMatch = () => {
+                const isWalkIn = document.querySelector('#manualBookingForm input[name="guest_type"]:checked')?.value !== 'registered';
+                if (!isWalkIn) { banner.hidden = true; matchedGuest = null; return; }
+                const pVal = normPhone(phoneEl?.value || '');
+                const eVal = String(emailEl?.value || '').trim().toLowerCase();
+                matchedGuest = registeredGuests.find((g) => {
+                    if (pVal.length >= 10 && normPhone(g.phone) === pVal) return true;
+                    if (eVal.length >= 5 && String(g.email || '').trim().toLowerCase() === eVal) return true;
+                    return false;
+                }) || null;
+                if (matchedGuest) {
+                    nameEl.textContent = matchedGuest.name + (matchedGuest.email ? ' (' + matchedGuest.email + ')' : '');
+                    banner.hidden = false;
+                } else {
+                    banner.hidden = true;
+                }
+            };
+
+            phoneEl?.addEventListener('input', checkMatch);
+            emailEl?.addEventListener('input', checkMatch);
+            linkBtn.addEventListener('click', () => {
+                if (!matchedGuest) return;
+                const regRadio = document.querySelector('#manualBookingForm input[name="guest_type"][value="registered"]');
+                const regId = document.getElementById('registeredUserId');
+                const regSearch = document.getElementById('registeredUserSearch');
+                if (regRadio) regRadio.checked = true;
+                if (regId) regId.value = String(matchedGuest.id);
+                if (regSearch) {
+                    regSearch.value = matchedGuest.name + (matchedGuest.email ? ' · ' + matchedGuest.email : '');
+                    regSearch.setCustomValidity('');
+                }
+                banner.hidden = true;
+                if (typeof toggleGuestTypeFields === 'function') toggleGuestTypeFields();
+                regSearch?.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        })();
+
         function escapeGuestText(value) {
             return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         }
@@ -1969,9 +2184,21 @@
                 const picks = selectedManualUnits();
                 const hourly = manualStayType() === 'hour';
                 const price = picks.reduce((sum, pick) => sum + (parseFloat(hourly ? pick.dataset.hourPrice : pick.dataset.price) || 0), 0);
-                const capacity = picks.reduce((sum, pick) => sum + (parseInt(pick.dataset.capacity, 10) || 0), 0);
-                const adultCap = picks.reduce((sum, pick) => sum + (parseInt(pick.dataset.adults, 10) || parseInt(pick.dataset.capacity, 10) || 0), 0);
-                const childCap = picks.reduce((sum, pick) => sum + (parseInt(pick.dataset.children, 10) || 0), 0);
+                const baseCapacity = picks.reduce((sum, pick) => sum + (parseInt(pick.dataset.capacity, 10) || 0), 0);
+                const capacity = picks.reduce((sum, pick) => sum + (parseInt(pick.dataset.totalCapacity, 10) || parseInt(pick.dataset.capacity, 10) || 0), 0);
+                const adultCap = picks.reduce((sum, pick) => {
+                    const baseA = parseInt(pick.dataset.adults, 10) || parseInt(pick.dataset.capacity, 10) || 0;
+                    const ex = parseInt(pick.dataset.extraGuests, 10) || 0;
+                    const hasAgeCap = String(pick.dataset.extraMaxAge ?? '').trim() !== '';
+                    return sum + baseA + (hasAgeCap ? 0 : ex);
+                }, 0);
+                const childCap = picks.reduce((sum, pick) => {
+                    const baseC = parseInt(pick.dataset.children, 10) || 0;
+                    const ex = parseInt(pick.dataset.extraGuests, 10) || 0;
+                    const hasAgeCap = String(pick.dataset.extraMaxAge ?? '').trim() !== '';
+                    return sum + baseC + (hasAgeCap ? ex : 0);
+                }, 0);
+                const extraRules = picks.map((p) => (p.dataset.extraRule || '').trim()).filter(Boolean);
                 const activityBoxes = Array.from(manualPickNodes('.js-activity-addon:checked'));
                 const activityTotal = activityBoxes.reduce((sum, box) => sum + (parseFloat(box.dataset.price) || 0), 0);
 
@@ -2024,8 +2251,13 @@
                     childrenInput.setCustomValidity('');
                 } else {
                     const parts = [`Up to ${adultCap} adult${adultCap === 1 ? '' : 's'}`];
-                    if (childCap > 0) parts.push(`${childCap} child${childCap === 1 ? '' : 'ren'}`);
-                    else parts.push(`${capacity} guests total`);
+                    if (extraRules.length > 0) {
+                        parts.push(extraRules.join(', '));
+                    } else if (childCap > 0) {
+                        parts.push(`${childCap} child${childCap === 1 ? '' : 'ren'}`);
+                    } else {
+                        parts.push(`${capacity} guests total`);
+                    }
                     hint.textContent = parts.join(' · ') + (picks.length > 1 ? ' across the selected units.' : '.');
                     clearParty();
                 }
@@ -2041,11 +2273,53 @@
 
                 const units = hourly ? (parseInt(document.getElementById('manualHoursCount').value, 10) || 1) : nights;
                 const stayTotal = price * units;
-                const grossSubtotal = Math.round((stayTotal + activityTotal) * 100) / 100;
+                let extraGuestFeeTotal = 0;
+                if (picks.length > 0 && guestCount > baseCapacity) {
+                    const stayMult = hourly ? 1 : nights;
+                    const splitA = picks.map(() => 1);
+                    const splitC = picks.map(() => 0);
+                    let remA = Math.max(0, adults - picks.length);
+                    picks.forEach((p, idx) => {
+                        const hasAgeCap = String(p.dataset.extraMaxAge ?? '').trim() !== '';
+                        const ex = parseInt(p.dataset.extraGuests, 10) || 0;
+                        const aCap = (parseInt(p.dataset.adults, 10) || parseInt(p.dataset.capacity, 10) || 1) + (hasAgeCap ? 0 : ex);
+                        const add = Math.min(remA, Math.max(0, aCap - 1));
+                        splitA[idx] += add;
+                        remA -= add;
+                    });
+                    let remC = children;
+                    picks.forEach((p, idx) => {
+                        const totCap = parseInt(p.dataset.totalCapacity, 10) || parseInt(p.dataset.capacity, 10) || 1;
+                        const add = Math.min(remC, Math.max(0, totCap - splitA[idx]));
+                        splitC[idx] += add;
+                        remC -= add;
+                    });
+                    picks.forEach((p, idx) => {
+                        const fee = parseFloat(p.dataset.extraFee) || 0;
+                        const exAllow = parseInt(p.dataset.extraGuests, 10) || 0;
+                        if (fee > 0 && exAllow > 0) {
+                            const bCap = Math.max(parseInt(p.dataset.capacity, 10) || 1, (parseInt(p.dataset.adults, 10) || 1) + (parseInt(p.dataset.children, 10) || 0));
+                            const exUsed = Math.min(exAllow, Math.max(0, (splitA[idx] + splitC[idx]) - bCap));
+                            extraGuestFeeTotal += exUsed * fee * stayMult;
+                        }
+                    });
+                    extraGuestFeeTotal = Math.round(extraGuestFeeTotal * 100) / 100;
+                }
+                const grossSubtotal = Math.round((stayTotal + extraGuestFeeTotal + activityTotal) * 100) / 100;
+                const roomSubtotal = Math.round(picks.filter((p) => p.dataset.type === 'room').reduce((s, p) => s + (parseFloat(hourly ? p.dataset.hourPrice : p.dataset.price) || 0), 0) * units * 100) / 100;
+                const cottageSubtotal = Math.round(picks.filter((p) => p.dataset.type === 'cottage').reduce((s, p) => s + (parseFloat(hourly ? p.dataset.hourPrice : p.dataset.price) || 0), 0) * units * 100) / 100;
+                const cottageOnly = !hourly && picks.length > 0 && picks.every((pick) => pick.dataset.type === 'cottage');
                 let discountAmt = 0;
+                let rosterDiscountSummary = '';
+                const rosterRes = typeof window.computeManualRosterDiscount === 'function'
+                    ? window.computeManualRosterDiscount({ grossSubtotal, roomSubtotal, cottageSubtotal, activityTotal, guestCount, cottageOnly })
+                    : { hasClaims: false, amount: 0, summary: '' };
                 const discSel = document.getElementById('manualDiscountSelect');
                 const discOpt = discSel?.selectedOptions?.[0];
-                if (discOpt && discOpt.value) {
+                if (rosterRes.hasClaims) {
+                    discountAmt = rosterRes.amount;
+                    rosterDiscountSummary = rosterRes.summary;
+                } else if (discOpt && discOpt.value) {
                     const minAmt = parseFloat(discOpt.dataset.min || '0') || 0;
                     const val = parseFloat(discOpt.dataset.value || '0') || 0;
                     const appliesTo = discOpt.dataset.appliesTo || 'all';
@@ -2107,7 +2381,6 @@
                         total = netAfterDiscount;
                     }
                 }
-                const cottageOnly = !hourly && picks.length > 0 && picks.every((pick) => pick.dataset.type === 'cottage');
                 const period = hourly ? '/hour' : (cottageOnly ? '/day' : '/night');
                 const stayLabel = hourly ? `hour${units > 1 ? 's' : ''}` : (cottageOnly ? `day${nights > 1 ? 's' : ''}` : `night${nights > 1 ? 's' : ''}`);
                 document.getElementById('calcRate').textContent = `₱${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${period}`;
@@ -2116,14 +2389,19 @@
                     : `${nights} ${stayLabel}`;
                 const note = document.getElementById('calcActivityNote');
                 if (note) {
-                    note.textContent = activityTotal > 0
-                        ? ` · activities ₱${activityTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                        : '';
+                    const extraBits = [];
+                    if (extraGuestFeeTotal > 0) {
+                        extraBits.push(`extra guests ₱${extraGuestFeeTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                    }
+                    if (activityTotal > 0) {
+                        extraBits.push(`activities ₱${activityTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                    }
+                    note.textContent = extraBits.length ? (' · ' + extraBits.join(' · ')) : '';
                 }
                 const discInfo = document.getElementById('calcDiscountInfo');
                 if (discInfo) {
                     discInfo.textContent = discountAmt > 0
-                        ? `Discount: -₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                        ? (rosterDiscountSummary ? `Per-guest discount: -₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `Discount: -₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
                         : '';
                 }
                 const vatInfo = document.getElementById('calcVatInfo');
@@ -2133,6 +2411,9 @@
                         : '';
                 }
                 document.getElementById('calcTotal').textContent = `₱${total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                if (typeof window.syncManualCashierSummary === 'function') {
+                    window.syncManualCashierSummary(total);
+                }
             }
 
             // Initialize listeners on DOM ready
@@ -2329,1651 +2610,19 @@
                 syncManualUnitSelectLabel();
                 syncManualBookingGates();
                 syncManualActivityButton();
+                if (typeof window.resetManualGuestRoster === 'function') window.resetManualGuestRoster();
+                const fullPlanRadio = form.querySelector('input[name="manual_payment_plan"][value="full"]');
+                if (fullPlanRadio) fullPlanRadio.checked = true;
+                ['manualAmountPaid', 'manualCashTendered', 'manualPayRef', 'manualCardLast4', 'manualPayProof'].forEach((id) => {
+                    const el = document.getElementById(id);
+                    if (el) el.value = '';
+                });
                 calculateManualTotal();
+                if (typeof window.syncManualCashierUI === 'function') window.syncManualCashierUI();
                 if (typeof markRequiredStars === 'function') markRequiredStars(form);
             }
 
-            function escapeBookingHtml(value) {
-                return String(value ?? '')
-                    .replace(/&/g, '&amp;')
-                    .replace(/</g, '&lt;')
-                    .replace(/>/g, '&gt;')
-                    .replace(/"/g, '&quot;')
-                    .replace(/'/g, '&#39;');
-            }
-
-            function toggleDetailActDropdown(btn) {
-                const dd = btn?.closest('.detail-act-dropdown');
-                if (!dd) return;
-                const willOpen = !dd.classList.contains('is-open');
-                document.querySelectorAll('.detail-act-dropdown.is-open').forEach(el => {
-                    if (el !== dd) el.classList.remove('is-open');
-                });
-                dd.classList.toggle('is-open', willOpen);
-                btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-            }
-
-            function syncDetailActSummary(el) {
-                const dd = el?.classList?.contains('detail-act-dropdown') ? el : el?.closest('.detail-act-dropdown');
-                if (!dd) return;
-                const updateOne = (box) => {
-                    const labelEl = box.querySelector('.detail-act-trigger-text');
-                    if (!labelEl) return;
-                    const placeholder = box.getAttribute('data-placeholder') || 'Select activities';
-                    const selected = [];
-                    box.querySelectorAll('.detail-act-item').forEach(row => {
-                        const inp = row.querySelector('input[type="checkbox"], input[type="radio"]');
-                        if (!inp || !inp.checked) return;
-                        const title = row.getAttribute('data-act-title') || '';
-                        const qtyInput = row.querySelector('.detail-activity-qty');
-                        const qty = qtyInput ? Math.max(1, parseInt(qtyInput.value || '1', 10) || 1) : 1;
-                        selected.push(qty > 1 ? `${title} (×${qty})` : title);
-                    });
-                    if (selected.length) {
-                        labelEl.textContent = selected.join(', ');
-                        labelEl.classList.remove('is-placeholder');
-                    } else {
-                        labelEl.textContent = placeholder;
-                        labelEl.classList.add('is-placeholder');
-                    }
-                };
-                updateOne(dd);
-                recalcEditorPreview(dd);
-                // If this was a radio selection, also refresh sibling radio dropdowns in the same form (Room <-> Cottage)
-                const form = dd.closest('form');
-                if (form && el && el.type === 'radio') {
-                    form.querySelectorAll('.detail-act-dropdown').forEach(other => {
-                        if (other !== dd) updateOne(other);
-                    });
-                    dd.classList.remove('is-open');
-                }
-            }
-
-            function validateAddUnitsForm(form) {
-                const checked = form.querySelectorAll('input[name="accommodation_unit_ids[]"]:checked, input[name="activity_ids[]"]:checked');
-                const err = form.querySelector('.js-add-unit-err');
-                if (!checked.length) {
-                    if (err) err.hidden = false;
-                    return false;
-                }
-                if (err) err.hidden = true;
-                return true;
-            }
-
-            function switchDetailTab(tabName) {
-                const saveStatusBtn = document.querySelector('#bookingDetailModal button[form="bookingStatusForm"]');
-                const hasStatusForm = Boolean(document.getElementById('bookingStatusForm'));
-                if (saveStatusBtn) saveStatusBtn.style.display = hasStatusForm ? '' : 'none';
-            }
-
-            function fmtPeso(n) {
-                return '₱' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            }
-
-            function recalcEditorPreview(el) {
-                const m = window.__activeBookingMoney;
-                if (!m) return;
-                const root = el?.closest ? (el.closest('form') || document.getElementById('bookingEditorContent')) : document.getElementById('bookingEditorContent');
-                if (!root) return;
-                const box = root.querySelector('.js-editor-calc');
-                if (!box) return;
-                const mode = box.getAttribute('data-calc-mode') || '';
-
-                let addedAmt = 0;
-                let newTotal = m.total;
-
-                if (mode === 'add-items') {
-                    const mult = m.isHourly ? 1 : m.nights;
-                    root.querySelectorAll('input[name="accommodation_unit_ids[]"]:checked').forEach(cb => {
-                        const rate = parseFloat(cb.getAttribute('data-price') || '0') || 0;
-                        addedAmt += rate * mult;
-                    });
-                    root.querySelectorAll('input[name="activity_ids[]"]:checked').forEach(cb => {
-                        const rate = parseFloat(cb.getAttribute('data-price') || '0') || 0;
-                        addedAmt += rate;
-                    });
-                    addedAmt = Math.round(addedAmt * 100) / 100;
-                    newTotal = Math.round((m.total + addedAmt) * 100) / 100;
-                } else if (mode === 'change-unit') {
-                    let baseStay = m.unitPrice * (m.isHourly ? m.hours : m.nights);
-                    const pickedUnit = root.querySelector('input[name="accommodation_unit_id"]:checked');
-                    if (pickedUnit) {
-                        const uRate = parseFloat(pickedUnit.getAttribute('data-price') || '0') || 0;
-                        baseStay = uRate * (m.isHourly ? m.hours : m.nights);
-                    }
-                    let actSum = m.customAddonsTotal;
-                    root.querySelectorAll('input[name="activity_ids[]"]:checked').forEach(cb => {
-                        const rate = parseFloat(cb.getAttribute('data-price') || '0') || 0;
-                        const qtyEl = cb.closest('.detail-act-item')?.querySelector('.detail-activity-qty');
-                        const qty = qtyEl ? Math.max(1, parseInt(qtyEl.value || '1', 10) || 1) : 1;
-                        actSum += rate * qty;
-                    });
-                    const extraFee = (!m.isHourly && m.extraHours > 0) ? (m.unitHourPrice * m.extraHours) : 0;
-                    newTotal = Math.round((baseStay + extraFee + actSum) * 100) / 100;
-                    addedAmt = Math.round((newTotal - m.total) * 100) / 100;
-                } else if (mode === 'stay-change') {
-                    if (m.isHourly) {
-                        const hrs = Math.max(1, parseInt(root.querySelector('select[name="hours_count"]')?.value || String(m.hours), 10) || m.hours);
-                        newTotal = Math.round(((m.unitPrice * hrs) + m.currentAddonsTotal) * 100) / 100;
-                    } else {
-                        const cin = root.querySelector('input[name="check_in"]')?.value || m.checkIn;
-                        const cout = root.querySelector('input[name="check_out"]')?.value || m.checkOut;
-                        const n = exclusiveNights(cin, cout);
-                        const extraFee = m.extraHours > 0 ? (m.unitHourPrice * m.extraHours) : 0;
-                        newTotal = Math.round(((m.unitPrice * n) + extraFee + m.currentAddonsTotal) * 100) / 100;
-                    }
-                    addedAmt = Math.round((newTotal - m.total) * 100) / 100;
-                } else if (mode === 'stay-extend') {
-                    if (m.isHourly) {
-                        const addH = Math.max(0, parseInt(root.querySelector('select[name="extra_hours"]')?.value || '0', 10) || 0);
-                        const newH = Math.min(12, m.hours + Math.max(0, addH - m.extraHours));
-                        newTotal = Math.round(((m.unitPrice * newH) + m.currentAddonsTotal) * 100) / 100;
-                    } else {
-                        const cin = m.checkIn;
-                        const cout = root.querySelector('input[name="check_out"]')?.value || m.checkOut;
-                        const n = exclusiveNights(cin, cout);
-                        const exH = Math.max(0, parseInt(root.querySelector('select[name="extra_hours"]')?.value || '0', 10) || 0);
-                        const extraFee = exH > 0 ? (m.unitHourPrice * exH) : 0;
-                        newTotal = Math.round(((m.unitPrice * n) + extraFee + m.currentAddonsTotal) * 100) / 100;
-                    }
-                    addedAmt = Math.round((newTotal - m.total) * 100) / 100;
-                }
-
-                const needToPay = Math.max(0, Math.round((newTotal - m.paid) * 100) / 100);
-                const curEl = box.querySelector('.js-calc-current');
-                const diffRow = box.querySelector('.js-calc-diff-row');
-                const diffEl = box.querySelector('.js-calc-diff');
-                const newEl = box.querySelector('.js-calc-new');
-                const paidEl = box.querySelector('.js-calc-paid');
-                const dueRow = box.querySelector('.js-calc-due-row');
-                const dueEl = box.querySelector('.js-calc-due');
-
-                if (curEl) curEl.textContent = fmtPeso(m.total);
-                if (diffEl) diffEl.textContent = (addedAmt >= 0 ? '+' : '-') + fmtPeso(Math.abs(addedAmt));
-                if (diffRow) diffRow.style.display = addedAmt !== 0 ? '' : 'none';
-                if (newEl) newEl.textContent = fmtPeso(newTotal);
-                if (paidEl) paidEl.textContent = fmtPeso(m.paid);
-                if (dueEl) dueEl.textContent = fmtPeso(needToPay);
-                if (dueRow) dueRow.classList.toggle('is-settled', needToPay <= 0);
-            }
-
-            function editorBlockedRanges() {
-                const m = window.__activeBookingMoney;
-                if (!m) return [];
-                const selfId = Number(m.bookingId || 0);
-                const keepOther = (r) => !r || Number(r.booking_id || 0) !== selfId;
-                if (m.isSpecial) {
-                    return (MB_EXCLUSIVE_BLOCKED || []).filter(keepOther);
-                }
-                const unitList = (MB_UNIT_RANGES && m.unitId && MB_UNIT_RANGES[String(m.unitId)]) ? MB_UNIT_RANGES[String(m.unitId)] : [];
-                return [...(MB_FULL_RESORT || []), ...unitList].filter(keepOther);
-            }
-
-            function applyEditorUnitAvailability(root) {
-                const m = window.__activeBookingMoney;
-                if (!m || !root) return;
-                const selfId = Number(m.bookingId || 0);
-                const cin = m.checkIn;
-                const cout = m.checkOut || (cin ? mbAddDays(cin, 1) : '');
-                const fullOther = (MB_FULL_RESORT || []).filter(r => Number(r.booking_id || 0) !== selfId);
-
-                root.querySelectorAll('.detail-act-item[data-unit-id]').forEach(row => {
-                    const uid = String(row.getAttribute('data-unit-id') || '');
-                    const isAvail = row.getAttribute('data-avail') !== '0';
-                    const statusLbl = row.getAttribute('data-status-label') || 'Unavailable';
-                    const inp = row.querySelector('input[type="checkbox"], input[type="radio"]');
-                    if (!inp) return;
-                    const isAddMode = inp.name === 'accommodation_unit_ids[]';
-                    const isCurrentUnit = uid !== '' && uid === String(m.unitId || '');
-
-                    let blockReason = '';
-                    if (!isAvail && !isCurrentUnit) {
-                        blockReason = statusLbl;
-                    } else if (isAddMode && isCurrentUnit) {
-                        blockReason = 'Current';
-                    } else if (cin && cout && !isCurrentUnit) {
-                        const unitOther = ((MB_UNIT_RANGES && MB_UNIT_RANGES[uid]) || []).filter(r => Number(r.booking_id || 0) !== selfId);
-                        if (mbRangeClash(cin, cout, [...fullOther, ...unitOther])) {
-                            blockReason = 'Booked';
-                        }
-                    }
-
-                    row.querySelector('.detail-act-unavail-badge')?.remove();
-                    if (blockReason) {
-                        row.classList.add('is-unavailable');
-                        inp.disabled = true;
-                        if (isAddMode) inp.checked = false;
-                        const badge = document.createElement('span');
-                        badge.className = 'detail-act-unavail-badge';
-                        badge.textContent = blockReason;
-                        row.appendChild(badge);
-                    } else {
-                        row.classList.remove('is-unavailable');
-                        inp.disabled = false;
-                    }
-                });
-            }
-
-            function initEditorStayPickers(root) {
-                if (!root || typeof createNativeLookStayPicker !== 'function') return;
-                const changeNdp = root.querySelector('[data-ndp="editor-change"]');
-                if (changeNdp) {
-                    const form = changeNdp.closest('form');
-                    createNativeLookStayPicker(changeNdp, {
-                        inSelector: '.js-ed-in',
-                        outSelector: '.js-ed-out',
-                        rangesProvider: editorBlockedRanges,
-                        onChange() {
-                            if (form) recalcEditorPreview(form);
-                        },
-                    });
-                }
-                const extendNdp = root.querySelector('[data-ndp="editor-extend"]');
-                if (extendNdp) {
-                    const form = extendNdp.closest('form');
-                    createNativeLookStayPicker(extendNdp, {
-                        inSelector: '.js-ed-ext-in',
-                        outSelector: '.js-ed-ext-out',
-                        rangesProvider: editorBlockedRanges,
-                        onChange() {
-                            if (form) recalcEditorPreview(form);
-                        },
-                    });
-                }
-            }
-
-            function openBookingEditorCard(defaultPane) {
-                const detailEl = document.getElementById('bookingDetailModal');
-                const editorEl = document.getElementById('bookingEditorModal');
-                const editorBody = document.getElementById('bookingEditorContent');
-                if (!editorEl || !editorBody) return;
-
-                document.getElementById('editorModalTitle').textContent = window.__editorTitle || 'Edit Booking';
-                document.getElementById('editorModalSubtitle').textContent = window.__editorSubtitle || '';
-                editorBody.innerHTML = window.__editorHtml || '';
-                applyEditorUnitAvailability(editorBody);
-                editorBody.querySelectorAll('.detail-act-dropdown').forEach(dd => syncDetailActSummary(dd));
-                editorBody.querySelectorAll('form').forEach(f => recalcEditorPreview(f));
-                bindExclusivePreview(editorBody);
-                if (defaultPane) switchEditorPane(defaultPane);
-
-                const detailModal = bootstrap.Modal.getInstance(detailEl);
-                const showEditor = () => {
-                    bootstrap.Modal.getOrCreateInstance(editorEl).show();
-                };
-                if (detailModal) {
-                    detailEl.addEventListener('hidden.bs.modal', showEditor, { once: true });
-                    detailModal.hide();
-                } else {
-                    showEditor();
-                }
-            }
-
-            function openStayEditorCard() {
-                const detailEl = document.getElementById('bookingDetailModal');
-                const editorEl = document.getElementById('bookingEditorModal');
-                const editorBody = document.getElementById('bookingEditorContent');
-                if (!editorEl || !editorBody) return;
-
-                document.getElementById('editorModalTitle').textContent = window.__stayEditorTitle || 'Edit / Extend Stay';
-                document.getElementById('editorModalSubtitle').textContent = window.__stayEditorSubtitle || '';
-                editorBody.innerHTML = window.__stayEditorHtml || '';
-                bindExclusivePreview(editorBody);
-                initEditorStayPickers(editorBody);
-                editorBody.querySelectorAll('form').forEach(f => recalcEditorPreview(f));
-
-                const detailModal = bootstrap.Modal.getInstance(detailEl);
-                const showEditor = () => {
-                    bootstrap.Modal.getOrCreateInstance(editorEl).show();
-                };
-                if (detailModal) {
-                    detailEl.addEventListener('hidden.bs.modal', showEditor, { once: true });
-                    detailModal.hide();
-                } else {
-                    showEditor();
-                }
-            }
-
-            @if(session('reopen_booking_id'))
-            document.addEventListener('DOMContentLoaded', function () {
-                const btn = document.querySelector('button.res-icon-btn[data-id="{{ (int) session('reopen_booking_id') }}"]');
-                if (btn && typeof viewBooking === 'function') {
-                    viewBooking(btn);
-                }
-            });
-            @endif
-
-            function syncEditGuestsParty() {
-                const aEl = document.getElementById('editGuestsAdults');
-                const cEl = document.getElementById('editGuestsChildren');
-                const hEl = document.getElementById('editGuestsTotalHidden');
-                const hintEl = document.getElementById('editGuestsPartyHint');
-                if (!aEl || !cEl || !hEl) return;
-                const a = Math.max(1, parseInt(aEl.value, 10) || 1);
-                const c = Math.max(0, parseInt(cEl.value, 10) || 0);
-                const total = a + c;
-                hEl.value = String(total);
-                if (hintEl) {
-                    const maxG = (parseInt(cEl.max, 10) || 19) + 1;
-                    const maxA = parseInt(aEl.max, 10) || maxG;
-                    hintEl.textContent = `Total: ${total} ${total === 1 ? 'guest' : 'guests'} · Maximum ${maxG} guests (up to ${maxA} ${maxA === 1 ? 'adult' : 'adults'}).`;
-                }
-            }
-
-            function openGuestsEditorCard() {
-                const detailEl = document.getElementById('bookingDetailModal');
-                const editorEl = document.getElementById('bookingEditorModal');
-                const editorBody = document.getElementById('bookingEditorContent');
-                if (!editorEl || !editorBody) return;
-
-                document.getElementById('editorModalTitle').textContent = window.__guestsEditorTitle || 'Edit Guests';
-                document.getElementById('editorModalSubtitle').textContent = window.__guestsEditorSubtitle || '';
-                editorBody.innerHTML = window.__guestsEditorHtml || '';
-
-                const detailModal = bootstrap.Modal.getInstance(detailEl);
-                const showEditor = () => {
-                    bootstrap.Modal.getOrCreateInstance(editorEl).show();
-                };
-                if (detailModal) {
-                    detailEl.addEventListener('hidden.bs.modal', showEditor, { once: true });
-                    detailModal.hide();
-                } else {
-                    showEditor();
-                }
-            }
-
-            function openNotesEditorCard() {
-                const detailEl = document.getElementById('bookingDetailModal');
-                const editorEl = document.getElementById('bookingEditorModal');
-                const editorBody = document.getElementById('bookingEditorContent');
-                if (!editorEl || !editorBody) return;
-
-                document.getElementById('editorModalTitle').textContent = window.__notesEditorTitle || 'Edit Notes';
-                document.getElementById('editorModalSubtitle').textContent = window.__notesEditorSubtitle || '';
-                editorBody.innerHTML = window.__notesEditorHtml || '';
-
-                const detailModal = bootstrap.Modal.getInstance(detailEl);
-                const showEditor = () => {
-                    bootstrap.Modal.getOrCreateInstance(editorEl).show();
-                };
-                if (detailModal) {
-                    detailEl.addEventListener('hidden.bs.modal', showEditor, { once: true });
-                    detailModal.hide();
-                } else {
-                    showEditor();
-                }
-            }
-
-            function switchEditorPane(paneName) {
-                const root = document.getElementById('bookingEditorContent');
-                if (!root) return;
-                root.querySelectorAll('[data-editor-tab]').forEach(btn => {
-                    btn.classList.toggle('is-active', btn.getAttribute('data-editor-tab') === paneName);
-                });
-                root.querySelectorAll('[data-editor-pane]').forEach(pane => {
-                    pane.classList.toggle('is-active', pane.getAttribute('data-editor-pane') === paneName);
-                });
-            }
-
-            function backToBookingDetail() {
-                const detailEl = document.getElementById('bookingDetailModal');
-                const editorEl = document.getElementById('bookingEditorModal');
-                const editorModal = bootstrap.Modal.getInstance(editorEl);
-                const showDetail = () => {
-                    bootstrap.Modal.getOrCreateInstance(detailEl).show();
-                };
-                if (editorModal) {
-                    editorEl.addEventListener('hidden.bs.modal', showDetail, { once: true });
-                    editorModal.hide();
-                } else {
-                    showDetail();
-                }
-            }
-
-            function viewBooking(button) {
-                const id = escapeBookingHtml(button.getAttribute('data-id'));
-                const ref = escapeBookingHtml(button.getAttribute('data-ref'));
-                const userId = button.getAttribute('data-user-id') || '';
-                const source = button.getAttribute('data-source') || 'online';
-                const type = button.getAttribute('data-type');
-                const approval = button.getAttribute('data-approval');
-                const nameRaw = button.getAttribute('data-name') || '';
-                const phoneRaw = button.getAttribute('data-phone') || '';
-                const emailRaw = button.getAttribute('data-email') || '';
-                const name = escapeBookingHtml(nameRaw);
-                const phone = escapeBookingHtml(phoneRaw);
-                const email = escapeBookingHtml(emailRaw);
-                const unit = escapeBookingHtml(button.getAttribute('data-unit'));
-                const unitId = button.getAttribute('data-unit-id') || '';
-                const hourStart = escapeBookingHtml(button.getAttribute('data-hour-start') || '');
-                const hoursCount = parseInt(button.getAttribute('data-hours-count') || '1', 10) || 1;
-                const extraHours = parseInt(button.getAttribute('data-extra-hours') || '0', 10) || 0;
-                const effOut = escapeBookingHtml(button.getAttribute('data-eff-out') || '');
-                let bookingActivityIds = [];
-                try { bookingActivityIds = (JSON.parse(button.getAttribute('data-activity-ids') || '[]') || []).map(v => Number(v)); } catch (e) { bookingActivityIds = []; }
-                let bookingActivities = [];
-                try { bookingActivities = JSON.parse(button.getAttribute('data-activities') || '[]') || []; } catch (e) { bookingActivities = []; }
-                const activityQtyMap = {};
-                bookingActivities.forEach(a => { if (a.resort_activity_id) activityQtyMap[Number(a.resort_activity_id)] = Number(a.quantity || 1); });
-                const customAddons = bookingActivities.filter(a => !a.resort_activity_id);
-
-                const taxableAmt = escapeBookingHtml(button.getAttribute('data-taxable') || '0.00');
-                const taxAmt = escapeBookingHtml(button.getAttribute('data-tax') || '0.00');
-                const taxRate = escapeBookingHtml(button.getAttribute('data-tax-rate') || '12');
-                const taxMethod = button.getAttribute('data-tax-method') || 'inclusive';
-                const discountAmtStr = escapeBookingHtml(button.getAttribute('data-discount') || '0.00');
-                const discountLbl = escapeBookingHtml(button.getAttribute('data-discount-label') || '');
-                const discountHolder = escapeBookingHtml(button.getAttribute('data-discount-holder') || '');
-                const discountIdNum = escapeBookingHtml(button.getAttribute('data-discount-id-num') || '');
-                const discountProof = button.getAttribute('data-discount-proof') || '';
-                const payCoverage = escapeBookingHtml(button.getAttribute('data-pay-coverage') || '');
-                const payTiming = escapeBookingHtml(button.getAttribute('data-pay-timing') || '');
-                const payBalance = escapeBookingHtml(button.getAttribute('data-pay-balance') || '0.00');
-                const paidRaw = parseFloat(button.getAttribute('data-pay-paid') || '0') || 0;
-                const totalRaw = parseFloat(button.getAttribute('data-total-raw') || '0') || 0;
-                const balanceRaw = Math.max(0, Math.round((totalRaw - paidRaw) * 100) / 100);
-                const currentUnitPrice = parseFloat(button.getAttribute('data-unit-price') || '0') || 0;
-                const currentUnitHourPrice = parseFloat(button.getAttribute('data-unit-hour-price') || '0') || 0;
-                const date = escapeBookingHtml(button.getAttribute('data-date'));
-                const checkin = escapeBookingHtml(button.getAttribute('data-checkin'));
-                const checkout = escapeBookingHtml(button.getAttribute('data-checkout'));
-                const nights = escapeBookingHtml(button.getAttribute('data-nights'));
-                const guests = escapeBookingHtml(button.getAttribute('data-guests'));
-                const adultsCount = Math.max(1, parseInt(button.getAttribute('data-adults') || guests || '1', 10) || 1);
-                const childrenCount = Math.max(0, parseInt(button.getAttribute('data-children') || '0', 10) || 0);
-                const maxAdults = Math.max(1, parseInt(button.getAttribute('data-max-adults') || button.getAttribute('data-max-guests') || '20', 10) || 20);
-                const maxChildren = Math.max(0, parseInt(button.getAttribute('data-max-children') || button.getAttribute('data-max-guests') || '20', 10) || 20);
-                const amount = escapeBookingHtml(button.getAttribute('data-amount'));
-                const status = escapeBookingHtml(button.getAttribute('data-status'));
-                const payId = escapeBookingHtml(button.getAttribute('data-pay-id'));
-                const payMethod = escapeBookingHtml(button.getAttribute('data-pay-method'));
-                const payRef = escapeBookingHtml(button.getAttribute('data-pay-ref'));
-                const payProof = button.getAttribute('data-pay-proof') || '';
-                const requests = escapeBookingHtml(button.getAttribute('data-requests') || '');
-                const guestManual = escapeBookingHtml(button.getAttribute('data-guest-manual') || '');
-                const contactManual = escapeBookingHtml(button.getAttribute('data-contact-manual') || '');
-                const reason = escapeBookingHtml(button.getAttribute('data-reason'));
-                const termsAt = escapeBookingHtml(button.getAttribute('data-terms') || '');
-                const accountDeleted = button.getAttribute('data-account-deleted') === '1';
-
-                const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
-
-                const kind = button.getAttribute('data-kind') || '';
-                const staySummary = escapeBookingHtml(button.getAttribute('data-stay-summary') || '');
-                const payLabel = escapeBookingHtml(button.getAttribute('data-pay-label') || '');
-                const payStatusRaw = button.getAttribute('data-pay-status') || '';
-                const payPaid = ['success', 'paid', 'completed'].includes(payStatusRaw);
-                const payStatus = payPaid ? 'Paid' : payStatusRaw.replace(/_/g, ' ');
-
-                document.getElementById('detailRef').textContent = button.getAttribute('data-ref');
-                const stageEl = document.getElementById('detailStage');
-                stageEl.className = `res-status res-status-${button.getAttribute('data-stage') || status}`;
-                stageEl.textContent = button.getAttribute('data-stage-label') || status;
-                document.getElementById('detailSubtitle').textContent = `${kind} booking · ${source === 'manual' ? 'Created at the front desk' : 'Booked online'}`;
-
-                const canApproveSpecialBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'confirm'));
-                const canCreateBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'create'));
-                const canEditExclusive = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'edit'));
-                const canRemoveBooking = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'delete'));
-                const canReviewStay = @json(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'edit'));
-                const isWalkIn = button.getAttribute('data-walkin') === '1';
-                const maxGuests = escapeBookingHtml(button.getAttribute('data-max-guests') || '200');
-                const bookingOpen = status !== 'cancelled' && status !== 'checked_out' && status !== 'completed';
-
-                let stayData = { extensions: [], schedule: [], holds: [] };
-                try { stayData = JSON.parse(button.getAttribute('data-stay') || '{}') || stayData; } catch (e) { }
-
-                let stayRequestsHtml = '';
-                const extRows = Array.isArray(stayData.extensions) ? stayData.extensions : [];
-                const schedRows = Array.isArray(stayData.schedule) ? stayData.schedule : [];
-                const holdRows = Array.isArray(stayData.holds) ? stayData.holds : [];
-                if (extRows.length || schedRows.length || holdRows.length) {
-                    stayRequestsHtml = `<div class="manual-row manual-row-top"><label>Stay requests</label><div>`;
-                    extRows.forEach((item) => {
-                        stayRequestsHtml += `
-                            <div class="detail-stay-box">
-                                <strong>Extension #${escapeBookingHtml(item.id)} · ${escapeBookingHtml(item.status)}</strong>
-                                <span>${escapeBookingHtml(item.range)} · ${escapeBookingHtml(item.nights)} night(s) · ₱${Number(item.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
-                                ${item.reason ? `<span>Note: ${escapeBookingHtml(item.reason)}</span>` : ''}
-                                ${(canReviewStay && item.status === 'pending') ? `
-                                <div class="detail-stay-actions">
-                                    <form method="POST" action="${escapeBookingHtml(item.approve_url)}" onsubmit="return confirm('Approve this extension and update booking total?')">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <button type="submit" class="btn-ocean" style="padding:6px 12px;font-size:12px;">Approve</button>
-                                    </form>
-                                    <form method="POST" action="${escapeBookingHtml(item.reject_url)}" class="d-flex gap-1 align-items-center" onsubmit="return confirm('Reject this extension request?')">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <input type="text" name="rejection_reason" class="form-control-clean" style="max-width:170px;padding:5px 8px;font-size:12px;" placeholder="Reason">
-                                        <button type="submit" class="btn-secondary-clean" style="padding:6px 10px;font-size:12px;color:#be123c;border-color:#fecdd3;">Reject</button>
-                                    </form>
-                                </div>` : ''}
-                            </div>`;
-                    });
-                    schedRows.forEach((item) => {
-                        stayRequestsHtml += `
-                            <div class="detail-stay-box">
-                                <strong>${escapeBookingHtml(item.type)} #${escapeBookingHtml(item.id)} · ${escapeBookingHtml(item.status)}</strong>
-                                <span>Requested: ${escapeBookingHtml(item.requested_time || '—')}${item.suggested_time ? ` · Suggested: ${escapeBookingHtml(item.suggested_time)}` : ''} · Fee: ₱${Number(item.fee || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
-                                ${item.reason ? `<span>Note: ${escapeBookingHtml(item.reason)}</span>` : ''}
-                                ${(canReviewStay && item.status === 'pending') ? `
-                                <div class="detail-stay-actions">
-                                    <form method="POST" action="${escapeBookingHtml(item.approve_url)}" class="d-flex gap-1 align-items-center" onsubmit="return confirm('Approve this schedule request?')">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <input type="time" name="suggested_time" class="form-control-clean" style="max-width:130px;padding:5px 8px;font-size:12px;" title="Optional adjusted time">
-                                        <button type="submit" class="btn-ocean" style="padding:6px 12px;font-size:12px;">Approve</button>
-                                    </form>
-                                    <form method="POST" action="${escapeBookingHtml(item.reject_url)}" class="d-flex gap-1 align-items-center" onsubmit="return confirm('Reject this schedule request?')">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <input type="text" name="rejection_reason" class="form-control-clean" style="max-width:150px;padding:5px 8px;font-size:12px;" placeholder="Reason">
-                                        <input type="time" name="suggested_time" class="form-control-clean" style="max-width:120px;padding:5px 8px;font-size:12px;" title="Suggest alternate time">
-                                        <button type="submit" class="btn-secondary-clean" style="padding:6px 10px;font-size:12px;color:#be123c;border-color:#fecdd3;">Reject</button>
-                                    </form>
-                                </div>` : ''}
-                            </div>`;
-                    });
-                    holdRows.forEach((item) => {
-                        stayRequestsHtml += `
-                            <div class="detail-stay-box">
-                                <strong>Hold #${escapeBookingHtml(item.id)}</strong>
-                                <span>${escapeBookingHtml(item.type)} · ends ${escapeBookingHtml(item.ends || '—')}</span>
-                                ${canReviewStay ? `
-                                <div class="detail-stay-actions">
-                                    <form method="POST" action="${escapeBookingHtml(item.release_url)}" onsubmit="return confirm('Release this temporary hold?')">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <input type="hidden" name="reason" value="Manual release from booking details">
-                                        <button type="submit" class="btn-secondary-clean" style="padding:6px 10px;font-size:12px;color:#be123c;border-color:#fecdd3;">Release hold</button>
-                                    </form>
-                                </div>` : ''}
-                            </div>`;
-                    });
-                    stayRequestsHtml += `</div></div>`;
-                }
-
-                let specialApprovalHtml = '';
-                if (type === 'special_resort') {
-                    if (approval === 'pending' && canApproveSpecialBooking) {
-                        specialApprovalHtml = `
-                            <div class="detail-approval-card">
-                                <div class="detail-approval-copy">
-                                    <i class="bi bi-shield-exclamation"></i>
-                                    <div>
-                                        <strong>Approval required</strong>
-                                        <span>Approving reserves the whole resort for these dates.</span>
-                                    </div>
-                                </div>
-                                <div class="detail-actions">
-                                    <form method="POST" action="/bookings/${id}/approve-special">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <button type="submit" class="btn-ocean">Approve</button>
-                                    </form>
-                                    <form method="POST" action="/bookings/${id}/reject-special" onsubmit="return confirm('Decline this exclusive booking?');">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <button type="submit" class="btn-secondary-clean detail-danger">Decline</button>
-                                    </form>
-                                </div>
-                            </div>
-                        `;
-                    } else if (approval === 'pending') {
-                        specialApprovalHtml = `
-                            <div class="detail-approval-card">
-                                <div class="detail-approval-copy">
-                                    <i class="bi bi-hourglass-split"></i>
-                                    <div>
-                                        <strong>Pending approval</strong>
-                                        <span>Waiting for a staff member who can confirm bookings.</span>
-                                    </div>
-                                </div>
-                            </div>
-                        `;
-                    } else if (approval === 'approved') {
-                        specialApprovalHtml = `
-                            <div class="manual-row">
-                                <label>Approval</label>
-                                <span class="detail-value detail-ok"><i class="bi bi-check-circle me-1"></i>Approved · The whole resort is reserved for these dates.</span>
-                            </div>
-                        `;
-                    }
-                }
-
-                const needsProof = payMethod && payMethod !== 'cash';
-                const coverageClass = payCoverage === 'Fully Paid'
-                    ? ' is-paid'
-                    : (payCoverage && payCoverage.toLowerCase().includes('down') ? ' is-info' : ' is-warn');
-                const payStatusClass = payPaid ? ' is-paid' : ' is-warn';
-                const isCancelled = status === 'cancelled';
-                const isClosedStatus = isCancelled || status === 'completed';
-                const showBalance = !isCancelled && payBalance !== '0.00';
-                const hasPayMeta = showBalance || (taxAmt !== '0.00') || (discountAmtStr !== '0.00') || (needsProof && !isCancelled);
-
-                @php
-                    $editActivitiesList = \App\Models\ResortActivity::query()->where('is_active', true)->orderBy('title')->get();
-                    $upgradeUnits = \App\Models\AccommodationUnit::query()->orderBy('unit_type')->orderBy('unit_number')->get();
-                    $upgradeRooms = $upgradeUnits->where('unit_type', 'room')->values();
-                    $upgradeCottages = $upgradeUnits->where('unit_type', 'cottage')->values();
-                    $openUnitsForAdd = \App\Models\AccommodationUnit::query()->where('is_available', true)->orderBy('unit_type')->orderBy('unit_number')->get();
-                    $openRoomsForAdd = $openUnitsForAdd->where('unit_type', 'room')->values();
-                    $openCottagesForAdd = $openUnitsForAdd->where('unit_type', 'cottage')->values();
-                    $deskPayMethods = \App\Models\PaymentMethod::deskCatalog();
-                @endphp
-
-                document.getElementById('bookingDetailsContent').innerHTML = `
-                    ${specialApprovalHtml}
-
-                    <div class="manual-row">
-                        <label>Guest</label>
-                        <span class="detail-value"><strong>${name}</strong>${accountDeleted ? ' <span class="detail-chip">Account deleted</span>' : ''}</span>
-                    </div>
-                    <div class="manual-row manual-row-top">
-                        <label>Contact</label>
-                        <div class="detail-contact-stack">
-                            ${phone ? `<div class="detail-contact-line"><i class="bi bi-telephone"></i><span class="detail-contact-label">Number</span><span>${phone}</span></div>` : ''}
-                            ${email && email !== 'N/A' ? `<div class="detail-contact-line"><i class="bi bi-envelope"></i><span class="detail-contact-label">Email</span><span>${email}</span></div>` : ''}
-                            ${(!phone && (!email || email === 'N/A')) ? `<span class="detail-value detail-muted">—</span>` : ''}
-                        </div>
-                    </div>
-                    <div class="manual-row">
-                        <label>Guests</label>
-                        <div class="detail-booked-row">
-                            <span class="detail-value">${type === 'special_resort' ? `${guests} ${guests === '1' ? 'guest' : 'guests'}` : `${adultsCount} ${adultsCount === 1 ? 'adult' : 'adults'} · ${childrenCount} ${childrenCount === 1 ? 'child' : 'children'}`}</span>
-                            ${(canEditExclusive && bookingOpen) ? `
-                            <button type="button" class="detail-inline-edit-btn" onclick="openGuestsEditorCard()">
-                                <i class="bi bi-pencil-square"></i> Edit
-                            </button>` : ''}
-                        </div>
-                    </div>
-                    <div class="manual-row">
-                        <label>Booked</label>
-                        <div class="detail-booked-row">
-                            <span class="detail-value">${unit}</span>
-                            ${(type !== 'special_resort' && ((canEditExclusive && bookingOpen) || canCreateBooking)) ? `
-                            <button type="button" class="detail-inline-edit-btn" onclick="openBookingEditorCard('${(canEditExclusive && bookingOpen) ? 'edit' : 'add'}')">
-                                <i class="bi bi-pencil-square"></i> Edit
-                            </button>` : ''}
-                        </div>
-                    </div>
-                    <div class="manual-row">
-                        <label>Stay</label>
-                        <div class="detail-booked-row">
-                            <span class="detail-value">
-                                ${staySummary}${extraHours > 0 ? ` · +${extraHours} extra ${extraHours === 1 ? 'hour' : 'hours'}` : ''}${effOut ? ` · Check-out ${effOut}` : ''}
-                            </span>
-                            ${(canEditExclusive && bookingOpen) ? `
-                            <button type="button" class="detail-inline-edit-btn" onclick="openStayEditorCard()">
-                                <i class="bi bi-pencil-square"></i> Edit
-                            </button>` : ''}
-                        </div>
-                    </div>
-                    ${(type !== 'special_resort' && bookingActivities.length) ? `
-                    <div class="manual-row manual-row-top">
-                        <label>Add-ons</label>
-                        <div class="detail-addon-list">
-                            ${bookingActivities.map(a => {
-                                const lineAmt = Number(a.price || 0) * Number(a.quantity || 1);
-                                const priceTxt = lineAmt > 0 ? '₱' + lineAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : 'Included';
-                                const remBtn = (canEditExclusive && bookingOpen && a.id)
-                                    ? `<form method="POST" action="/bookings/${id}/items/${a.id}" class="detail-addon-remove-form" onsubmit="return confirm('Remove ${escapeBookingHtml(a.title)} from this booking?');">
-                                        <input type="hidden" name="_token" value="${csrfToken}">
-                                        <input type="hidden" name="_method" value="DELETE">
-                                        <button type="submit" class="detail-addon-remove" title="Remove add-on" aria-label="Remove ${escapeBookingHtml(a.title)}">&times;</button>
-                                       </form>`
-                                    : '';
-                                return `<span class="detail-addon-pill">${escapeBookingHtml(a.title)}${Number(a.quantity) > 1 ? ' ×' + Number(a.quantity) : ''} <strong>${priceTxt}</strong>${remBtn}</span>`;
-                            }).join('')}
-                        </div>
-                    </div>` : ''}
-                    ${stayRequestsHtml}
-
-                    ${(discountHolder || discountIdNum || discountProof) ? `
-                    <div class="manual-row manual-row-top">
-                        <label>Discount ID</label>
-                        <div class="detail-value">
-                            <strong>${discountLbl || 'Verified Discount'}</strong>
-                            <div class="manual-hint">${discountHolder ? 'Holder: ' + discountHolder : ''}${(discountHolder && discountIdNum) ? ' · ' : ''}${discountIdNum ? 'ID #: ' + discountIdNum : ''}</div>
-                            ${discountProof ? `<a href="${escapeBookingHtml(discountProof)}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:4px;display:inline-flex;align-items:center;gap:5px;"><i class="bi bi-person-vcard"></i> View ID proof</a>` : ''}
-                        </div>
-                    </div>` : ''}
-
-                    <div class="manual-row manual-row-top">
-                        <label>Notes</label>
-                        <div class="detail-booked-row">
-                            <span class="detail-value detail-notes">${requests || '<span class="detail-muted">None</span>'}</span>
-                            ${(canEditExclusive && bookingOpen) ? `
-                            <button type="button" class="detail-inline-edit-btn" onclick="openNotesEditorCard()">
-                                <i class="bi bi-pencil-square"></i> Edit
-                            </button>` : ''}
-                        </div>
-                    </div>
-
-                    ${isCancelled ? `
-                    <div class="detail-cancelled-card">
-                        <div class="detail-cancelled-copy">
-                            <i class="bi bi-x-octagon"></i>
-                            <div>
-                                <strong>Booking cancelled</strong>
-                                <span>${reason && reason !== 'None' ? reason : 'No cancellation reason recorded.'}</span>
-                                ${canRemoveBooking ? '<em>You can remove this cancelled record from the list once any refund is settled.</em>' : ''}
-                            </div>
-                        </div>
-                        ${canRemoveBooking ? `
-                        <form method="POST" action="/bookings/${id}" onsubmit="return confirm('Remove booking ${ref} from the list?');">
-                            <input type="hidden" name="_token" value="${csrfToken}">
-                            <input type="hidden" name="_method" value="DELETE">
-                            <button type="submit" class="btn-secondary-clean detail-danger"><i class="bi bi-trash3 me-1"></i>Remove</button>
-                        </form>` : ''}
-                    </div>` : ''}
-
-                    ${!isClosedStatus ? `
-                    <form method="POST" action="/bookings/${id}/status" id="bookingStatusForm" class="manual-row manual-row-top">
-                        <input type="hidden" name="_token" value="${csrfToken}">
-                        <input type="hidden" name="_method" value="PATCH">
-                        <label for="detailStatus">Update status</label>
-                        <div class="detail-status-wrap">
-                            <select name="status" id="detailStatus" class="form-select-clean" onchange="toggleCancelField(this, ${id})">
-                                <option value="pending" ${status === 'pending' ? 'selected' : ''}>Pending</option>
-                                <option value="paid" ${status === 'paid' ? 'selected' : ''}>Paid</option>
-                                <option value="checked_in" ${status === 'checked_in' ? 'selected' : ''}>Checked in</option>
-                                <option value="checked_out" ${status === 'checked_out' ? 'selected' : ''}>Checked out</option>
-                                <option value="completed" ${status === 'completed' ? 'selected' : ''}>Completed</option>
-                                <option value="cancelled" ${status === 'cancelled' ? 'selected' : ''}>Cancelled</option>
-                            </select>
-                            <input type="text" name="cancellation_reason" id="cancelReasonWrapper_${id}" class="form-control-clean" placeholder="Cancellation reason" aria-label="Cancellation reason" style="display:none;">
-                        </div>
-                    </form>` : ''}
-
-                    <div class="detail-total-breakdown">
-                        <div class="detail-total-line is-main">
-                            <span>Booking Total (${kind} · ${guests} ${guests === '1' ? 'guest' : 'guests'})</span>
-                            <strong>₱${amount}</strong>
-                        </div>
-                        ${!isCancelled ? `
-                        <div class="detail-total-line is-paid">
-                            <span>Already Paid</span>
-                            <strong>${fmtPeso(paidRaw)}</strong>
-                        </div>
-                        <div class="detail-total-line is-due">
-                            <span>${balanceRaw > 0 ? 'Additional / Balance to Pay' : 'Balance'}</span>
-                            <strong>${balanceRaw > 0 ? fmtPeso(balanceRaw) : '₱0.00 (Paid)'}</strong>
-                        </div>
-                        ${(balanceRaw > 0 && payId) ? `
-                        <div class="d-flex justify-content-end mt-1">
-                            <a href="/payments/${payId}" class="detail-inline-edit-btn text-decoration-none">
-                                <i class="bi bi-cash-coin"></i> Collect / Record Payment
-                            </a>
-                        </div>` : ''}
-                        ` : ''}
-                    </div>
-                `;
-
-                const currentAddonsTotal = bookingActivities.reduce((s, a) => s + ((Number(a.price) || 0) * Math.max(1, Number(a.quantity || 1))), 0);
-                window.__activeBookingMoney = {
-                    bookingId: Number(id),
-                    unitId: String(unitId || ''),
-                    total: totalRaw,
-                    paid: paidRaw,
-                    balance: balanceRaw,
-                    nights: Math.max(1, parseInt(nights || '1', 10) || 1),
-                    hours: Math.max(1, hoursCount || 1),
-                    isHourly: kind === 'Hourly',
-                    isSpecial: type === 'special_resort',
-                    unitPrice: currentUnitPrice,
-                    unitHourPrice: currentUnitHourPrice,
-                    currentAddonsTotal: currentAddonsTotal,
-                    customAddonsTotal: customAddons.reduce((s, a) => s + ((Number(a.price) || 0) * Math.max(1, Number(a.quantity || 1))), 0),
-                    extraHours: extraHours,
-                    checkIn: checkin || date,
-                    checkOut: checkout,
-                };
-
-                window.__guestsEditorTitle = `Edit Guests · ${ref}`;
-                window.__guestsEditorSubtitle = `${name} · ${unit}`;
-                window.__guestsEditorHtml = (canEditExclusive && bookingOpen) ? `
-                    <form method="POST" action="${type === 'special_resort' ? `/bookings/${id}/exclusive` : `/bookings/${id}`}" class="detail-edit">
-                        <input type="hidden" name="_token" value="${csrfToken}">
-                        <input type="hidden" name="_method" value="PUT">
-                        ${type === 'special_resort' ? `
-                        <input type="hidden" name="check_in" value="${checkin || date}">
-                        <input type="hidden" name="check_out" value="${checkout}">
-                        <div class="manual-row">
-                            <label>Guests</label>
-                            <div>
-                                <input type="number" name="guests_count" min="1" max="{{ \App\Models\CapacitySchedule::visitorCap() }}" value="${guests || 1}" class="form-control-clean detail-narrow" required aria-label="Number of guests">
-                                <span class="manual-hint">Maximum {{ \App\Models\CapacitySchedule::visitorCap() }} guests for this exclusive booking.</span>
-                            </div>
-                        </div>
-                        ` : `
-                        <input type="hidden" name="guests_count" id="editGuestsTotalHidden" value="${adultsCount + childrenCount}">
-                        <div class="manual-row manual-row-top">
-                            <label>Guests</label>
-                            <div>
-                                <div class="manual-split">
-                                    <div>
-                                        <span class="manual-sub">Adults</span>
-                                        <input type="number" name="adults" id="editGuestsAdults" min="1" max="${maxAdults}" value="${adultsCount}" class="form-control-clean" required aria-label="Adults" oninput="syncEditGuestsParty()">
-                                    </div>
-                                    <div>
-                                        <span class="manual-sub">Children</span>
-                                        <input type="number" name="children" id="editGuestsChildren" min="0" max="${Math.max(0, maxGuests - 1)}" value="${childrenCount}" class="form-control-clean" required aria-label="Children" oninput="syncEditGuestsParty()">
-                                    </div>
-                                </div>
-                                <span class="manual-hint" id="editGuestsPartyHint">Total: ${adultsCount + childrenCount} ${(adultsCount + childrenCount) === 1 ? 'guest' : 'guests'} · Maximum ${maxGuests} guests (up to ${maxAdults} ${maxAdults === 1 ? 'adult' : 'adults'}).</span>
-                            </div>
-                        </div>
-                        `}
-                        <div class="manual-row detail-edit-foot">
-                            <span class="detail-value">${type === 'special_resort' ? 'Updates the guest count' : 'Updates adults and children count'}</span>
-                            <button type="submit" class="btn-ocean">Save Guests</button>
-                        </div>
-                    </form>
-                ` : '';
-
-                window.__notesEditorTitle = `Edit Notes · ${ref}`;
-                window.__notesEditorSubtitle = `${name}`;
-                window.__notesEditorHtml = (canEditExclusive && bookingOpen) ? `
-                    <form method="POST" action="${type === 'special_resort' ? `/bookings/${id}/exclusive` : `/bookings/${id}`}" class="detail-edit">
-                        <input type="hidden" name="_token" value="${csrfToken}">
-                        <input type="hidden" name="_method" value="PUT">
-                        ${type === 'special_resort' ? `<input type="hidden" name="check_in" value="${checkin || date}"><input type="hidden" name="check_out" value="${checkout}">` : ''}
-                        <input type="hidden" name="guests_count" value="${guests || 1}">
-                        <div class="manual-row manual-row-top">
-                            <label>Notes</label>
-                            <textarea name="special_requests" rows="4" class="form-control-clean" maxlength="1000" placeholder="Enter booking notes">${requests}</textarea>
-                        </div>
-                        <div class="manual-row detail-edit-foot">
-                            <span class="detail-value">Updates the reservation notes</span>
-                            <button type="submit" class="btn-ocean">Save Notes</button>
-                        </div>
-                    </form>
-                ` : '';
-
-                window.__stayEditorTitle = `Edit / Extend Stay · ${ref}`;
-                window.__stayEditorSubtitle = `${name} · ${staySummary}`;
-                window.__stayEditorHtml = (canEditExclusive && bookingOpen) ? `
-                    <div class="detail-tabs" role="tablist">
-                        <button type="button" class="detail-tab-btn is-active" data-editor-tab="stay-change" onclick="switchEditorPane('stay-change')">
-                            <i class="bi bi-calendar-event"></i> Change Reservation
-                        </button>
-                        <button type="button" class="detail-tab-btn" data-editor-tab="stay-extend" onclick="switchEditorPane('stay-extend')">
-                            <i class="bi bi-clock-history"></i> Extend Stay
-                        </button>
-                    </div>
-
-                    <div class="detail-tab-pane is-active" data-editor-pane="stay-change">
-                        <form method="POST" action="${type === 'special_resort' ? `/bookings/${id}/exclusive` : `/bookings/${id}`}" class="detail-edit">
-                            <input type="hidden" name="_token" value="${csrfToken}">
-                            <input type="hidden" name="_method" value="PUT">
-                            <input type="hidden" name="guests_count" value="${guests || 1}">
-                            ${kind === 'Hourly' ? `
-                            <div class="manual-row">
-                                <label>Date &amp; start</label>
-                                <div class="manual-split">
-                                    <input type="date" name="booking_date" value="${date}" class="form-control-clean" aria-label="Booking date" required>
-                                    <input type="time" name="hour_start" value="${hourStart}" class="form-control-clean" aria-label="Start time">
-                                </div>
-                            </div>
-                            <div class="manual-row">
-                                <label>Duration</label>
-                                <select name="hours_count" class="form-select-clean detail-narrow" aria-label="Hours" onchange="recalcEditorPreview(this)">
-                                    ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(h => `<option value="${h}" ${hoursCount === h ? 'selected' : ''}>${h} ${h === 1 ? 'hour' : 'hours'}</option>`).join('')}
-                                </select>
-                            </div>` : `
-                            <div class="manual-row manual-row-top">
-                                <label>Stay dates</label>
-                                <div class="ndp-wrap">
-                                    <div class="ndp" data-ndp="editor-change">
-                                        <div class="ndp-fields">
-                                            <button type="button" class="ndp-field" data-part="in" aria-haspopup="dialog" aria-expanded="false" aria-label="Check-in">
-                                                <span class="ndp-field-text">${mbPretty(checkin || date)}</span>
-                                                <i class="bi bi-calendar3" aria-hidden="true"></i>
-                                            </button>
-                                            <button type="button" class="ndp-field" data-part="out" aria-haspopup="dialog" aria-expanded="false" aria-label="Check-out">
-                                                <span class="ndp-field-text">${mbPretty(checkout)}</span>
-                                                <i class="bi bi-calendar3" aria-hidden="true"></i>
-                                            </button>
-                                        </div>
-                                        <input type="hidden" name="check_in" class="js-ed-in${type === 'special_resort' ? ' js-ex-in' : ''}" value="${checkin || date}" required>
-                                        <input type="hidden" name="check_out" class="js-ed-out${type === 'special_resort' ? ' js-ex-out' : ''}" value="${checkout}" required>
-                                        <div class="ndp-pop" hidden>
-                                            <div class="ndp-head">
-                                                <div class="ndp-head-selects">
-                                                    <select class="ndp-month" aria-label="Month"></select>
-                                                    <select class="ndp-year" aria-label="Year"></select>
-                                                </div>
-                                                <div class="ndp-arrows">
-                                                    <button type="button" class="ndp-nav" data-nav="-1" aria-label="Previous month"><i class="bi bi-chevron-left"></i></button>
-                                                    <button type="button" class="ndp-nav" data-nav="1" aria-label="Next month"><i class="bi bi-chevron-right"></i></button>
-                                                </div>
-                                            </div>
-                                            <div class="ndp-grid"></div>
-                                        </div>
-                                    </div>
-                                    <span class="manual-hint">Blurred dates are already booked and cannot be selected.</span>
-                                </div>
-                            </div>`}
-                            <div class="detail-calc-box js-editor-calc" data-calc-mode="stay-change">
-                                <div class="detail-calc-row">
-                                    <span>Current Booking Total</span>
-                                    <strong class="js-calc-current">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-added js-calc-diff-row" style="display:none;">
-                                    <span>Added / Price Change</span>
-                                    <strong class="js-calc-diff">+₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row">
-                                    <span>New Booking Total</span>
-                                    <strong class="js-calc-new">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-paid">
-                                    <span>Already Paid by Client</span>
-                                    <strong class="js-calc-paid">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
-                                    <strong class="js-calc-due">₱0.00</strong>
-                                </div>
-                            </div>
-                            <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total recalculates automatically</span>
-                                <button type="submit" class="btn-ocean">Save Changes</button>
-                            </div>
-                        </form>
-                    </div>
-
-                    <div class="detail-tab-pane" data-editor-pane="stay-extend">
-                        <form method="POST" action="${type === 'special_resort' ? `/bookings/${id}/exclusive` : `/bookings/${id}`}" class="detail-edit">
-                            <input type="hidden" name="_token" value="${csrfToken}">
-                            <input type="hidden" name="_method" value="PUT">
-                            <input type="hidden" name="guests_count" value="${guests || 1}">
-                            ${kind === 'Hourly' ? `
-                            <div class="manual-row">
-                                <label>Extra hours</label>
-                                <select name="extra_hours" class="form-select-clean detail-narrow" aria-label="Extra hours" onchange="recalcEditorPreview(this)">
-                                    ${[1, 2, 3, 4, 5, 6, 8, 10, 12].map(h => `<option value="${h}" ${extraHours === h ? 'selected' : ''}>+${h} ${h === 1 ? 'extra hour' : 'extra hours'}</option>`).join('')}
-                                </select>
-                            </div>` : `
-                            <div class="manual-row manual-row-top">
-                                <label>Extend until</label>
-                                <div class="ndp-wrap">
-                                    <div class="ndp" data-ndp="editor-extend">
-                                        <div class="ndp-fields" style="grid-template-columns:1fr;">
-                                            <button type="button" class="ndp-field" data-part="out" aria-haspopup="dialog" aria-expanded="false" aria-label="New check-out date">
-                                                <span class="ndp-field-text">${mbPretty(checkout)}</span>
-                                                <i class="bi bi-calendar3" aria-hidden="true"></i>
-                                            </button>
-                                        </div>
-                                        <input type="hidden" name="check_in" class="js-ed-ext-in" value="${checkin || date}" required>
-                                        <input type="hidden" name="check_out" class="js-ed-ext-out${type === 'special_resort' ? ' js-ex-out' : ''}" value="${checkout}" required>
-                                        <div class="ndp-pop" hidden>
-                                            <div class="ndp-head">
-                                                <div class="ndp-head-selects">
-                                                    <select class="ndp-month" aria-label="Month"></select>
-                                                    <select class="ndp-year" aria-label="Year"></select>
-                                                </div>
-                                                <div class="ndp-arrows">
-                                                    <button type="button" class="ndp-nav" data-nav="-1" aria-label="Previous month"><i class="bi bi-chevron-left"></i></button>
-                                                    <button type="button" class="ndp-nav" data-nav="1" aria-label="Next month"><i class="bi bi-chevron-right"></i></button>
-                                                </div>
-                                            </div>
-                                            <div class="ndp-grid"></div>
-                                        </div>
-                                    </div>
-                                    <span class="manual-hint">Blurred dates are already booked by another reservation.</span>
-                                </div>
-                            </div>
-                            <div class="manual-row">
-                                <label>Extra time</label>
-                                <div class="manual-split">
-                                    <select name="extra_hours" class="form-select-clean" aria-label="Extra hours" onchange="recalcEditorPreview(this)">
-                                        ${[0, 1, 2, 3, 4, 5, 6, 8, 10, 12].map(h => `<option value="${h}" ${extraHours === h ? 'selected' : ''}>${h === 0 ? 'No extra hours' : '+' + h + (h === 1 ? ' extra hour' : ' extra hours')}</option>`).join('')}
-                                    </select>
-                                    <input type="time" name="effective_check_out_time" value="${effOut}" class="form-control-clean" aria-label="Extended check-out time">
-                                </div>
-                            </div>`}
-                            <div class="detail-calc-box js-editor-calc" data-calc-mode="stay-extend">
-                                <div class="detail-calc-row">
-                                    <span>Current Booking Total</span>
-                                    <strong class="js-calc-current">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-added js-calc-diff-row" style="display:none;">
-                                    <span>Added / Price Change</span>
-                                    <strong class="js-calc-diff">+₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row">
-                                    <span>New Booking Total</span>
-                                    <strong class="js-calc-new">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-paid">
-                                    <span>Already Paid by Client</span>
-                                    <strong class="js-calc-paid">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
-                                    <strong class="js-calc-due">₱0.00</strong>
-                                </div>
-                            </div>
-                            <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total &amp; 12% VAT recalculate automatically</span>
-                                <button type="submit" class="btn-ocean">Extend &amp; Notify Guest</button>
-                            </div>
-                        </form>
-                    </div>
-                ` : '';
-
-                window.__editorTitle = `Edit Booking · ${ref}`;
-                window.__editorSubtitle = `${name} · ${unit}`;
-                window.__editorHtml = `
-                    <div class="detail-tabs" role="tablist">
-                        ${(canEditExclusive && bookingOpen) ? `
-                        <button type="button" class="detail-tab-btn is-active" data-editor-tab="edit" onclick="switchEditorPane('edit')">
-                            <i class="bi bi-pencil-square"></i> Change Room / Cottage
-                        </button>` : ''}
-                        ${canCreateBooking ? `
-                        <button type="button" class="detail-tab-btn ${(canEditExclusive && bookingOpen) ? '' : 'is-active'}" data-editor-tab="add" onclick="switchEditorPane('add')">
-                            <i class="bi bi-plus-circle"></i> Add New Room / Cottage
-                        </button>` : ''}
-                    </div>
-
-                    ${(canEditExclusive && bookingOpen) ? `
-                    <div class="detail-tab-pane is-active" data-editor-pane="edit">
-                        ${type === 'special_resort' ? `
-                        <form method="POST" action="/bookings/${id}/exclusive" class="detail-edit">
-                            <input type="hidden" name="_token" value="${csrfToken}">
-                            <input type="hidden" name="_method" value="PUT">
-                            <input type="hidden" name="sync_activities" value="1">
-                            <input type="hidden" name="check_in" value="${checkin || date}">
-                            <input type="hidden" name="check_out" value="${checkout}">
-                            <input type="hidden" name="guests_count" value="${guests || 1}">
-                            <div class="manual-row">
-                                <label>Booked</label>
-                                <span class="detail-value"><strong>${unit}</strong></span>
-                            </div>
-                            @if($editActivitiesList->isNotEmpty())
-                            <div class="manual-row manual-row-top">
-                                <label>Activities</label>
-                                <div class="detail-act-dropdown" data-placeholder="Select activities">
-                                    <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                        <span class="detail-act-trigger-text is-placeholder">Select activities</span>
-                                        <i class="bi bi-chevron-down"></i>
-                                    </button>
-                                    <div class="detail-act-menu">
-                                        @foreach($editActivitiesList as $actOpt)
-                                            <label class="detail-act-item" data-act-title="{{ $actOpt->title }}">
-                                                <input type="checkbox" name="activity_ids[]" value="{{ $actOpt->id }}" data-price="{{ (float) $actOpt->price }}" ${bookingActivityIds.includes({{ $actOpt->id }}) ? 'checked' : ''} onchange="syncDetailActSummary(this)">
-                                                <span class="detail-act-item-name">{{ $actOpt->title }}</span>
-                                                <span class="detail-act-item-price">₱{{ number_format((float) $actOpt->price, 0) }}</span>
-                                                <input type="number" name="activity_quantities[{{ $actOpt->id }}]" class="detail-activity-qty" min="1" max="50" value="${activityQtyMap[{{ $actOpt->id }}] || 1}" aria-label="Quantity" onclick="event.stopPropagation()" oninput="syncDetailActSummary(this)">
-                                            </label>
-                                        @endforeach
-                                    </div>
-                                </div>
-                            </div>
-                            @endif
-                            <div class="detail-calc-box js-editor-calc" data-calc-mode="change-unit">
-                                <div class="detail-calc-row">
-                                    <span>Current Booking Total</span>
-                                    <strong class="js-calc-current">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-added js-calc-diff-row" style="display:none;">
-                                    <span>Added / Price Change</span>
-                                    <strong class="js-calc-diff">+₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row">
-                                    <span>New Booking Total</span>
-                                    <strong class="js-calc-new">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-paid">
-                                    <span>Already Paid by Client</span>
-                                    <strong class="js-calc-paid">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
-                                    <strong class="js-calc-due">₱0.00</strong>
-                                </div>
-                            </div>
-                            <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total recalculates automatically</span>
-                                <button type="submit" class="btn-ocean">Save Changes</button>
-                            </div>
-                        </form>
-                        ` : `
-                        <form method="POST" action="/bookings/${id}" class="detail-edit">
-                            <input type="hidden" name="_token" value="${csrfToken}">
-                            <input type="hidden" name="_method" value="PUT">
-                            <input type="hidden" name="sync_activities" value="1">
-                            <input type="hidden" name="guests_count" value="${guests || 1}">
-                            <div class="manual-row manual-row-top">
-                                <label>Room</label>
-                                <div class="detail-act-dropdown" data-placeholder="Select room">
-                                    <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                        <span class="detail-act-trigger-text is-placeholder">Select room</span>
-                                        <i class="bi bi-chevron-down"></i>
-                                    </button>
-                                    <div class="detail-act-menu">
-                                        @foreach($upgradeRooms as $uOpt)
-                                            <label class="detail-act-item" data-unit-id="{{ $uOpt->id }}" data-avail="{{ $uOpt->is_available ? '1' : '0' }}" data-status-label="{{ $uOpt->statusLabel() }}" data-act-title="{{ $uOpt->unit_number }} · {{ $uOpt->variant_label }}">
-                                                <input type="radio" name="accommodation_unit_id" value="{{ $uOpt->id }}" data-price="{{ (float) $uOpt->price_per_night }}" ${String(unitId) === '{{ $uOpt->id }}' ? 'checked' : ''} onchange="syncDetailActSummary(this)">
-                                                <span class="detail-act-item-name">{{ $uOpt->unit_number }} · {{ $uOpt->variant_label }}{{ !$uOpt->is_available ? ' — ' . $uOpt->statusLabel() : '' }}</span>
-                                                <span class="detail-act-item-price">₱{{ number_format((float) $uOpt->price_per_night, 0) }}/night</span>
-                                            </label>
-                                        @endforeach
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="manual-row manual-row-top">
-                                <label>Cottage</label>
-                                <div class="detail-act-dropdown" data-placeholder="Select cottage">
-                                    <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                        <span class="detail-act-trigger-text is-placeholder">Select cottage</span>
-                                        <i class="bi bi-chevron-down"></i>
-                                    </button>
-                                    <div class="detail-act-menu">
-                                        @foreach($upgradeCottages as $uOpt)
-                                            <label class="detail-act-item" data-unit-id="{{ $uOpt->id }}" data-avail="{{ $uOpt->is_available ? '1' : '0' }}" data-status-label="{{ $uOpt->statusLabel() }}" data-act-title="{{ $uOpt->unit_number }} · {{ $uOpt->variant_label }}">
-                                                <input type="radio" name="accommodation_unit_id" value="{{ $uOpt->id }}" data-price="{{ (float) $uOpt->price_per_night }}" ${String(unitId) === '{{ $uOpt->id }}' ? 'checked' : ''} onchange="syncDetailActSummary(this)">
-                                                <span class="detail-act-item-name">{{ $uOpt->unit_number }} · {{ $uOpt->variant_label }}{{ !$uOpt->is_available ? ' — ' . $uOpt->statusLabel() : '' }}</span>
-                                                <span class="detail-act-item-price">₱{{ number_format((float) $uOpt->price_per_night, 0) }}/day</span>
-                                            </label>
-                                        @endforeach
-                                    </div>
-                                </div>
-                            </div>
-                            @if($editActivitiesList->isNotEmpty())
-                            <div class="manual-row manual-row-top">
-                                <label>Activities</label>
-                                <div class="detail-act-dropdown" data-placeholder="Select activities">
-                                    <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                        <span class="detail-act-trigger-text is-placeholder">Select activities</span>
-                                        <i class="bi bi-chevron-down"></i>
-                                    </button>
-                                    <div class="detail-act-menu">
-                                        @foreach($editActivitiesList as $actOpt)
-                                            <label class="detail-act-item" data-act-title="{{ $actOpt->title }}">
-                                                <input type="checkbox" name="activity_ids[]" value="{{ $actOpt->id }}" data-price="{{ (float) $actOpt->price }}" ${bookingActivityIds.includes({{ $actOpt->id }}) ? 'checked' : ''} onchange="syncDetailActSummary(this)">
-                                                <span class="detail-act-item-name">{{ $actOpt->title }}</span>
-                                                <span class="detail-act-item-price">₱{{ number_format((float) $actOpt->price, 0) }}</span>
-                                                <input type="number" name="activity_quantities[{{ $actOpt->id }}]" class="detail-activity-qty" min="1" max="50" value="${activityQtyMap[{{ $actOpt->id }}] || 1}" aria-label="Quantity" onclick="event.stopPropagation()" oninput="syncDetailActSummary(this)">
-                                            </label>
-                                        @endforeach
-                                    </div>
-                                </div>
-                            </div>
-                            @endif
-                            <div class="detail-calc-box js-editor-calc" data-calc-mode="change-unit">
-                                <div class="detail-calc-row">
-                                    <span>Current Booking Total</span>
-                                    <strong class="js-calc-current">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-added js-calc-diff-row" style="display:none;">
-                                    <span>Added / Price Change</span>
-                                    <strong class="js-calc-diff">+₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row">
-                                    <span>New Booking Total</span>
-                                    <strong class="js-calc-new">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-paid">
-                                    <span>Already Paid by Client</span>
-                                    <strong class="js-calc-paid">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
-                                    <strong class="js-calc-due">₱0.00</strong>
-                                </div>
-                            </div>
-                            <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Total recalculates automatically</span>
-                                <button type="submit" class="btn-ocean">Save Changes</button>
-                            </div>
-                        </form>
-                        `}
-                    </div>` : ''}
-
-                    ${canCreateBooking ? `
-                    <div class="detail-tab-pane ${(canEditExclusive && bookingOpen) ? '' : 'is-active'}" data-editor-pane="add">
-                        <form method="POST" action="/bookings/${id}/add-items" class="detail-edit" onsubmit="return validateAddUnitsForm(this)">
-                            <input type="hidden" name="_token" value="${csrfToken}">
-                            <div class="manual-row manual-row-top">
-                                <label>Room</label>
-                                <div class="detail-act-dropdown" data-placeholder="Select rooms">
-                                    <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                        <span class="detail-act-trigger-text is-placeholder">Select rooms</span>
-                                        <i class="bi bi-chevron-down"></i>
-                                    </button>
-                                    <div class="detail-act-menu">
-                                        @foreach($openRoomsForAdd as $uAdd)
-                                            <label class="detail-act-item" data-unit-id="{{ $uAdd->id }}" data-avail="{{ $uAdd->is_available ? '1' : '0' }}" data-status-label="{{ $uAdd->statusLabel() }}" data-act-title="{{ $uAdd->unit_number }} · {{ $uAdd->variant_label }}">
-                                                <input type="checkbox" name="accommodation_unit_ids[]" value="{{ $uAdd->id }}" data-price="{{ (float) $uAdd->price_per_night }}" onchange="syncDetailActSummary(this)">
-                                                <span class="detail-act-item-name">{{ $uAdd->unit_number }} · {{ $uAdd->variant_label }}</span>
-                                                <span class="detail-act-item-price">₱{{ number_format((float) $uAdd->price_per_night, 0) }}/night</span>
-                                            </label>
-                                        @endforeach
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="manual-row manual-row-top">
-                                <label>Cottage</label>
-                                <div>
-                                    <div class="detail-act-dropdown" data-placeholder="Select cottages">
-                                        <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                            <span class="detail-act-trigger-text is-placeholder">Select cottages</span>
-                                            <i class="bi bi-chevron-down"></i>
-                                        </button>
-                                        <div class="detail-act-menu">
-                                            @foreach($openCottagesForAdd as $uAdd)
-                                                <label class="detail-act-item" data-unit-id="{{ $uAdd->id }}" data-avail="{{ $uAdd->is_available ? '1' : '0' }}" data-status-label="{{ $uAdd->statusLabel() }}" data-act-title="{{ $uAdd->unit_number }} · {{ $uAdd->variant_label }}">
-                                                    <input type="checkbox" name="accommodation_unit_ids[]" value="{{ $uAdd->id }}" data-price="{{ (float) $uAdd->price_per_night }}" onchange="syncDetailActSummary(this)">
-                                                    <span class="detail-act-item-name">{{ $uAdd->unit_number }} · {{ $uAdd->variant_label }}</span>
-                                                    <span class="detail-act-item-price">₱{{ number_format((float) $uAdd->price_per_night, 0) }}/day</span>
-                                                </label>
-                                            @endforeach
-                                        </div>
-                                    </div>
-                                    <span class="manual-hint text-danger js-add-unit-err" hidden>Select at least one room, cottage, or activity.</span>
-                                </div>
-                            </div>
-                            @if($editActivitiesList->isNotEmpty())
-                            <div class="manual-row manual-row-top">
-                                <label>Activities</label>
-                                <div class="detail-act-dropdown" data-placeholder="Select activities">
-                                    <button type="button" class="detail-act-trigger" aria-expanded="false" onclick="toggleDetailActDropdown(this)">
-                                        <span class="detail-act-trigger-text is-placeholder">Select activities</span>
-                                        <i class="bi bi-chevron-down"></i>
-                                    </button>
-                                    <div class="detail-act-menu">
-                                        @foreach($editActivitiesList as $actOpt)
-                                            <label class="detail-act-item" data-act-title="{{ $actOpt->title }}">
-                                                <input type="checkbox" name="activity_ids[]" value="{{ $actOpt->id }}" data-price="{{ (float) $actOpt->price }}" onchange="syncDetailActSummary(this)">
-                                                <span class="detail-act-item-name">{{ $actOpt->title }}</span>
-                                                <span class="detail-act-item-price">₱{{ number_format((float) $actOpt->price, 0) }}</span>
-                                            </label>
-                                        @endforeach
-                                    </div>
-                                </div>
-                            </div>
-                            @endif
-                            <div class="detail-calc-box js-editor-calc" data-calc-mode="add-items">
-                                <div class="detail-calc-row">
-                                    <span>Current Booking Total</span>
-                                    <strong class="js-calc-current">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-added js-calc-diff-row" style="display:none;">
-                                    <span>Added / Price Change</span>
-                                    <strong class="js-calc-diff">+₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row">
-                                    <span>New Booking Total</span>
-                                    <strong class="js-calc-new">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-paid">
-                                    <span>Already Paid by Client</span>
-                                    <strong class="js-calc-paid">₱0.00</strong>
-                                </div>
-                                <div class="detail-calc-row is-due js-calc-due-row">
-                                    <span>Client Needs to Pay (Balance)</span>
-                                    <strong class="js-calc-due">₱0.00</strong>
-                                </div>
-                            </div>
-                            <div class="manual-row detail-edit-foot">
-                                <span class="detail-value">Linked to <strong>${name}</strong></span>
-                                <button type="submit" class="btn-ocean"><i class="bi bi-plus-circle me-1"></i>Add Room / Cottage</button>
-                            </div>
-                        </form>
-                    </div>` : ''}
-                `;
-
-                document.querySelectorAll('#bookingDetailsContent .detail-act-dropdown').forEach(dd => syncDetailActSummary(dd));
-                switchDetailTab('overview');
-                const modalObj = bootstrap.Modal.getOrCreateInstance(document.getElementById('bookingDetailModal'));
-                modalObj.show();
-                bindExclusivePreview(document.getElementById('bookingDetailsContent'));
-            }
-
-            function exclusiveNightlyRate() {
-                return {{ (float) ($exclusiveNightlyRate ?? 0) }};
-            }
-            function exclusiveNights(checkIn, checkOut) {
-                const inn = new Date(checkIn);
-                const out = new Date(checkOut);
-                if (!checkIn || !checkOut || Number.isNaN(inn.getTime()) || Number.isNaN(out.getTime()) || out <= inn) return 1;
-                return Math.round((out - inn) / 86400000);
-            }
-            function previewExclusiveTotal() {
-                const inn = document.getElementById('exclusiveCheckIn')?.value;
-                const out = document.getElementById('exclusiveCheckOut')?.value;
-                const node = document.getElementById('exclusiveCreateTotal');
-                if (!node) return;
-                const nights = exclusiveNights(inn, out);
-                node.textContent = '₱' + (exclusiveNightlyRate() * nights).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                const nightsNode = document.getElementById('exclusiveCreateNights');
-                if (nightsNode) nightsNode.textContent = `${nights} night${nights === 1 ? '' : 's'}`;
-            }
-            function syncExclusiveCheckoutMin() {
-                const inn = document.getElementById('exclusiveCheckIn');
-                const out = document.getElementById('exclusiveCheckOut');
-                if (!inn?.value || !out) return;
-                const next = mbAddDays(inn.value, 1);
-                if (!out.value || out.value <= inn.value) out.value = next;
-            }
-
-            const MB_EXCLUSIVE_BLOCKED = @json($exclusiveBlockedRanges ?? []);
-            const MB_FULL_RESORT = @json($fullResortRanges ?? []);
-            const MB_UNIT_RANGES = @json($unitBookedRanges ?? []);
-            const NDP_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-
-            function mbIso(date) {
-                return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-            }
-            function mbPretty(iso) {
-                if (!iso) return 'Select date';
-                const [y, m, d] = iso.split('-');
-                if (!y || !m || !d) return iso;
-                return `${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}/${y}`;
-            }
-            function mbNightBlocked(day, ranges) {
-                return (ranges || []).some((r) => r.check_in <= day && day < r.check_out);
-            }
-            function mbRangeClash(inn, out, ranges) {
-                return !!(inn && out && (ranges || []).some((r) => r.check_in < out && r.check_out > inn));
-            }
-            function mbAddDays(iso, days) {
-                const d = new Date(iso + 'T12:00:00');
-                d.setDate(d.getDate() + days);
-                return mbIso(d);
-            }
-            function mbNextOpenNight(fromIso, ranges, maxLook = 400) {
-                let day = fromIso;
-                for (let i = 0; i < maxLook; i++) {
-                    if (!mbNightBlocked(day, ranges)) return day;
-                    day = mbAddDays(day, 1);
-                }
-                return fromIso;
-            }
-            function manualBlockedRanges() {
-                const ranges = [...MB_FULL_RESORT];
-                document.querySelectorAll('#manualBookingForm input[name="accommodation_unit_ids[]"]:checked').forEach((el) => {
-                    (MB_UNIT_RANGES[String(el.value)] || []).forEach((r) => ranges.push(r));
-                });
-                return ranges;
-            }
-
-            function createNativeLookStayPicker(root, options) {
-                if (!root) return null;
-                const inInput = root.querySelector(options.inSelector);
-                const outInput = root.querySelector(options.outSelector);
-                const pop = root.querySelector('.ndp-pop');
-                const grid = root.querySelector('.ndp-grid');
-                const monthSel = root.querySelector('.ndp-month');
-                const yearSel = root.querySelector('.ndp-year');
-                const fields = {
-                    in: root.querySelector('.ndp-field[data-part="in"]'),
-                    out: root.querySelector('.ndp-field[data-part="out"]'),
-                };
-                const today = new Date(); today.setHours(0, 0, 0, 0);
-                const maxDate = new Date(today.getFullYear() + 1, today.getMonth(), today.getDate());
-                const minMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-                const maxMonth = new Date(maxDate.getFullYear(), maxDate.getMonth(), 1);
-                const todayIso = mbIso(today);
-                const maxIso = mbIso(maxDate);
-                let cursor = new Date(today.getFullYear(), today.getMonth(), 1);
-                let active = null;
-                let ranges = options.rangesProvider ? options.rangesProvider() : (options.ranges || []);
-
-                const clampCursor = () => {
-                    if (cursor < minMonth) cursor = new Date(minMonth.getTime());
-                    if (cursor > maxMonth) cursor = new Date(maxMonth.getTime());
-                };
-
-                const fillMonthsForYear = (year) => {
-                    const startM = year === today.getFullYear() ? today.getMonth() : 0;
-                    const endM = year === maxDate.getFullYear() ? maxDate.getMonth() : 11;
-                    monthSel.innerHTML = NDP_MONTHS
-                        .map((name, i) => (i >= startM && i <= endM) ? `<option value="${i}">${name}</option>` : '')
-                        .join('');
-                };
-
-                const fillSelects = () => {
-                    const years = [];
-                    for (let y = today.getFullYear(); y <= maxDate.getFullYear(); y++) years.push(y);
-                    yearSel.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join('');
-                    fillMonthsForYear(cursor.getFullYear());
-                };
-                fillSelects();
-
-                const paintFields = () => {
-                    const inText = fields.in?.querySelector('.ndp-field-text');
-                    const outText = fields.out?.querySelector('.ndp-field-text');
-                    if (inText) inText.textContent = mbPretty(inInput.value);
-                    if (outText) outText.textContent = mbPretty(outInput.value);
-                    Object.entries(fields).forEach(([part, btn]) => {
-                        if (!btn) return;
-                        const open = active === part && !pop.hidden;
-                        btn.classList.toggle('is-open', open);
-                        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-                    });
-                };
-
-                const ensureValid = () => {
-                    ranges = options.rangesProvider ? options.rangesProvider() : ranges;
-                    let inn = inInput.value || todayIso;
-                    if (inn < todayIso || mbNightBlocked(inn, ranges)) inn = mbNextOpenNight(inn < todayIso ? todayIso : inn, ranges);
-                    let out = outInput.value || mbAddDays(inn, 1);
-                    if (out <= inn || mbRangeClash(inn, out, ranges)) {
-                        out = mbAddDays(inn, 1);
-                        while (mbRangeClash(inn, out, ranges) && out < mbAddDays(inn, 90)) out = mbAddDays(out, 1);
-                    }
-                    inInput.value = inn;
-                    outInput.value = out;
-                    paintFields();
-                };
-
-                const close = () => {
-                    pop.hidden = true;
-                    active = null;
-                    paintFields();
-                };
-
-                const draw = () => {
-                    ranges = options.rangesProvider ? options.rangesProvider() : ranges;
-                    clampCursor();
-                    fillMonthsForYear(cursor.getFullYear());
-                    monthSel.value = String(cursor.getMonth());
-                    yearSel.value = String(cursor.getFullYear());
-                    const names = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-                    grid.innerHTML = names.map((n) => `<div class="ndp-dow">${n}</div>`).join('');
-                    const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
-                    const daysInMonth = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate();
-                    const startPad = first.getDay();
-                    const prevDays = new Date(cursor.getFullYear(), cursor.getMonth(), 0).getDate();
-                    const inn = inInput.value;
-                    const out = outInput.value;
-                    const cells = [];
-                    for (let i = startPad - 1; i >= 0; i--) {
-                        cells.push({ day: prevDays - i, muted: true, date: new Date(cursor.getFullYear(), cursor.getMonth() - 1, prevDays - i) });
-                    }
-                    for (let day = 1; day <= daysInMonth; day++) {
-                        cells.push({ day, muted: false, date: new Date(cursor.getFullYear(), cursor.getMonth(), day) });
-                    }
-                    let nextDay = 1;
-                    while (cells.length % 7 !== 0) {
-                        cells.push({ day: nextDay, muted: true, date: new Date(cursor.getFullYear(), cursor.getMonth() + 1, nextDay) });
-                        nextDay += 1;
-                    }
-                    cells.forEach((cell) => {
-                        const key = mbIso(cell.date);
-                        const btn = document.createElement('button');
-                        btn.type = 'button';
-                        btn.className = 'ndp-day';
-                        btn.textContent = String(cell.day);
-                        if (cell.muted) btn.classList.add('is-muted');
-                        const past = cell.date < today || cell.date > maxDate;
-                        const locked = active === 'out' && inn && key <= inn;
-                        const booked = !past && !locked && (
-                            active === 'out' && inn ? mbRangeClash(inn, key, ranges) : mbNightBlocked(key, ranges)
-                        );
-                        if (key === todayIso) btn.classList.add('is-today');
-                        if ((active === 'in' && key === inn) || (active === 'out' && key === out) || (!active && key === inn)) btn.classList.add('is-selected');
-                        if (inn && out && key > inn && key < out) btn.classList.add('is-in-range');
-                        if (past) { btn.classList.add('is-past'); btn.disabled = true; }
-                        else if (locked) { btn.classList.add('is-locked'); btn.disabled = true; }
-                        else if (booked) {
-                            btn.classList.add('is-booked');
-                            btn.disabled = true;
-                            btn.title = 'Already booked';
-                        } else {
-                            btn.addEventListener('click', () => pick(key));
-                        }
-                        grid.appendChild(btn);
-                    });
-                    const prevBtn = root.querySelector('.ndp-nav[data-nav="-1"]');
-                    if (prevBtn) prevBtn.disabled = cursor <= new Date(today.getFullYear(), today.getMonth(), 1);
-                    const nextBtn = root.querySelector('.ndp-nav[data-nav="1"]');
-                    if (nextBtn) nextBtn.disabled = cursor >= new Date(today.getFullYear() + 1, today.getMonth(), 1);
-                };
-
-                const pick = (key) => {
-                    if (active === 'out') {
-                        outInput.value = key;
-                        close();
-                        options.onChange?.();
-                        return;
-                    }
-                    inInput.value = key;
-                    if (!outInput.value || outInput.value <= key || mbRangeClash(key, outInput.value, ranges)) {
-                        let next = mbAddDays(key, 1);
-                        while (mbRangeClash(key, next, ranges) && next < mbAddDays(key, 90)) next = mbAddDays(next, 1);
-                        outInput.value = next;
-                    }
-                    paintFields();
-                    if (root.classList.contains('is-hourly')) {
-                        close();
-                        options.onChange?.();
-                        return;
-                    }
-                    active = 'out';
-                    draw();
-                    paintFields();
-                    options.onChange?.();
-                };
-
-                const open = (part) => {
-                    ranges = options.rangesProvider ? options.rangesProvider() : ranges;
-                    active = part;
-                    const seed = (part === 'out' ? outInput.value : inInput.value) || todayIso;
-                    const [y, m] = seed.split('-').map(Number);
-                    cursor = new Date(y, m - 1, 1);
-                    pop.hidden = false;
-                    draw();
-                    paintFields();
-                };
-
-                root.querySelectorAll('.ndp-field').forEach((btn) => {
-                    btn.addEventListener('click', () => {
-                        const part = btn.dataset.part;
-                        if (active === part && !pop.hidden) close();
-                        else open(part);
-                    });
-                });
-                root.querySelectorAll('.ndp-nav').forEach((btn) => {
-                    btn.addEventListener('click', () => {
-                        cursor = new Date(cursor.getFullYear(), cursor.getMonth() + Number(btn.dataset.nav), 1);
-                        draw();
-                    });
-                });
-                monthSel.addEventListener('change', () => {
-                    cursor = new Date(Number(yearSel.value), Number(monthSel.value), 1);
-                    draw();
-                });
-                yearSel.addEventListener('change', () => {
-                    cursor = new Date(Number(yearSel.value), Number(monthSel.value), 1);
-                    draw();
-                });
-                document.addEventListener('click', (event) => {
-                    if (!pop.hidden && !root.contains(event.target)) close();
-                });
-
-                ensureValid();
-                return {
-                    setValues(inn, out) {
-                        if (inn) inInput.value = inn;
-                        if (out) outInput.value = out;
-                        ensureValid();
-                        if (!pop.hidden) draw();
-                    },
-                    refresh() {
-                        ensureValid();
-                        if (!pop.hidden) draw();
-                        else paintFields();
-                    },
-                    close,
-                };
-            }
-
-            window.exclusiveStayPicker = null;
-            window.manualStayPicker = null;
-
-            document.addEventListener('DOMContentLoaded', () => {
-                window.exclusiveStayPicker = createNativeLookStayPicker(document.querySelector('[data-ndp="exclusive"]'), {
-                    inSelector: '#exclusiveCheckIn',
-                    outSelector: '#exclusiveCheckOut',
-                    ranges: MB_EXCLUSIVE_BLOCKED,
-                    onChange() {
-                        syncExclusiveCheckoutMin();
-                        previewExclusiveTotal();
-                        window.exclusiveStayPicker?.refresh();
-                    },
-                });
-                window.manualStayPicker = createNativeLookStayPicker(document.querySelector('[data-ndp="manual"]'), {
-                    inSelector: '#manualCheckInDate',
-                    outSelector: '#manualCheckOutDate',
-                    rangesProvider: manualBlockedRanges,
-                    onChange() {
-                        syncCheckoutMin();
-                        window.manualStayPicker?.refresh();
-                        syncManualHourOptions();
-                        calculateManualTotal();
-                        refreshManualAvailability();
-                    },
-                });
-            });
-            function toggleExclusiveGuest() {
-                const registered = document.querySelector('#exclusiveBookingForm input[name="guest_type"]:checked')?.value === 'registered';
-                const walkIn = document.getElementById('exclusiveWalkIn');
-                const account = document.getElementById('exclusiveRegistered');
-                if (!walkIn || !account) return;
-                walkIn.style.display = registered ? 'none' : '';
-                account.style.display = registered ? '' : 'none';
-                walkIn.querySelectorAll('input').forEach(field => { field.disabled = registered; });
-                syncWalkInContact('exclusivePhone', 'exclusiveEmail');
-                const search = document.getElementById('exclusiveUserSearch');
-                search.required = registered;
-                search.disabled = !registered;
-                if (typeof markRequiredStars === 'function') markRequiredStars(document.getElementById('exclusiveBookingForm'));
-            }
-            function bindExclusivePreview(root) {
-                if (!root) return;
-                const inn = root.querySelector('.js-ex-in');
-                const out = root.querySelector('.js-ex-out');
-                const total = root.querySelector('.js-ex-total');
-                const paint = () => {
-                    if (!inn || !out || !total) return;
-                    const nights = exclusiveNights(inn.value, out.value);
-                    total.textContent = 'PHP ' + (exclusiveNightlyRate() * nights).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                };
-                inn?.addEventListener('change', paint);
-                out?.addEventListener('change', paint);
-                paint();
-            }
-
-            function toggleCancelField(select, id) {
-                const field = document.getElementById(`cancelReasonWrapper_${id}`);
-                if (field) field.style.display = select.value === 'cancelled' ? '' : 'none';
-            }
-
-            document.addEventListener('DOMContentLoaded', () => {
-                const focus = @json($focus ?? '');
-                if (!focus) return;
-                const map = { extensions: 'stay-extensions', schedule: 'stay-schedule', expirations: 'stay-holds' };
-                const el = document.getElementById(map[focus] || '');
-                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            });
     </script>
+
+    @include('bookings.partials.detail-modal-script')
 @endpush

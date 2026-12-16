@@ -279,19 +279,54 @@ class PriceBreakdownService
     private function paymentSummary(float $grandTotal, array $payment): array
     {
         $method = $payment['payment_method'] ?? 'cash';
+        $category = isset($payment['booking_category']) ? (string) $payment['booking_category'] : null;
         $plan = 'full';
-        if (BookingRules::downPaymentEnabled()
+        if (BookingRules::downPaymentEnabled($category)
             && PaymentMethod::allowsDownPayment($method)
             && ($payment['payment_plan'] ?? 'full') === 'down') {
             $plan = 'down';
         }
-        $percent = (int) ($payment['down_payment_percent'] ?? BookingRules::downPaymentPercent());
-        $due = $plan === 'down' ? BookingRules::downPaymentDue($grandTotal, $percent) : $grandTotal;
-        $balance = round($grandTotal - $due, 2);
+        $percent = (int) ($payment['down_payment_percent'] ?? BookingRules::downPaymentPercentFor($category));
+        $minDue = $plan === 'down' ? BookingRules::downPaymentDue($grandTotal, $percent) : $grandTotal;
+        $due = $minDue;
+        $customUsed = false;
+        $effectivePercent = $percent;
+
+        if ($plan === 'down'
+            && BookingRules::downPaymentAllowCustom()
+            && array_key_exists('custom_downpayment_amount', $payment)
+            && $payment['custom_downpayment_amount'] !== null && $payment['custom_downpayment_amount'] !== '') {
+            $custom = round((float) $payment['custom_downpayment_amount'], 2);
+            if ($grandTotal > 0 && $custom < $minDue - 0.005) {
+                throw new \App\Exceptions\BookingConflictException(
+                    "Downpayment cannot be less than the {$percent}% minimum (₱" . number_format($minDue, 2) . ').'
+                );
+            }
+            if ($grandTotal > 0 && $custom >= $grandTotal - 0.005) {
+                if (! empty($payment['lock_downpayment_only'])) {
+                    // Pending ID discount: keep at least 20% remaining balance so approval never needs a refund
+                    $maxAllowed = max($minDue, round($grandTotal * 0.80, 2));
+                    $due = min($custom, $maxAllowed);
+                    $customUsed = abs($due - $minDue) > 0.005;
+                    $effectivePercent = (int) round(($due / $grandTotal) * 100);
+                } else {
+                    $plan = 'full';
+                    $due = $grandTotal;
+                }
+            } elseif ($custom > 0) {
+                $due = min($grandTotal, $custom);
+                $customUsed = abs($due - $minDue) > 0.005;
+                $effectivePercent = $grandTotal > 0 ? (int) round(($due / $grandTotal) * 100) : $percent;
+            }
+        }
+
+        $balance = max(0.0, round($grandTotal - $due, 2));
 
         return [
             'payment_plan' => $plan,
-            'down_payment_percent' => $plan === 'down' ? $percent : null,
+            'down_payment_percent' => $plan === 'down' ? $effectivePercent : null,
+            'custom_downpayment' => $customUsed,
+            'min_down_payment' => $plan === 'down' ? $minDue : null,
             'amount_due' => $due,
             'remaining_balance' => $balance,
             'grand_total' => $grandTotal,

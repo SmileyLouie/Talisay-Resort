@@ -21,7 +21,7 @@ function markRequiredStars(root) {
             const wrap = field.parentElement;
             label = wrap ? wrap.querySelector('label') : null;
         }
-        if (!label || label.querySelector('.req-star')) return;
+        if (!label || label.querySelector('.req-star') || /\*/.test(label.textContent || '')) return;
 
         const mark = document.createElement('span');
         mark.className = 'req-star';

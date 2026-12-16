@@ -55,7 +55,7 @@ class ResortGalleryTest extends TestCase
                 'caption' => 'Seen from the cottages',
             ])
             ->assertRedirect(route('gallery.manage'))
-            ->assertSessionHas('success', 'Photo posted to the gallery.');
+            ->assertSessionHas('success', 'Photo posted to the resort gallery.');
 
         $first = GalleryPhoto::firstOrFail();
         Storage::disk('public')->assertExists($first->image_path);
@@ -63,7 +63,7 @@ class ResortGalleryTest extends TestCase
         $this->post(route('gallery.store'), [
             'photos' => [UploadedFile::fake()->image('a.jpg'), UploadedFile::fake()->image('b.png')],
             'title'  => 'Ignored for several photos',
-        ])->assertSessionHas('success', '2 photos posted to the gallery.');
+        ])->assertSessionHas('success', '2 photos posted to the resort gallery.');
         $this->assertSame(3, GalleryPhoto::count());
         $this->assertSame(0, GalleryPhoto::where('title', 'Ignored for several photos')->count());
 

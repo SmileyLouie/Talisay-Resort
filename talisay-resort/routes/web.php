@@ -24,6 +24,7 @@ use App\Http\Controllers\XenditController;
 use App\Http\Controllers\PracticeGcashController;
 use App\Http\Controllers\LocalGcashController;
 use App\Http\Controllers\WebHousekeepingController;
+use App\Http\Controllers\WebNotificationController;
 
 /*
 |--------------------------------------------------------------------------
@@ -112,8 +113,18 @@ Route::middleware('auth')->group(function () {
 
     // Shared Dashboard & Operations (both admin & staff, guarded by granular RBAC permissions)
     Route::middleware('role:admin,staff')->group(function () {
+        // Dedicated Notifications Page (paginated 8 per page)
+        Route::get('/notifications', [WebNotificationController::class, 'index'])->name('admin.notifications.index');
+        Route::post('/notifications/{notification}/web-read', [WebNotificationController::class, 'markRead'])->name('admin.notifications.read');
+        Route::post('/notifications/web-read-all', [WebNotificationController::class, 'markAllRead'])->name('admin.notifications.read-all');
+        Route::delete('/notifications/{notification}', [WebNotificationController::class, 'destroy'])->name('admin.notifications.destroy');
+
+        // Global instant auto-search (Admin & Staff)
+        Route::get('/admin/global-search', [\App\Http\Controllers\WebGlobalSearchController::class, 'search'])->name('admin.global-search');
+
         // Bookings
         Route::get('/bookings', [WebBookingController::class, 'index'])->middleware('permission:bookings,view')->name('bookings.index');
+        Route::get('/bookings/check-ins', [WebBookingController::class, 'checkIns'])->middleware('permission:bookings,view')->name('bookings.checkins');
         Route::post('/bookings/manual', [WebBookingController::class, 'manualStore'])->middleware('permission:bookings,create')->name('bookings.manual-store');
         Route::get('/bookings/unit-availability', [WebBookingController::class, 'unitAvailability'])->middleware('permission:bookings,create')->name('bookings.unit-availability');
         Route::post('/bookings/exclusive', [WebBookingController::class, 'storeExclusive'])->middleware('permission:bookings,create')->name('bookings.exclusive-store');
@@ -123,6 +134,14 @@ Route::middleware('auth')->group(function () {
         Route::delete('/bookings/{booking}/items/{bookingActivity}', [WebBookingController::class, 'removeItem'])->middleware('permission:bookings,edit')->name('bookings.remove-item');
         Route::delete('/bookings/{booking}', [WebBookingController::class, 'destroy'])->middleware('permission:bookings,delete')->name('bookings.destroy');
         Route::patch('/bookings/{booking}/status', [WebBookingController::class, 'updateStatus'])->middleware('permission:bookings,confirm')->name('bookings.update-status');
+        Route::post('/bookings/{booking}/record-payment', [WebBookingController::class, 'recordPayment'])->middleware('permission:payments,verify')->name('bookings.record-payment');
+        Route::post('/bookings/{booking}/check-in', [WebBookingController::class, 'checkIn'])->middleware('permission:bookings,check_in_out')->name('bookings.check-in');
+        Route::post('/bookings/{booking}/guests/{guest}/toggle-checkin', [WebBookingController::class, 'toggleGuestCheckIn'])->middleware('permission:bookings,check_in_out')->name('bookings.guests.toggle-checkin');
+        Route::post('/bookings/{booking}/check-out', [WebBookingController::class, 'checkOut'])->middleware('permission:bookings,check_in_out')->name('bookings.check-out');
+        Route::post('/bookings/{booking}/cancel', [WebBookingController::class, 'cancel'])->middleware('permission:bookings,cancel')->name('bookings.cancel');
+        Route::post('/bookings/{booking}/discount-verify', [WebBookingController::class, 'verifyDiscount'])->middleware('permission:bookings,confirm')->name('bookings.discount-verify');
+        Route::post('/bookings/{booking}/discount-claims/{claim}/verify', [WebBookingController::class, 'verifyDiscountClaim'])->middleware('permission:bookings,confirm')->name('bookings.discount-claim-verify');
+        Route::post('/bookings/{booking}/discount-claims/approve-all', [WebBookingController::class, 'approveAllDiscountClaims'])->middleware('permission:bookings,confirm')->name('bookings.discount-claims-approve-all');
         Route::post('/bookings/{booking}/approve-special', [WebBookingController::class, 'approveSpecialBooking'])->middleware('permission:bookings,confirm')->name('bookings.approve-special');
         Route::post('/bookings/{booking}/reject-special', [WebBookingController::class, 'rejectSpecialBooking'])->middleware('permission:bookings,confirm')->name('bookings.reject-special');
         Route::get('/bookings/extensions', [WebBookingController::class, 'extensionsIndex'])->middleware('permission:bookings,view')->name('bookings.extensions');
@@ -143,6 +162,11 @@ Route::middleware('auth')->group(function () {
         Route::post('/payments/{payment}/collect-cash', [WebPaymentController::class, 'collectCash'])->middleware('permission:payments,verify')->name('payments.collect-cash');
         Route::post('/payments/{payment}/refund', [WebPaymentController::class, 'refundPayment'])->middleware('permission:payments,refund')->name('payments.refund');
         Route::post('/payments/{payment}/collect-balance', [WebPaymentController::class, 'collectBalance'])->middleware('permission:payments,verify')->name('payments.collect-balance');
+
+        Route::get('/refunds', [\App\Http\Controllers\WebRefundController::class, 'index'])->middleware('permission:payments,view')->name('refunds.index');
+        Route::post('/refunds/{refundRequest}/approve', [\App\Http\Controllers\WebRefundController::class, 'approve'])->middleware('permission:payments,refund')->name('refunds.approve');
+        Route::post('/refunds/{refundRequest}/mark-refunded', [\App\Http\Controllers\WebRefundController::class, 'markRefunded'])->middleware('permission:payments,refund')->name('refunds.mark-refunded');
+        Route::post('/refunds/{refundRequest}/reject', [\App\Http\Controllers\WebRefundController::class, 'reject'])->middleware('permission:payments,refund')->name('refunds.reject');
         Route::post('/payments/{payment}/xendit-sync', [XenditController::class, 'sync'])->middleware(['permission:payments,view', 'throttle:30,1'])->name('payments.xendit-sync');
 
         // Reviews & Feedback Moderation
@@ -229,6 +253,11 @@ Route::middleware('auth')->group(function () {
 
         Route::get('/file-maintenance', [WebFileMaintenanceController::class, 'index'])->name('maintenance.index');
         Route::post('/file-maintenance/payments/install', [WebFileMaintenanceController::class, 'installPayments'])->name('maintenance.payments.install');
+        Route::post('/file-maintenance/policies/settings', [WebFileMaintenanceController::class, 'savePolicySettings'])->name('maintenance.policies.settings');
+        Route::post('/file-maintenance/downpayment/save', [WebFileMaintenanceController::class, 'saveDownpayment'])->name('maintenance.downpayment.save');
+        Route::post('/file-maintenance/downpayment/reset', [WebFileMaintenanceController::class, 'resetDownpayment'])->name('maintenance.downpayment.reset');
+        Route::post('/file-maintenance/terms/save', [WebFileMaintenanceController::class, 'saveTerms'])->name('maintenance.terms.save');
+        Route::post('/file-maintenance/terms/reset', [WebFileMaintenanceController::class, 'resetTerms'])->name('maintenance.terms.reset');
         Route::post('/file-maintenance/payments/xendit-test', [XenditController::class, 'test'])->middleware('throttle:10,1')->name('maintenance.xendit.test');
         Route::get('/file-maintenance/housekeeping', [WebHousekeepingController::class, 'assignBoard'])
             ->middleware('role:admin')

@@ -41,7 +41,7 @@
             <option value="">{{ __('No active variants yet') }}</option>
         </select>
         @endif
-        @if(auth()->user()?->isAdmin())
+        @if(auth()->user()?->isAdmin() && !$isEdit)
         <button type="button" class="btn-secondary-clean text-xs" style="width:auto;white-space:nowrap;margin-left:auto;"
             onclick="openQuickAddVariantModal('{{ $p }}Variant')">
             <i class="bi bi-plus-lg"></i> {{ __('Add variant') }}
@@ -73,7 +73,32 @@
             <input type="number" name="max_children" id="{{ $p }}Children" class="form-control-clean" min="0" max="50" step="1" value="{{ $val('max_children', 0) }}" aria-label="Children" required>
             <em>children</em>
         </div>
-        <span class="manual-hint m-0">Most adults and children allowed per {{ strtolower($Noun) }}.</span>
+        <span class="manual-hint m-0">Standard adults and children included in base rate.</span>
+    </div>
+</div>
+<div class="manual-row manual-row-top">
+    <label for="{{ $p }}ExtraGuests">{{ __('Extra guest add-on') }} <span class="text-slate-400 font-normal text-xs">({{ __('optional') }})</span></label>
+    <div class="w-full space-y-1.5">
+        <div class="unit-inline" style="flex-wrap:wrap;gap:8px;">
+            <div class="unit-affix unit-narrow">
+                <span>+</span>
+                <input type="number" name="extra_guests_allowed" id="{{ $p }}ExtraGuests" class="form-control-clean js-extra-guest-field" data-prefix="{{ $p }}" min="0" max="20" step="1" value="{{ $val('extra_guests_allowed', 0) }}" placeholder="0" aria-label="Extra guests allowed" oninput="syncExtraGuestRulePreview('{{ $p }}')">
+                <em>extra</em>
+            </div>
+            <div class="unit-affix unit-narrow">
+                <span>≤</span>
+                <input type="number" name="extra_guest_max_age" id="{{ $p }}ExtraMaxAge" class="form-control-clean js-extra-guest-field" data-prefix="{{ $p }}" min="0" max="17" step="1" value="{{ $val('extra_guest_max_age', '') }}" placeholder="Any" aria-label="Max age for extra guests" oninput="syncExtraGuestRulePreview('{{ $p }}')">
+                <em>yrs old</em>
+            </div>
+            <div class="unit-affix unit-narrow">
+                <span>₱</span>
+                <input type="number" name="extra_guest_fee" id="{{ $p }}ExtraFee" class="form-control-clean js-extra-guest-field" data-prefix="{{ $p }}" min="0" max="100000" step="0.01" value="{{ $val('extra_guest_fee', 0) }}" placeholder="0" aria-label="Fee per extra guest" oninput="syncExtraGuestRulePreview('{{ $p }}')">
+                <em>/ extra</em>
+            </div>
+        </div>
+        <div class="manual-hint m-0" id="{{ $p }}ExtraGuestPreview">
+            Leave extra = 0 for no add-on. Example: <strong>+2 extra</strong>, <strong>≤ 3 yrs old</strong>, <strong>₱0</strong> allows 2 extra kids aged 3 &amp; below for free.
+        </div>
     </div>
 </div>
 @endif
@@ -89,26 +114,40 @@
         @if($kind === 'cottage')
         <span class="manual-hint m-0">Cottages are booked by the day only.</span>
         @else
-        <div class="unit-affix">
-            <span>₱</span>
-            <input type="number" step="0.01" min="1" max="1000000" name="price_per_hour" id="{{ $p }}Hourly" class="form-control-clean" value="{{ $val('price_per_hour', '') }}" placeholder="Auto (per hour)" aria-label="Rate per hour" required>
-            <em>per hour</em>
+        <div class="w-full space-y-1.5">
+            <div class="unit-affix">
+                <span>₱</span>
+                <input type="number" step="0.01" min="0" max="1000000" name="price_per_hour" id="{{ $p }}Hourly" class="form-control-clean" value="{{ $val('price_per_hour', '') }}" placeholder="Per-hour rate" aria-label="Rate per hour" required>
+                <em>per hour</em>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                <label class="inline-flex items-center gap-1.5 m-0 cursor-pointer">
+                    <input type="checkbox" id="{{ $p }}AutoHourly" class="js-auto-hourly" checked
+                        onchange="toggleHourlyAutoMode(this, '{{ $p }}Price', '{{ $p }}Hourly')">
+                    <span>{{ __('Auto-calculate (Nightly ÷ 12)') }}</span>
+                </label>
+                @if(auth()->user()?->isAdmin())
+                    <a href="{{ route('utilities.index', ['tab' => 'property']) }}" class="text-sky-600 hover:underline font-semibold" target="_blank" rel="noopener">
+                        <i class="bi bi-sliders"></i> {{ __('Hourly settings') }}
+                    </a>
+                @endif
+            </div>
         </div>
         @endif
     </div>
 </div>
 
 <div class="manual-row">
-    <label for="{{ $p }}FloorArea">{{ __('Floor area') }} <span class="req-star">*</span></label>
+    <label for="{{ $p }}FloorArea">{{ __('Floor area') }} <span class="text-slate-400 font-normal text-xs">({{ __('optional') }})</span></label>
     <div class="unit-affix unit-narrow">
-        <input type="number" step="0.1" min="1" max="5000" name="floor_area_sqm" id="{{ $p }}FloorArea" class="form-control-clean" value="{{ $val('floor_area_sqm') }}" placeholder="Area" aria-label="Floor area" required>
+        <input type="number" step="0.1" min="1" max="5000" name="floor_area_sqm" id="{{ $p }}FloorArea" class="form-control-clean" value="{{ $val('floor_area_sqm') }}" placeholder="Optional" aria-label="Floor area">
         <em>sqm</em>
     </div>
 </div>
 
 <div class="manual-row manual-row-top">
-    <label for="{{ $p }}Description">{{ __('Description') }} <span class="req-star">*</span></label>
-    <textarea name="description" id="{{ $p }}Description" rows="2" minlength="10" maxlength="1000" class="form-control-clean" placeholder="Unit description (at least 10 characters)" aria-label="Description" required>{{ $val('description') }}</textarea>
+    <label for="{{ $p }}Description">{{ __('Description') }} <span class="text-slate-400 font-normal text-xs">({{ __('optional') }})</span></label>
+    <textarea name="description" id="{{ $p }}Description" rows="2" maxlength="1000" class="form-control-clean" placeholder="Optional unit description" aria-label="Description">{{ $val('description') }}</textarea>
 </div>
 
 <div class="manual-row manual-row-top">

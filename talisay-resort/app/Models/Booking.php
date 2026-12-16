@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 #[Fillable([
     'reference_no',                     // Unique booking reference (e.g., TBR-A1B2C3D4)
+    'group_reference_no',               // Shared booking reference for multi-unit group reservations
     'booking_type',                     // 'regular' or 'special_resort'
     'booking_source',                   // 'online' or 'manual'
     'user_id',                          // Foreign key to the users table (the guest, nullable for walk-in)
@@ -37,7 +38,13 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'effective_check_in_time',          // Approved early check-in HH:MM (nullable)
     'effective_check_out_time',         // Approved late check-out HH:MM (nullable)
     'guests_count',                     // Number of guests included in this booking
-    'status',                           // Current status: pending|paid|checked_in|checked_out|cancelled|completed
+    'status',                           // Current status: pending|paid|checked_in|checked_out|cancelled|completed|no_show
+    'payment_status',                   // Separate payment state: unpaid|pending|partially_paid|fully_paid|refund_due|refunded|cancelled
+    'checkin_status',                   // Separate check-in state: waiting|checked_in|checked_out|no_show|cancelled
+    'checked_in_at',                    // Exact timestamp when guest physically checked in
+    'checked_out_at',                   // Exact timestamp when guest physically checked out
+    'checked_in_by',                    // Staff/Admin user ID who processed check-in
+    'checked_out_by',                   // Staff/Admin user ID who processed check-out
     'admin_approval_status',            // 'not_required', 'pending', 'approved', 'rejected'
     'admin_approved_by',                // FK to user (admin who approved)
     'special_requests',                 // Optional text for special guest requests
@@ -45,6 +52,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'modification_notes',               // Notes regarding booking modification
     'cancelled_at',                     // Timestamp when this booking was cancelled (null if not cancelled)
     'cancellation_reason',              // Reason given for cancellation (required when cancelling)
+    'rejection_reason_code',            // Standardized rejection reason code when rejected by admin/staff
+    'rejection_reason_notes',           // Optional extra notes for booking rejection
+    'no_show_at',                       // Timestamp when this booking was marked as no-show
+    'no_show_reason',                   // Reason/note recorded for automatic or manual no-show
+    'upgrade_balance_notified_at',      // Timestamp when pre-arrival upgrade balance reminder was sent
     'hold_expires_at',                  // When a pending unpaid hold should expire
     'expiration_reminded_at',
     'expiration_final_reminded_at',
@@ -57,6 +69,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'discount_id_number',
     'discount_proof_path',
     'discount_verification_status',
+    'eligible_discount_guests',
+    'reschedule_count',
+    'policy_snapshot',
+    'late_checkout_fee',
+    'security_deposit_amount',
     'taxable_amount',
     'tax_amount',
     'tax_registration_type',
@@ -77,6 +94,21 @@ class Booking extends Model
     public const STATUS_CANCELLED   = 'cancelled';
     public const STATUS_COMPLETED   = 'completed';
     public const STATUS_EXPIRED     = 'expired';
+    public const STATUS_NO_SHOW     = 'no_show';
+
+    public const PAY_UNPAID         = 'unpaid';
+    public const PAY_PENDING        = 'pending';
+    public const PAY_PARTIALLY_PAID = 'partially_paid';
+    public const PAY_FULLY_PAID     = 'fully_paid';
+    public const PAY_REFUND_DUE     = 'refund_due';
+    public const PAY_REFUNDED       = 'refunded';
+    public const PAY_CANCELLED      = 'cancelled';
+
+    public const CHECKIN_WAITING     = 'waiting';
+    public const CHECKIN_CHECKED_IN  = 'checked_in';
+    public const CHECKIN_CHECKED_OUT = 'checked_out';
+    public const CHECKIN_NO_SHOW     = 'no_show';
+    public const CHECKIN_CANCELLED   = 'cancelled';
 
     public const STATUSES = [
         self::STATUS_PENDING,
@@ -86,26 +118,39 @@ class Booking extends Model
         self::STATUS_CANCELLED,
         self::STATUS_COMPLETED,
         self::STATUS_EXPIRED,
+        self::STATUS_NO_SHOW,
     ];
 
     /** Statuses that occupy inventory and block other reservations. */
     public const ACTIVE_STATUSES = [self::STATUS_PENDING, self::STATUS_PAID, self::STATUS_CHECKED_IN];
 
     /**
-     * Allowed status transitions. A cancelled booking may be reinstated,
+     * Allowed status transitions. A cancelled or no-show booking may be reinstated,
      * but only after the availability check is repeated.
      */
     public const TRANSITIONS = [
-        self::STATUS_PENDING     => [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CANCELLED, self::STATUS_EXPIRED],
-        self::STATUS_PAID        => [self::STATUS_CHECKED_IN, self::STATUS_COMPLETED, self::STATUS_CANCELLED],
+        self::STATUS_PENDING     => [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CANCELLED, self::STATUS_EXPIRED, self::STATUS_NO_SHOW],
+        self::STATUS_PAID        => [self::STATUS_CHECKED_IN, self::STATUS_COMPLETED, self::STATUS_CANCELLED, self::STATUS_NO_SHOW],
         self::STATUS_CHECKED_IN  => [self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED, self::STATUS_CANCELLED],
         self::STATUS_CHECKED_OUT => [self::STATUS_COMPLETED],
         self::STATUS_COMPLETED   => [],
         self::STATUS_CANCELLED   => [self::STATUS_PENDING, self::STATUS_PAID],
         self::STATUS_EXPIRED     => [],
+        self::STATUS_NO_SHOW     => [self::STATUS_PAID, self::STATUS_CHECKED_IN, self::STATUS_CANCELLED],
     ];
 
     public const DEFAULT_TIME_SLOT = '2:00 PM Check-in · 12:00 PM Check-out';
+
+    public const REJECTION_REASONS = [
+        'invalid_receipt'     => 'Invalid or unreadable payment receipt / reference number',
+        'amount_mismatch'     => 'Payment amount received does not match required amount',
+        'unit_unavailable'    => 'Selected room/cottage is unavailable or under maintenance',
+        'duplicate_booking'   => 'Duplicate reservation',
+        'invalid_discount_id' => 'Invalid or missing discount verification / ID document',
+        'exceeds_capacity'    => 'Exceeds room/cottage maximum guest capacity',
+        'policy_violation'    => 'Resort policy violation or unverified guest details',
+        'other'               => 'Other (specify in notes)',
+    ];
 
     public const EXCLUSIVE_OCCASIONS = [
         'Wedding or reception',
@@ -160,6 +205,11 @@ class Booking extends Model
         return $this->hasMany(BookingActivity::class);
     }
 
+    public function guests()
+    {
+        return $this->hasMany(BookingGuest::class)->orderBy('guest_index');
+    }
+
     public function priceBreakdownLines()
     {
         return $this->hasMany(BookingPriceBreakdown::class)->orderBy('sort_order');
@@ -183,6 +233,16 @@ class Booking extends Model
     public function holds()
     {
         return $this->hasMany(ReservationHold::class);
+    }
+
+    public function checkedInBy()
+    {
+        return $this->belongsTo(User::class, 'checked_in_by')->withTrashed();
+    }
+
+    public function checkedOutBy()
+    {
+        return $this->belongsTo(User::class, 'checked_out_by')->withTrashed();
     }
 
     public function openScheduleRequest(string $type): ?BookingScheduleRequest
@@ -258,6 +318,10 @@ class Booking extends Model
      */
     public function listStage(): string
     {
+        if ($this->status === self::STATUS_NO_SHOW) {
+            return 'no_show';
+        }
+
         if ($this->status === self::STATUS_CANCELLED || $this->status === self::STATUS_EXPIRED) {
             return 'cancelled';
         }
@@ -299,16 +363,188 @@ class Booking extends Model
         return $today->gte($this->checkOutDate());
     }
 
+    /**
+     * Exact display stage reflecting the true check-in / check-out status in the database.
+     * Unlike listStage(), a paid arrival today is never mislabelled as "Checked-in"
+     * until front desk actually checks the guest in, and a checked-in guest departing
+     * today is labelled "Due to Check-out" until actually checked out.
+     */
+    public function displayStage(): string
+    {
+        if ($this->status === self::STATUS_NO_SHOW) {
+            return 'no_show';
+        }
+
+        if ($this->status === self::STATUS_CANCELLED || $this->status === self::STATUS_EXPIRED) {
+            return 'cancelled';
+        }
+
+        if ($this->status === self::STATUS_PENDING || ($this->isSpecialResort() && $this->admin_approval_status === 'pending')) {
+            return 'pending';
+        }
+
+        if (in_array($this->status, [self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED], true)) {
+            return 'check_out';
+        }
+
+        if ($this->status === self::STATUS_CHECKED_IN) {
+            return $this->departureAt()->toDateString() <= now()->toDateString() ? 'due_out' : 'check_in';
+        }
+
+        if ($this->checkInDate()->gt(now()->startOfDay())) {
+            return 'waiting';
+        }
+
+        if (! $this->stayHasEnded()) {
+            return 'ready';
+        }
+
+        return 'no_show';
+    }
+
     public function listStageLabel(): string
     {
-        return match ($this->listStage()) {
+        return match ($this->displayStage()) {
+            'ready' => 'Ready to Check-in',
+            'due_out' => 'Due to Check-out',
             'waiting' => 'Waiting',
-            'check_in' => 'Check in',
-            'check_out' => 'Check out',
+            'check_in' => 'Checked-in',
+            'check_out' => 'Checked-out',
             'no_show' => 'No-show',
             'cancelled' => 'Cancelled',
             default => 'Pending',
         };
+    }
+
+    /**
+     * Derive canonical payment_status & checkin_status from live booking + payment state.
+     *
+     * @return array{payment_status: string, checkin_status: string}
+     */
+    public function computeDerivedStatuses(): array
+    {
+        $payment = $this->relationLoaded('payment') ? $this->payment : $this->payment()->first();
+        $total = round((float) $this->total_amount, 2);
+        $collected = $payment ? round((float) $payment->amountCollected(), 2) : 0.0;
+
+        // 1. Check-in / Stay Status
+        $checkin = match ($this->status) {
+            self::STATUS_CANCELLED, self::STATUS_EXPIRED => self::CHECKIN_CANCELLED,
+            self::STATUS_NO_SHOW                         => self::CHECKIN_NO_SHOW,
+            self::STATUS_CHECKED_OUT, self::STATUS_COMPLETED => self::CHECKIN_CHECKED_OUT,
+            self::STATUS_CHECKED_IN                      => self::CHECKIN_CHECKED_IN,
+            default                                      => self::CHECKIN_WAITING,
+        };
+
+        // 2. Payment Status
+        if (in_array($this->status, [self::STATUS_CANCELLED, self::STATUS_EXPIRED], true)) {
+            if ($payment && $payment->refundState() === 'due') {
+                $payStatus = self::PAY_REFUND_DUE;
+            } elseif ($payment && ($payment->status === 'refunded' || $payment->refundState() === 'sent')) {
+                $payStatus = self::PAY_REFUNDED;
+            } else {
+                $payStatus = self::PAY_CANCELLED;
+            }
+        } elseif ($payment && $payment->refundState() === 'due') {
+            $payStatus = self::PAY_REFUND_DUE;
+        } elseif ($payment && $payment->status === 'refunded') {
+            $payStatus = self::PAY_REFUNDED;
+        } elseif ($collected > 0 && $total > 0 && $collected + 0.005 >= $total) {
+            $payStatus = self::PAY_FULLY_PAID;
+        } elseif ($collected > 0 && $total > 0 && $collected < $total) {
+            $payStatus = self::PAY_PARTIALLY_PAID;
+        } elseif ($payment && $payment->status === 'success' && $total <= 0) {
+            $payStatus = self::PAY_FULLY_PAID;
+        } elseif ($payment && $payment->status === 'pending' && ($payment->proof_path || $payment->guestReference())) {
+            $payStatus = self::PAY_PENDING;
+        } else {
+            $payStatus = self::PAY_UNPAID;
+        }
+
+        return [
+            'payment_status' => $payStatus,
+            'checkin_status' => $checkin,
+        ];
+    }
+
+    /**
+     * Persist derived payment_status & checkin_status onto this booking row.
+     */
+    public function syncDerivedStatuses(bool $saveQuietly = false): self
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('bookings', 'payment_status')) {
+            return $this;
+        }
+        $derived = $this->computeDerivedStatuses();
+        $this->payment_status = $derived['payment_status'];
+        $this->checkin_status = $derived['checkin_status'];
+        if ($this->exists) {
+            if ($saveQuietly) {
+                $this->saveQuietly();
+            } else {
+                $this->save();
+            }
+        }
+
+        return $this;
+    }
+
+    public function paymentStatusLabel(): string
+    {
+        $code = $this->payment_status ?: $this->computeDerivedStatuses()['payment_status'];
+
+        return match ($code) {
+            self::PAY_FULLY_PAID     => 'Fully Paid',
+            self::PAY_PARTIALLY_PAID => 'Partially Paid',
+            self::PAY_PENDING        => 'Pending Verification',
+            self::PAY_REFUND_DUE     => 'Refund Due',
+            self::PAY_REFUNDED       => 'Refunded',
+            self::PAY_CANCELLED      => 'Cancelled',
+            default                  => 'Unpaid',
+        };
+    }
+
+    public function checkinStatusLabel(): string
+    {
+        $code = $this->checkin_status ?: $this->computeDerivedStatuses()['checkin_status'];
+
+        return match ($code) {
+            self::CHECKIN_CHECKED_IN  => 'Checked-in',
+            self::CHECKIN_CHECKED_OUT => 'Checked-out',
+            self::CHECKIN_NO_SHOW     => 'No-show',
+            self::CHECKIN_CANCELLED   => 'Cancelled',
+            default                   => 'Not Checked In',
+        };
+    }
+
+    /**
+     * True when this booking uses an ID-verified discount (Senior Citizen, PWD, Student, etc.)
+     * that has not yet been approved or rejected by Admin/Staff.
+     */
+    public function needsDiscountApproval(): bool
+    {
+        if (BookingDiscountClaim::ready()) {
+            $hasPendingClaim = $this->relationLoaded('discountClaims')
+                ? $this->discountClaims->contains(fn ($c) => $c->status === BookingDiscountClaim::STATUS_PENDING)
+                : $this->discountClaims()->where('status', BookingDiscountClaim::STATUS_PENDING)->exists();
+            if ($hasPendingClaim) {
+                return true;
+            }
+        }
+
+        if (! $this->discount_id && (float) ($this->discount_amount ?? 0) <= 0) {
+            return false;
+        }
+        $status = strtolower(trim((string) ($this->discount_verification_status ?? '')));
+        if (in_array($status, ['approved', 'rejected'], true)) {
+            return false;
+        }
+        $discount = $this->relationLoaded('discount') ? $this->discount : $this->discount()->first();
+        $requiresId = (bool) ($discount?->requires_id ?? false)
+            || filled($this->discount_proof_path)
+            || filled($this->discount_id_number);
+
+        return $requiresId;
     }
 
     /** Money the resort has actually received for this booking. */
@@ -382,9 +618,14 @@ class Booking extends Model
                             ->where($stayEnded);
                     });
             }),
-            'no_show' => $query->where('status', self::STATUS_PAID)
-                ->whereNot($awaitingApproval)
-                ->where($stayEnded),
+            'no_show' => $query->where(function ($q) use ($awaitingApproval, $stayEnded) {
+                $q->where('status', self::STATUS_NO_SHOW)
+                    ->orWhere(function ($paidEnded) use ($awaitingApproval, $stayEnded) {
+                        $paidEnded->where('status', self::STATUS_PAID)
+                            ->whereNot($awaitingApproval)
+                            ->where($stayEnded);
+                    });
+            }),
             'check_in' => $query->whereIn('status', $approved)
                 ->whereNot($awaitingApproval)
                 ->whereRaw("$checkInDate <= ?", [$today])
@@ -528,7 +769,15 @@ class Booking extends Model
             'booking_date'   => 'date',
             'check_in_date'  => 'date',
             'check_out_date' => 'date',
-            'cancelled_at'   => 'datetime',
+            'cancelled_at'                => 'datetime',
+            'no_show_at'                  => 'datetime',
+            'checked_in_at'               => 'datetime',
+            'checked_out_at'              => 'datetime',
+            'policy_snapshot'             => 'array',
+            'reschedule_count'            => 'integer',
+            'late_checkout_fee'           => 'decimal:2',
+            'security_deposit_amount'     => 'decimal:2',
+            'upgrade_balance_notified_at' => 'datetime',
             'modified_at'    => 'datetime',
             'hold_expires_at' => 'datetime',
             'expiration_reminded_at' => 'datetime',
@@ -682,6 +931,138 @@ class Booking extends Model
     // ──────────────────────────────────────────────────────────
     // STATIC HELPERS & CONFLICT CHECKING
     // ──────────────────────────────────────────────────────────
+
+    /** Single guest-facing booking reference (shared across all units in a multi-unit booking). */
+    public function displayReference(): string
+    {
+        return (string) ($this->group_reference_no ?: $this->reference_no);
+    }
+
+    /**
+     * Exclude secondary sibling rows of a multi-unit group so tables/lists show
+     * ONE unified reservation per multi-room/cottage booking.
+     */
+    public function scopeLeadOnly($query)
+    {
+        return $query
+            ->where(function ($q) {
+                $q->whereNull('group_reference_no')
+                  ->orWhereColumn('reference_no', 'group_reference_no');
+            })
+            ->whereDoesntHave('payment', function ($pq) {
+                $pq->where('metadata', 'like', '%"paid_with":%');
+            });
+    }
+
+    /** True when this booking is either standalone or the lead booking of a multi-unit group. */
+    public function isGroupLead(): bool
+    {
+        if (! empty($this->group_reference_no) && $this->reference_no !== $this->group_reference_no) {
+            return false;
+        }
+        $pay = $this->relationLoaded('payment') ? $this->payment : $this->payment()->first();
+        if ($pay && ! empty($pay->metadata['paid_with'])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Return all Booking rows belonging to the same multi-unit reservation (lead first).
+     * Works for both new `group_reference_no` bookings and legacy `paid_with` bookings.
+     */
+    public function groupSiblings(): \Illuminate\Support\Collection
+    {
+        $items = collect([$this]);
+
+        if (! empty($this->group_reference_no)) {
+            $byRef = self::with(['accommodationUnit', 'payment', 'activities', 'discountClaims'])
+                ->where('group_reference_no', $this->group_reference_no)
+                ->orderBy('id')
+                ->get();
+            if ($byRef->isNotEmpty()) {
+                $items = $byRef;
+            }
+        } else {
+            $pay = $this->relationLoaded('payment') ? $this->payment : $this->payment()->first();
+            if ($pay) {
+                $payer = $pay->payer();
+                $groupPayments = $payer->groupPayments();
+                if ($groupPayments->isNotEmpty() || $payer->id !== $pay->id) {
+                    $bookingIds = collect([$payer->booking_id])
+                        ->merge($groupPayments->pluck('booking_id'))
+                        ->filter()
+                        ->unique()
+                        ->values();
+                    $byPay = self::with(['accommodationUnit', 'payment', 'activities', 'discountClaims'])
+                        ->whereIn('id', $bookingIds)
+                        ->orderBy('id')
+                        ->get();
+                    if ($byPay->isNotEmpty()) {
+                        $items = $byPay;
+                    }
+                }
+            }
+        }
+
+        // If this booking is active (not cancelled/expired), exclude abandoned cancelled/expired siblings
+        // so they do not inflate the active booking's unit list or total.
+        if (! in_array($this->status, [self::STATUS_CANCELLED, self::STATUS_EXPIRED], true) && $items->count() > 1) {
+            $activeItems = $items->filter(fn (self $b) => $b->id === $this->id || ! in_array($b->status, [self::STATUS_CANCELLED, self::STATUS_EXPIRED], true))->values();
+            if ($activeItems->isNotEmpty()) {
+                $items = $activeItems;
+            }
+        }
+
+        // Put the lead booking first
+        return $items->sortBy(fn (self $b) => $b->isGroupLead() ? 0 : $b->id)->values();
+    }
+
+    public function groupUnitsLabel(): string
+    {
+        if ($this->isSpecialResort()) {
+            return 'Full resort';
+        }
+        $siblings = $this->groupSiblings();
+        if ($siblings->count() <= 1) {
+            return (string) ($this->accommodationUnit?->unit_number ?? '—');
+        }
+
+        return $siblings
+            ->map(fn (self $b) => $b->accommodationUnit?->unit_number ?: 'Unit')
+            ->implode(', ');
+    }
+
+    public function groupVariantsLabel(): string
+    {
+        if ($this->isSpecialResort()) {
+            return '—';
+        }
+        $siblings = $this->groupSiblings();
+        if ($siblings->count() <= 1) {
+            return (string) ($this->accommodationUnit?->variant_label ?? '—');
+        }
+
+        return $siblings
+            ->map(fn (self $b) => $b->accommodationUnit?->variant_label ?: '—')
+            ->implode(', ');
+    }
+
+    public function groupTotalAmount(): float
+    {
+        return round((float) $this->groupSiblings()->sum('total_amount'), 2);
+    }
+
+    public function groupGuestsCount(): int
+    {
+        return (int) $this->groupSiblings()->sum('guests_count');
+    }
+
+    public function groupBalanceDue(): float
+    {
+        return round((float) $this->groupSiblings()->sum(fn (self $b) => $b->balanceDue()), 2);
+    }
 
     public static function generateReferenceNo(string $prefix = 'TBR'): string
     {
@@ -943,6 +1324,21 @@ class Booking extends Model
     public function discount()
     {
         return $this->belongsTo(Discount::class);
+    }
+
+    public function discountClaims()
+    {
+        return $this->hasMany(BookingDiscountClaim::class);
+    }
+
+    public function refundRequests()
+    {
+        return $this->hasMany(RefundRequest::class);
+    }
+
+    public function latestRefundRequest()
+    {
+        return $this->hasOne(RefundRequest::class)->latestOfMany();
     }
 
     /**

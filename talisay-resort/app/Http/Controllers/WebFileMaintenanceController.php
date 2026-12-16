@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\AmenityItem;
 use App\Models\AuditLog;
+use App\Models\CancellationPolicyRule;
 use App\Models\ChatbotIntent;
 use App\Models\Discount;
+use App\Models\DiscountVerificationType;
 use App\Models\GalleryPhoto;
 use App\Models\PaymentMethod;
 use App\Models\ResortActivity;
@@ -98,12 +100,290 @@ class WebFileMaintenanceController extends Controller
             ]);
         }
 
+        if ($section === 'downpayment') {
+            return view('maintenance.index', $this->counts() + [
+                'section'         => 'downpayment',
+                'rows'            => collect(),
+                'downpaymentData' => [
+                    'down_payment_required'          => \App\Support\BookingRules::downPaymentEnabled(),
+                    'down_payment_percent'           => \App\Support\BookingRules::downPaymentPercent(),
+                    'down_payment_allow_custom'      => \App\Support\BookingRules::downPaymentAllowCustom(),
+                    'down_payment_percent_room'      => \App\Support\BookingRules::downPaymentPercentOverride('room'),
+                    'down_payment_percent_cottage'   => \App\Support\BookingRules::downPaymentPercentOverride('cottage'),
+                    'down_payment_percent_exclusive' => \App\Support\BookingRules::downPaymentPercentOverride('exclusive'),
+                    'down_payment_policy_title'      => \App\Support\BookingRules::downPaymentPolicyTitle(),
+                    'down_payment_policy_notice'     => \App\Support\BookingRules::downPaymentPolicyNotice(),
+                    'down_payment_balance_rule'      => \App\Support\BookingRules::downPaymentBalanceRule(),
+                    'down_payment_policy_rules'      => implode("\n", \App\Support\BookingRules::downPaymentPolicyRules()),
+                ],
+            ]);
+        }
+
+        if ($section === 'terms') {
+            $methods = PaymentMethod::catalog();
+            $paymentNames = $methods->pluck('name')->filter()->values()->all();
+            $receiptUpload = $methods->contains(fn ($m) => in_array($m->kind, ['ewallet', 'bank', 'online'], true));
+
+            $termsUpdatedAt = SystemSetting::query()
+                ->whereIn('key', [
+                    'terms_last_updated', 'terms_bookings_rules', 'terms_payments_rules',
+                    'terms_cancellation_rules', 'terms_privacy_rules', 'resort_policies',
+                    'cancellation_policy_note', 'terms_extra', 'down_payment_percent',
+                    'down_payment_required', 'down_payment_policy_title',
+                    'down_payment_policy_notice', 'down_payment_balance_rule',
+                    'down_payment_policy_rules',
+                ])
+                ->max('updated_at');
+
+            return view('maintenance.index', $this->counts() + [
+                'section'       => 'terms',
+                'rows'          => collect(),
+                'termsData'     => [
+                    'bookings_rules'         => implode("\n", \App\Support\ResortPolicy::bookingsRules()),
+                    'payments_rules'         => implode("\n", \App\Support\ResortPolicy::paymentsRules($paymentNames, $receiptUpload)),
+                    'down_payment_required'  => \App\Support\BookingRules::downPaymentEnabled(),
+                    'down_payment_percent'   => \App\Support\BookingRules::downPaymentPercent(),
+                    'down_payment_title'     => \App\Support\BookingRules::downPaymentPolicyTitle(),
+                    'down_payment_notice'    => \App\Support\BookingRules::downPaymentPolicyNotice(),
+                    'down_payment_balance'   => \App\Support\BookingRules::downPaymentBalanceRule(),
+                    'down_payment_rules'     => implode("\n", \App\Support\BookingRules::downPaymentPolicyRules()),
+                    'cancellation_rules'     => implode("\n", \App\Support\ResortPolicy::cancellationRules()),
+                    'cancellation_note'      => \App\Support\ResortPolicy::cancellationNote(),
+                    'house_rules'            => implode("\n", \App\Support\ResortPolicy::houseRules()),
+                    'privacy_rules'          => implode("\n", \App\Support\ResortPolicy::privacyRules()),
+                    'terms_extra'            => \App\Support\ResortPolicy::extraTerms(),
+                    'public_hotline'         => \App\Support\ResortPolicy::hotline(),
+                    'contact_email'          => (string) SystemSetting::get('contact_email', ''),
+                    'resort_address'         => (string) SystemSetting::get('resort_address', ''),
+                    'opens'                  => \App\Support\BookingRules::display(\App\Support\BookingRules::openingTime()),
+                    'closes'                 => \App\Support\BookingRules::display(\App\Support\BookingRules::closingTime()),
+                    'updated_at'             => $termsUpdatedAt,
+                ],
+            ]);
+        }
+
+        if ($section === 'policies') {
+            $rules = CancellationPolicyRule::ready()
+                ? CancellationPolicyRule::query()->orderByDesc('min_days_before')->orderBy('id')->get()
+                : collect();
+
+            return view('maintenance.index', $this->counts() + [
+                'section'         => 'policies',
+                'rows'            => $rules,
+                'policySettings'  => [
+                    'cancellation_policy_applies_to' => SystemSetting::get('cancellation_policy_applies_to', 'room'),
+                    'cancellation_window_days'       => (int) SystemSetting::get('cancellation_window_days', 3),
+                    'reschedule_enabled'             => (bool) ((int) SystemSetting::get('reschedule_enabled', 1)),
+                    'reschedule_min_days_before'     => (int) SystemSetting::get('reschedule_min_days_before', 3),
+                    'reschedule_applies_to'          => SystemSetting::get('reschedule_applies_to', 'room'),
+                ],
+            ]);
+        }
+
         abort_unless($this->isSection($section), 404);
 
         return view('maintenance.index', $this->counts() + [
             'section' => $section,
             'rows'    => $this->rows($section),
         ]);
+    }
+
+    public function savePolicySettings(Request $request)
+    {
+        $data = $request->validate([
+            'cancellation_policy_applies_to' => 'required|in:room,cottage,both',
+            'cancellation_window_days'       => 'required|integer|min:0|max:365',
+            'reschedule_enabled'             => 'nullable|boolean',
+            'reschedule_min_days_before'     => 'required|integer|min:0|max:365',
+            'reschedule_applies_to'          => 'required|in:room,cottage,both',
+            'refund_processing_days'         => 'nullable|string|max:80',
+            'refund_admin_fee_percent'       => 'nullable|numeric|min:0|max:50',
+            'refund_allow_force_majeure'     => 'nullable|boolean',
+            'refund_methods_enabled'         => 'nullable|array',
+            'refund_methods_enabled.*'       => 'in:gcash,gotyme,bank,cash,resort_credit',
+            'max_reschedules_per_booking'    => 'nullable|integer|min:0|max:10',
+            'rescheduled_booking_refundable' => 'nullable|boolean',
+            'noshow_forfeits_payment'        => 'nullable|boolean',
+        ]);
+
+        SystemSetting::set('cancellation_policy_applies_to', $data['cancellation_policy_applies_to']);
+        SystemSetting::set('cancellation_window_days', (string) ((int) $data['cancellation_window_days']));
+        SystemSetting::set('reschedule_enabled', $request->boolean('reschedule_enabled', true) ? '1' : '0');
+        SystemSetting::set('reschedule_min_days_before', (string) ((int) $data['reschedule_min_days_before']));
+        SystemSetting::set('reschedule_applies_to', $data['reschedule_applies_to']);
+        SystemSetting::set('refund_processing_days', trim((string) ($data['refund_processing_days'] ?? '3–5 business days')) ?: '3–5 business days');
+        SystemSetting::set('refund_admin_fee_percent', (string) round((float) ($data['refund_admin_fee_percent'] ?? 0), 2));
+        SystemSetting::set('refund_allow_force_majeure', $request->boolean('refund_allow_force_majeure', true) ? '1' : '0');
+        SystemSetting::set('max_reschedules_per_booking', (string) ((int) ($data['max_reschedules_per_booking'] ?? 1)));
+        SystemSetting::set('rescheduled_booking_refundable', $request->boolean('rescheduled_booking_refundable', false) ? '1' : '0');
+        SystemSetting::set('noshow_forfeits_payment', $request->boolean('noshow_forfeits_payment', true) ? '1' : '0');
+        $methods = array_values(array_unique((array) ($data['refund_methods_enabled'] ?? [])));
+        if ($methods !== []) {
+            SystemSetting::set('refund_methods_enabled', implode(',', $methods));
+        }
+
+        AuditLog::log('policy_settings_updated', null, null, $data);
+
+        return redirect()
+            ->route('maintenance.section', 'policies')
+            ->with('success', 'Cancellation, Refund & Reschedule policy settings updated.');
+    }
+
+    public function saveDownpayment(Request $request)
+    {
+        $data = $request->validate([
+            'down_payment_required'          => 'nullable|boolean',
+            'down_payment_percent'           => 'required|integer|min:0|max:100',
+            'down_payment_allow_custom'      => 'nullable|boolean',
+            'down_payment_percent_room'      => 'nullable|integer|min:0|max:100',
+            'down_payment_percent_cottage'   => 'nullable|integer|min:0|max:100',
+            'down_payment_percent_exclusive' => 'nullable|integer|min:0|max:100',
+            'down_payment_policy_title'      => 'nullable|string|max:120',
+            'down_payment_policy_notice'     => 'nullable|string|max:1000',
+            'down_payment_balance_rule'      => 'nullable|string|max:500',
+            'down_payment_policy_rules'      => 'nullable|string|max:5000',
+        ]);
+
+        SystemSetting::set('down_payment_required', $request->boolean('down_payment_required') ? '1' : '0');
+        SystemSetting::set('down_payment_percent', (string) ((int) $data['down_payment_percent']));
+        SystemSetting::set('down_payment_allow_custom', $request->boolean('down_payment_allow_custom') ? '1' : '0');
+
+        foreach (['down_payment_percent_room', 'down_payment_percent_cottage', 'down_payment_percent_exclusive'] as $overrideKey) {
+            $val = $data[$overrideKey] ?? null;
+            if ($val === null || $val === '') {
+                SystemSetting::where('key', $overrideKey)->delete();
+            } else {
+                SystemSetting::set($overrideKey, (string) ((int) $val));
+            }
+        }
+
+        SystemSetting::set('down_payment_policy_title', trim((string) ($data['down_payment_policy_title'] ?? '')));
+        SystemSetting::set('down_payment_policy_notice', trim((string) ($data['down_payment_policy_notice'] ?? '')));
+        SystemSetting::set('down_payment_balance_rule', trim((string) ($data['down_payment_balance_rule'] ?? '')));
+        SystemSetting::set('down_payment_policy_rules', trim((string) ($data['down_payment_policy_rules'] ?? '')));
+
+        AuditLog::log('downpayment_policy_updated', null, null, [
+            'down_payment_required'          => $request->boolean('down_payment_required'),
+            'down_payment_percent'           => (int) $data['down_payment_percent'],
+            'down_payment_allow_custom'      => $request->boolean('down_payment_allow_custom'),
+            'down_payment_percent_room'      => $data['down_payment_percent_room'] ?? null,
+            'down_payment_percent_cottage'   => $data['down_payment_percent_cottage'] ?? null,
+            'down_payment_percent_exclusive' => $data['down_payment_percent_exclusive'] ?? null,
+        ]);
+
+        return redirect()
+            ->route('maintenance.section', 'downpayment')
+            ->with('success', 'Downpayment policy updated successfully. Changes are now live across Checkout, Terms, and Utilities.');
+    }
+
+    public function resetDownpayment()
+    {
+        foreach ([
+            'down_payment_required',
+            'down_payment_percent',
+            'down_payment_allow_custom',
+            'down_payment_percent_room',
+            'down_payment_percent_cottage',
+            'down_payment_percent_exclusive',
+            'down_payment_policy_title',
+            'down_payment_policy_notice',
+            'down_payment_balance_rule',
+            'down_payment_policy_rules',
+        ] as $key) {
+            SystemSetting::where('key', $key)->delete();
+        }
+
+        AuditLog::log('downpayment_policy_reset', null, null, []);
+
+        return redirect()
+            ->route('maintenance.section', 'downpayment')
+            ->with('success', 'Downpayment policy restored to resort defaults.');
+    }
+
+    public function saveTerms(Request $request)
+    {
+        $data = $request->validate([
+            'terms_bookings_rules'      => 'nullable|string|max:5000',
+            'terms_payments_rules'      => 'nullable|string|max:5000',
+            'down_payment_required'     => 'nullable|boolean',
+            'down_payment_percent'      => 'required|integer|min:0|max:100',
+            'down_payment_policy_title' => 'nullable|string|max:120',
+            'down_payment_policy_notice'=> 'nullable|string|max:1000',
+            'down_payment_balance_rule' => 'nullable|string|max:500',
+            'down_payment_policy_rules' => 'nullable|string|max:5000',
+            'terms_cancellation_rules'  => 'nullable|string|max:5000',
+            'cancellation_policy_note'  => 'nullable|string|max:2000',
+            'resort_policies'           => 'nullable|string|max:5000',
+            'terms_privacy_rules'       => 'nullable|string|max:5000',
+            'terms_extra'               => 'nullable|string|max:5000',
+            'public_hotline'            => ['nullable', 'string', 'max:30', 'regex:/^[0-9+()\-\s]{7,30}$/'],
+            'contact_email'             => 'nullable|email|max:120',
+            'resort_address'            => 'nullable|string|max:255',
+        ]);
+
+        $map = [
+            'terms_bookings_rules'       => trim((string) ($data['terms_bookings_rules'] ?? '')),
+            'terms_payments_rules'       => trim((string) ($data['terms_payments_rules'] ?? '')),
+            'down_payment_required'      => $request->boolean('down_payment_required') ? '1' : '0',
+            'down_payment_percent'       => (string) ((int) $data['down_payment_percent']),
+            'down_payment_policy_title'  => trim((string) ($data['down_payment_policy_title'] ?? '')),
+            'down_payment_policy_notice' => trim((string) ($data['down_payment_policy_notice'] ?? '')),
+            'down_payment_balance_rule'  => trim((string) ($data['down_payment_balance_rule'] ?? '')),
+            'down_payment_policy_rules'  => trim((string) ($data['down_payment_policy_rules'] ?? '')),
+            'terms_cancellation_rules'   => trim((string) ($data['terms_cancellation_rules'] ?? '')),
+            'cancellation_policy_note'   => trim((string) ($data['cancellation_policy_note'] ?? '')),
+            'resort_policies'            => trim((string) ($data['resort_policies'] ?? '')),
+            'terms_privacy_rules'        => trim((string) ($data['terms_privacy_rules'] ?? '')),
+            'terms_extra'                => trim((string) ($data['terms_extra'] ?? '')),
+            'terms_last_updated'         => now('Asia/Manila')->toDateTimeString(),
+        ];
+
+        if ($request->exists('public_hotline')) {
+            $map['public_hotline'] = trim((string) ($data['public_hotline'] ?? ''));
+        }
+        if ($request->exists('contact_email') && filled($data['contact_email'] ?? null)) {
+            $map['contact_email'] = trim((string) $data['contact_email']);
+        }
+        if ($request->exists('resort_address') && filled($data['resort_address'] ?? null)) {
+            $map['resort_address'] = trim((string) $data['resort_address']);
+        }
+
+        foreach ($map as $key => $val) {
+            SystemSetting::set($key, $val);
+        }
+
+        AuditLog::log('terms_conditions_updated', null, null, ['keys' => array_keys($map)]);
+
+        return redirect()
+            ->route('maintenance.section', 'terms')
+            ->with('success', 'Terms & Conditions updated successfully. Changes are now live on the Terms & Conditions page.');
+    }
+
+    public function resetTerms()
+    {
+        $resetKeys = [
+            'terms_bookings_rules',
+            'terms_payments_rules',
+            'terms_cancellation_rules',
+            'cancellation_policy_note',
+            'resort_policies',
+            'terms_privacy_rules',
+            'terms_extra',
+            'down_payment_policy_title',
+            'down_payment_policy_notice',
+            'down_payment_balance_rule',
+            'down_payment_policy_rules',
+        ];
+
+        SystemSetting::whereIn('key', $resetKeys)->delete();
+        SystemSetting::clearMemo();
+        SystemSetting::set('terms_last_updated', now('Asia/Manila')->toDateTimeString());
+
+        AuditLog::log('terms_conditions_reset', null, null, ['keys' => $resetKeys]);
+
+        return redirect()
+            ->route('maintenance.section', 'terms')
+            ->with('success', 'Terms & Conditions restored to resort defaults.');
     }
 
     public function store(Request $request, string $section)
@@ -150,6 +430,14 @@ class WebFileMaintenanceController extends Controller
         $msg = $this->label($section).' updated.';
         if ($syncedCount > 0) {
             $msg .= ' '.$syncedCount.' assigned staff '.($syncedCount === 1 ? 'account was' : 'accounts were').' synced.';
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'ok'      => true,
+                'message' => $msg,
+                'record'  => $row->fresh(),
+            ]);
         }
 
         return redirect()
@@ -227,6 +515,13 @@ class WebFileMaintenanceController extends Controller
         AuditLog::log('file_maintenance_removed', $row, ['section' => $section], null);
         $row->delete();
 
+        if (request()->expectsJson()) {
+            return response()->json([
+                'ok'      => true,
+                'message' => $this->label($section).' removed.',
+            ]);
+        }
+
         return redirect()
             ->to($this->listUrl($section))
             ->with('success', $this->label($section).' removed.');
@@ -285,7 +580,7 @@ class WebFileMaintenanceController extends Controller
 
     private function isSection(string $section): bool
     {
-        return in_array($section, ['variants', 'payments', 'amenities', 'replies', 'discounts', 'roles'], true);
+        return in_array($section, ['variants', 'payments', 'amenities', 'replies', 'discounts', 'roles', 'verification-types', 'policies'], true);
     }
 
     private function listUrl(string $section): string
@@ -302,9 +597,11 @@ class WebFileMaintenanceController extends Controller
             'variants'   => 'Variant',
             'payments'   => 'Payment method',
             'amenities'  => 'Amenity',
-            'discounts'  => 'Discount',
-            'roles'      => 'Staff role',
-            'replies'    => 'Chat reply',
+            'discounts'          => 'Discount',
+            'roles'              => 'Staff role',
+            'verification-types' => 'Verification document',
+            'policies'           => 'Cancellation rule',
+            'replies'            => 'Chat reply',
             default      => 'Record',
         };
     }
@@ -316,9 +613,11 @@ class WebFileMaintenanceController extends Controller
             'variants'   => UnitVariant::class,
             'payments'   => PaymentMethod::class,
             'amenities'  => AmenityItem::class,
-            'discounts'  => Discount::class,
-            'roles'      => StaffRole::class,
-            'replies'    => ChatbotIntent::class,
+            'discounts'          => Discount::class,
+            'roles'              => StaffRole::class,
+            'verification-types' => DiscountVerificationType::class,
+            'policies'           => CancellationPolicyRule::class,
+            'replies'            => ChatbotIntent::class,
         };
     }
 
@@ -510,20 +809,132 @@ class WebFileMaintenanceController extends Controller
                 'code'        => ['nullable', 'string', 'max:40', 'alpha_dash', $codeRule],
                 'type'        => 'required|in:percent,fixed',
                 'value'       => ['required', 'numeric', 'min:0.01', $request->input('type') === 'percent' ? 'max:100' : 'max:1000000'],
-                'applies_to'   => 'required|in:all,room,cottage,activity',
-                'min_amount'   => 'nullable|numeric|min:0|max:10000000',
-                'max_bookings' => 'nullable|integer|min:0|max:100000',
-                'valid_from'   => 'nullable|date',
-                'valid_until'  => 'nullable|date|after_or_equal:valid_from',
-                'requires_id'  => 'nullable|boolean',
-                'description'  => 'nullable|string|max:500',
-                'is_active'    => 'nullable|boolean',
+                'applies_to'          => 'required|in:all,room,cottage,activity',
+                'discount_scope'      => 'nullable|in:entire_booking,per_id_single_unit,per_eligible_guest_share',
+                'max_units_per_id'    => 'nullable|integer|min:1|max:20',
+                'max_discount_amount'  => 'nullable|numeric|min:0|max:1000000',
+                'cottage_proportional' => 'nullable|boolean',
+                'min_amount'           => 'nullable|numeric|min:0|max:10000000',
+                'max_bookings'        => 'nullable|integer|min:0|max:100000',
+                'valid_from'          => 'nullable|date',
+                'valid_until'         => 'nullable|date|after_or_equal:valid_from',
+                'requires_id'         => 'nullable|boolean',
+                'description'         => 'nullable|string|max:500',
+                'is_active'           => 'nullable|boolean',
             ]);
             $data['min_amount'] = (float) ($data['min_amount'] ?? 0);
             $maxBookingsRaw = $data['max_bookings'] ?? null;
             $data['max_bookings'] = ($maxBookingsRaw !== null && (int) $maxBookingsRaw > 0) ? (int) $maxBookingsRaw : null;
             $data['requires_id'] = $request->boolean('requires_id');
+            $data['required_verification_ids'] = Discount::resolveAutomaticVerificationIds((string) $data['name'], $data['requires_id']);
+            $data['discount_scope'] = filled($data['discount_scope'] ?? null)
+                ? (string) $data['discount_scope']
+                : ($data['requires_id'] ? Discount::SCOPE_PER_ID_SINGLE_UNIT : Discount::SCOPE_ENTIRE_BOOKING);
+            $data['max_units_per_id'] = max(1, (int) ($data['max_units_per_id'] ?? 1));
+            $maxCapRaw = $data['max_discount_amount'] ?? null;
+            $data['max_discount_amount'] = ($maxCapRaw !== null && (float) $maxCapRaw > 0) ? round((float) $maxCapRaw, 2) : null;
+            $data['cottage_proportional'] = $request->has('cottage_proportional')
+                ? $request->boolean('cottage_proportional')
+                : $data['requires_id'];
             $data['is_active'] = $request->boolean('is_active', true);
+
+            return $data;
+        }
+
+        if ($section === 'verification-types') {
+            $data = $request->validate([
+                'name'        => 'required|string|min:2|max:100',
+                'description' => 'nullable|string|max:255',
+                'is_active'   => 'nullable|boolean',
+            ]);
+            $data['name'] = trim($data['name']);
+            $data['description'] = filled($data['description'] ?? null) ? trim((string) $data['description']) : null;
+            $data['is_active'] = $request->boolean('is_active', true);
+            if (! $row) {
+                $data['slug'] = DiscountVerificationType::uniqueSlug($data['name']);
+                $data['sort_order'] = (int) DiscountVerificationType::query()->max('sort_order') + 1;
+            }
+
+            return $data;
+        }
+
+        if ($section === 'downpayment') {
+            return view('maintenance.index', $this->counts() + [
+                'section'         => 'downpayment',
+                'rows'            => collect(),
+                'downpaymentData' => [
+                    'down_payment_required'          => \App\Support\BookingRules::downPaymentEnabled(),
+                    'down_payment_percent'           => \App\Support\BookingRules::downPaymentPercent(),
+                    'down_payment_allow_custom'      => \App\Support\BookingRules::downPaymentAllowCustom(),
+                    'down_payment_percent_room'      => \App\Support\BookingRules::downPaymentPercentOverride('room'),
+                    'down_payment_percent_cottage'   => \App\Support\BookingRules::downPaymentPercentOverride('cottage'),
+                    'down_payment_percent_exclusive' => \App\Support\BookingRules::downPaymentPercentOverride('exclusive'),
+                    'down_payment_policy_title'      => \App\Support\BookingRules::downPaymentPolicyTitle(),
+                    'down_payment_policy_notice'     => \App\Support\BookingRules::downPaymentPolicyNotice(),
+                    'down_payment_balance_rule'      => \App\Support\BookingRules::downPaymentBalanceRule(),
+                    'down_payment_policy_rules'      => implode("\n", \App\Support\BookingRules::downPaymentPolicyRules()),
+                ],
+            ]);
+        }
+
+        if ($section === 'terms') {
+            $methods = PaymentMethod::catalog();
+            $paymentNames = $methods->pluck('name')->filter()->values()->all();
+            $receiptUpload = $methods->contains(fn ($m) => in_array($m->kind, ['ewallet', 'bank', 'online'], true));
+
+            $termsUpdatedAt = SystemSetting::query()
+                ->whereIn('key', [
+                    'terms_last_updated', 'terms_bookings_rules', 'terms_payments_rules',
+                    'terms_cancellation_rules', 'terms_privacy_rules', 'resort_policies',
+                    'cancellation_policy_note', 'terms_extra', 'down_payment_percent',
+                    'down_payment_required', 'down_payment_policy_title',
+                    'down_payment_policy_notice', 'down_payment_balance_rule',
+                    'down_payment_policy_rules',
+                ])
+                ->max('updated_at');
+
+            return view('maintenance.index', $this->counts() + [
+                'section'       => 'terms',
+                'rows'          => collect(),
+                'termsData'     => [
+                    'bookings_rules'         => implode("\n", \App\Support\ResortPolicy::bookingsRules()),
+                    'payments_rules'         => implode("\n", \App\Support\ResortPolicy::paymentsRules($paymentNames, $receiptUpload)),
+                    'down_payment_required'  => \App\Support\BookingRules::downPaymentEnabled(),
+                    'down_payment_percent'   => \App\Support\BookingRules::downPaymentPercent(),
+                    'down_payment_title'     => \App\Support\BookingRules::downPaymentPolicyTitle(),
+                    'down_payment_notice'    => \App\Support\BookingRules::downPaymentPolicyNotice(),
+                    'down_payment_balance'   => \App\Support\BookingRules::downPaymentBalanceRule(),
+                    'down_payment_rules'     => implode("\n", \App\Support\BookingRules::downPaymentPolicyRules()),
+                    'cancellation_rules'     => implode("\n", \App\Support\ResortPolicy::cancellationRules()),
+                    'cancellation_note'      => \App\Support\ResortPolicy::cancellationNote(),
+                    'house_rules'            => implode("\n", \App\Support\ResortPolicy::houseRules()),
+                    'privacy_rules'          => implode("\n", \App\Support\ResortPolicy::privacyRules()),
+                    'terms_extra'            => \App\Support\ResortPolicy::extraTerms(),
+                    'public_hotline'         => \App\Support\ResortPolicy::hotline(),
+                    'contact_email'          => (string) SystemSetting::get('contact_email', ''),
+                    'resort_address'         => (string) SystemSetting::get('resort_address', ''),
+                    'opens'                  => \App\Support\BookingRules::display(\App\Support\BookingRules::openingTime()),
+                    'closes'                 => \App\Support\BookingRules::display(\App\Support\BookingRules::closingTime()),
+                    'updated_at'             => $termsUpdatedAt,
+                ],
+            ]);
+        }
+
+        if ($section === 'policies') {
+            $data = $request->validate([
+                'label'           => 'required|string|min:2|max:120',
+                'min_days_before' => 'required|integer|min:0|max:365',
+                'max_days_before' => 'nullable|integer|min:0|max:365|gte:min_days_before',
+                'refund_percent'  => 'required|integer|min:0|max:100',
+                'applies_to'      => 'required|in:room,cottage,both',
+                'is_active'       => 'nullable|boolean',
+            ]);
+            $data['label'] = trim($data['label']);
+            $data['max_days_before'] = $request->filled('max_days_before') ? (int) $data['max_days_before'] : null;
+            $data['is_active'] = $request->boolean('is_active', true);
+            if (! $row) {
+                $data['sort_order'] = (int) CancellationPolicyRule::query()->max('sort_order') + 1;
+            }
 
             return $data;
         }

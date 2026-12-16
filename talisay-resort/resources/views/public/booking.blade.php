@@ -142,18 +142,29 @@
                     $policyAccess = trim(\App\Support\BookingRules::accessInstructions());
                 @endphp
                 <div class="lp-cal-bar">
-                    <span id="calBarTimes"><strong>Check-in:</strong> {{ $policyCheckIn }} &nbsp;|&nbsp; <strong>Check-out:</strong> {{ $policyCheckOut }}</span>
-                    <em id="calBarNote">* Online reservations start tomorrow ({{ $policyEarliest }}). Gray dates are unavailable.</em>
+                    <span id="calBarTimes"><strong>Check-in:</strong> {{ $policyCheckIn }} &nbsp;|&nbsp;
+                        <strong>Check-out:</strong> {{ $policyCheckOut }}</span>
+                    <em id="calBarNote">* Online reservations start tomorrow ({{ $policyEarliest }}). Gray dates are
+                        unavailable.</em>
                 </div>
-                <div style="margin:10px 0 0;padding:12px 14px;border:1px solid #dbeafe;border-radius:12px;background:#f8fbff;font-size:12.5px;color:#334155;line-height:1.5;">
+                <div
+                    style="margin:10px 0 0;padding:12px 14px;border:1px solid #dbeafe;border-radius:12px;background:#f8fbff;font-size:12.5px;color:#334155;line-height:1.5;">
                     <div style="font-weight:700;color:#0f172a;margin-bottom:4px;display:flex;align-items:center;gap:6px;">
                         <i class="bi bi-info-circle-fill" style="color:#0284c7;"></i>
                         <span>Booking &amp; Arrival Policy</span>
                     </div>
                     <ul style="margin:0;padding-left:18px;display:grid;gap:3px;">
-                        <li><strong>Advance booking:</strong> Online reservations can be booked from <strong>tomorrow ({{ $policyEarliest }})</strong> up to <strong>1 year in advance ({{ $policyLatest }})</strong>.</li>
-                        <li><strong>Arrival &amp; check-in time:</strong> Standard check-in starts at <strong>{{ $policyCheckIn }}</strong> and check-out is by <strong>{{ $policyCheckOut }}</strong>. Hourly and day-use stays are open from <strong>{{ $policyOpen }} – {{ $policyClose }}</strong>.</li>
-                        <li><strong>At the resort:</strong> Please arrive at your scheduled check-in time and present your booking reference and valid ID at the front desk.{{ $policyAccess !== '' ? ' ' . $policyAccess : '' }}</li>
+                        <li><strong>Advance booking:</strong> Online reservations can be booked from <strong>tomorrow
+                                ({{ $policyEarliest }})</strong> up to <strong>1 year in advance
+                                ({{ $policyLatest }})</strong>.</li>
+                        <li><strong>Arrival &amp; check-in time:</strong> Standard check-in starts at
+                            <strong>{{ $policyCheckIn }}</strong> and check-out is by
+                            <strong>{{ $policyCheckOut }}</strong>. Hourly and day-use stays are open from
+                            <strong>{{ $policyOpen }} – {{ $policyClose }}</strong>.
+                        </li>
+                        <li><strong>At the resort:</strong> Please arrive at your scheduled check-in time and present your
+                            booking reference and valid ID at the front
+                            desk.{{ $policyAccess !== '' ? ' ' . $policyAccess : '' }}</li>
                     </ul>
                 </div>
                 <div class="lp-cal-foot">
@@ -191,9 +202,11 @@
                                 <i class="bi bi-chevron-down" aria-hidden="true"></i>
                             </button>
                             <div class="lp-style-menu" role="listbox" hidden>
-                                <button type="button" role="option" data-kind="room" data-style="all" data-label="All rooms">All rooms</button>
+                                <button type="button" role="option" data-kind="room" data-style="all"
+                                    data-label="All rooms">All rooms</button>
                                 @foreach(($roomVariants ?? collect()) as $rv)
-                                    <button type="button" role="option" data-kind="room" data-style="{{ $rv->slug }}" data-label="{{ $rv->label }}">{{ $rv->label }}</button>
+                                    <button type="button" role="option" data-kind="room" data-style="{{ $rv->slug }}"
+                                        data-label="{{ $rv->label }}">{{ $rv->label }}</button>
                                 @endforeach
                             </div>
                         </div>
@@ -203,9 +216,11 @@
                                 <i class="bi bi-chevron-down" aria-hidden="true"></i>
                             </button>
                             <div class="lp-style-menu" role="listbox" hidden>
-                                <button type="button" role="option" data-kind="cottage" data-style="all" data-label="All cottages">All cottages</button>
+                                <button type="button" role="option" data-kind="cottage" data-style="all"
+                                    data-label="All cottages">All cottages</button>
                                 @foreach(($cottageVariants ?? collect()) as $cv)
-                                    <button type="button" role="option" data-kind="cottage" data-style="{{ $cv->slug }}" data-label="{{ $cv->label }}">{{ $cv->label }}</button>
+                                    <button type="button" role="option" data-kind="cottage" data-style="{{ $cv->slug }}"
+                                        data-label="{{ $cv->label }}">{{ $cv->label }}</button>
                                 @endforeach
                             </div>
                         </div>
@@ -218,13 +233,16 @@
                         </div>
                     </div>
                     <p id="stayHint" class="lp-stay-hint"></p>
-                    <div id="sameDayNotice" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:13px;font-weight:600;display:flex;align-items:flex-start;gap:8px;">
+                    <div id="sameDayNotice" hidden
+                        style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:13px;font-weight:600;display:flex;align-items:flex-start;gap:8px;">
                         <i class="bi bi-bell-fill" style="color:#d97706;margin-top:2px;"></i>
                         <span id="sameDayNoticeText"></span>
                     </div>
-                    <div id="liveSameDayToast" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#eff6ff;border:1px solid #93c5fd;color:#1e40af;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <div id="liveSameDayToast" hidden
+                        style="margin:0 0 12px;padding:10px 14px;border-radius:12px;background:#eff6ff;border:1px solid #93c5fd;color:#1e40af;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;">
                         <span><i class="bi bi-broadcast me-1"></i><span id="liveSameDayToastText"></span></span>
-                        <button type="button" onclick="this.parentElement.hidden=true" style="background:none;border:0;color:#1e40af;font-weight:800;cursor:pointer;">&times;</button>
+                        <button type="button" onclick="this.parentElement.hidden=true"
+                            style="background:none;border:0;color:#1e40af;font-weight:800;cursor:pointer;">&times;</button>
                     </div>
                     <div id="roomList"></div>
 
@@ -251,14 +269,16 @@
                                         <h3>{{ $activity->title }}</h3>
                                         <p><i class="bi bi-clock"></i>
                                             {{ $activity->schedule ?: 'By arrangement' }}@if($activity->duration) ·
-                                            {{ $activity->duration }}@endif</p>
+                                            {{ $activity->duration }}@endif
+                                        </p>
                                         @if($activity->max_guests)
                                             <p><i class="bi bi-people"></i> Up to {{ $activity->max_guests }} people per booking</p>
                                         @endif
                                         <small class="lp-activity-left" hidden></small>
                                         <p class="lp-price">
                                             {{ $activity->price !== null ? '₱' . number_format($activity->price, 2) : 'Included' }}@if($activity->price !== null)
-                                            <span>/ person</span>@endif</p>
+                                            <span>/ person</span>@endif
+                                        </p>
                                         <span class="lp-activity-people">
                                             <label for="activityPeople{{ $activity->id }}">People</label>
                                             <select id="activityPeople{{ $activity->id }}"
@@ -338,106 +358,200 @@
 
                         <h3 class="lp-guest-head">How many guests?</h3>
                         <div class="lp-party-pick">
-                            <label for="payAdults"><span class="lp-field-label">Adults</span><small>Ages 18 or
-                                    above</small><select id="payAdults"></select></label>
-                            <label for="payChildren"><span class="lp-field-label">Children</span><small>Ages
-                                    0–17 · Free for ages {{ \App\Support\BookingRules::childFreeMaxAge() }} &amp; below</small><select id="payChildren"></select></label>
+                            <div class="lp-guest-box"
+                                style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid #dbe4ee;border-radius:14px;background:#fff;">
+                                <div>
+                                    <label for="payAdults" class="lp-field-label"
+                                        style="display:block;margin:0;">Adults</label>
+                                    <small style="color:#64748b;font-size:12px;">Ages 18 or above</small>
+                                </div>
+                                <div style="display:flex;align-items:center;gap:8px;">
+                                    <button type="button" id="payAdultsMinus" aria-label="Decrease adults"
+                                        style="width:36px;height:36px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-size:18px;font-weight:700;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">−</button>
+                                    <input type="number" id="payAdults" inputmode="numeric" min="1" max="1" value="1"
+                                        style="flex:1;min-width:64px;height:36px;text-align:center;border-radius:10px;border:1px solid #cbd5e1;font-size:15px;font-weight:700;color:#0f172a;background:#fff;">
+                                    <button type="button" id="payAdultsPlus" aria-label="Increase adults"
+                                        style="width:36px;height:36px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-size:18px;font-weight:700;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">+</button>
+                                </div>
+                            </div>
+                            <div class="lp-guest-box"
+                                style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid #dbe4ee;border-radius:14px;background:#fff;">
+                                <div>
+                                    <label for="payChildren" class="lp-field-label"
+                                        style="display:block;margin:0;">Children</label>
+                                    <small style="color:#64748b;font-size:12px;">Ages 0–17 · Free for ages
+                                        {{ \App\Support\BookingRules::childFreeMaxAge() }} &amp; below</small>
+                                </div>
+                                <div style="display:flex;align-items:center;gap:8px;">
+                                    <button type="button" id="payChildrenMinus" aria-label="Decrease children"
+                                        style="width:36px;height:36px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-size:18px;font-weight:700;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">−</button>
+                                    <input type="number" id="payChildren" inputmode="numeric" min="0" max="0" value="0"
+                                        style="flex:1;min-width:64px;height:36px;text-align:center;border-radius:10px;border:1px solid #cbd5e1;font-size:15px;font-weight:700;color:#0f172a;background:#fff;">
+                                    <button type="button" id="payChildrenPlus" aria-label="Increase children"
+                                        style="width:36px;height:36px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-size:18px;font-weight:700;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">+</button>
+                                </div>
+                            </div>
                         </div>
                         <p class="lp-guest-note" id="partyHint"></p>
-                        <p class="lp-guest-note" style="color:#0369a1;font-weight:600;margin-top:4px;">
-                            <i class="bi bi-info-circle"></i> <span id="childFreePolicyText">{{ \App\Support\BookingRules::childFreePolicyText() }}</span>
-                        </p>
+                        <div id="extraGuestRuleBanner" hidden
+                            style="margin:8px 0 4px;padding:10px 13px;border-radius:11px;border:1px solid #bae6fd;background:#f0f9ff;color:#0c4a6e;font-size:12.5px;line-height:1.45;">
+                            <i class="bi bi-people-fill" style="color:#0284c7;margin-right:5px;"></i>
+                            <span id="extraGuestRuleBannerText"></span>
+                        </div>
+
+                        @include('partials.guest-manifest-fields')
 
                         @if(isset($activeDiscounts) && $activeDiscounts->isNotEmpty())
-                        <div id="bookDiscountBox" style="margin:14px 0;padding:14px 16px;border-radius:14px;border:1px solid #dbe4ee;background:#f8fafc;">
-                            <label for="bookDiscountSelect" style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">
-                                <span><i class="bi bi-tag-fill" style="color:#0284c7;margin-right:5px;"></i>Apply Discount (Optional)</span>
-                                <span id="bookDiscountStatusBadge" style="display:none;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;"></span>
-                            </label>
-                            <select name="discount_id" id="bookDiscountSelect" class="lp-date-select" style="width:100%;">
-                                <option value="">No discount</option>
-                                @foreach($activeDiscounts as $disc)
-                                    <option value="{{ $disc->id }}"
-                                            data-type="{{ $disc->type }}"
-                                            data-value="{{ (float) $disc->value }}"
-                                            data-min="{{ (float) $disc->min_amount }}"
-                                            data-applies-to="{{ $disc->applies_to }}"
-                                            data-requires-id="{{ $disc->requires_id ? '1' : '0' }}"
-                                            data-code="{{ $disc->code ?? '' }}"
-                                            data-desc="{{ $disc->description ?? '' }}"
-                                            data-label="{{ $disc->name }} ({{ $disc->formattedValue() }})"
-                                            @selected((string) old('discount_id') === (string) $disc->id)>
-                                        {{ $disc->name }} — {{ $disc->formattedValue() }}{{ $disc->code ? ' (Promo code required)' : '' }}{{ $disc->requires_id ? ' · Valid ID required' : '' }}
-                                    </option>
-                                @endforeach
-                            </select>
-                            <p id="bookDiscountDesc" style="display:none;margin:8px 0 0;font-size:12px;color:#475569;line-height:1.45;"></p>
-
-                            {{-- Promo code verification panel (only when selected discount has a promo code) --}}
-                            <div id="bookDiscountCodeWrap" hidden style="margin-top:10px;padding:12px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;">
-                                <label for="bookDiscountCodeInput" style="display:block;font-size:12px;font-weight:700;color:#334155;margin-bottom:5px;">
-                                    Promo Code <span style="color:#dc2626;">*</span>
+                            <div id="bookDiscountBox"
+                                style="margin:14px 0;padding:14px 16px;border-radius:14px;border:1px solid #dbe4ee;background:#f8fafc;">
+                                <label for="bookDiscountSelect"
+                                    style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">
+                                    <span><i class="bi bi-tag-fill" style="color:#0284c7;margin-right:5px;"></i>Apply Discount
+                                        (Optional)</span>
+                                    <span id="bookDiscountStatusBadge"
+                                        style="display:none;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;"></span>
                                 </label>
-                                <input type="text" name="discount_code" id="bookDiscountCodeInput"
-                                       value="{{ old('discount_code') }}"
-                                       placeholder="Enter promo code"
-                                       maxlength="40"
-                                       style="width:100%;padding:8px 11px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;text-transform:uppercase;font-weight:600;">
-                                <small id="bookDiscountCodeHint" style="display:block;margin-top:5px;font-size:11.5px;color:#64748b;">Enter the promo code to activate this discount.</small>
-                            </div>
+                                <select name="discount_id" id="bookDiscountSelect" class="lp-date-select" style="width:100%;">
+                                    <option value="">No discount</option>
+                                    @foreach($activeDiscounts as $disc)
+                                        <option value="{{ $disc->id }}" data-type="{{ $disc->type }}"
+                                            data-value="{{ (float) $disc->value }}" data-min="{{ (float) $disc->min_amount }}"
+                                            data-applies-to="{{ $disc->applies_to }}" data-scope="{{ $disc->effectiveScope() }}"
+                                            data-max-units="{{ $disc->maxUnitsPerId() }}"
+                                            data-max-cap="{{ (float) ($disc->max_discount_amount ?? 0) }}"
+                                            data-cottage-proportional="{{ $disc->cottage_proportional ? '1' : '0' }}"
+                                            data-requires-id="{{ $disc->requires_id ? '1' : '0' }}"
+                                            data-required-id-label="{{ $disc->requiredIdSummary() ?? '' }}"
+                                            data-code="{{ $disc->code ?? '' }}" data-desc="{{ $disc->description ?? '' }}"
+                                            data-label="{{ $disc->name }} ({{ $disc->formattedValue() }})" @selected((string) old('discount_id') === (string) $disc->id)>
+                                            {{ $disc->name }} —
+                                            {{ $disc->formattedValue() }}{{ $disc->code ? ' (Promo code required)' : '' }}{{ $disc->requires_id ? ' · ' . ($disc->requiredIdSummary() ?: 'Valid ID') . ' required' : '' }}
+                                        </option>
+                                    @endforeach
+                                </select>
+                                <p id="bookDiscountDesc"
+                                    style="display:none;margin:8px 0 0;font-size:12px;color:#475569;line-height:1.45;"></p>
 
-                            {{-- ID Verification & Proof Upload panel (for Senior Citizen, PWD, Student, Birthday, Corporate, etc.) --}}
-                            <div id="bookDiscountProofWrap" hidden style="margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid #bae6fd;background:#fff;">
-                                <div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#0369a1;margin-bottom:10px;">
-                                    <i class="bi bi-person-vcard-fill"></i>
-                                    <span>Valid ID Verification Required</span>
-                                </div>
-                                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:10px;">
-                                    <div>
-                                        <label for="bookDiscountHolderName" style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
-                                            ID Holder Full Name <span style="color:#dc2626;">*</span>
-                                        </label>
-                                        <input type="text" name="discount_holder_name" id="bookDiscountHolderName"
-                                               value="{{ old('discount_holder_name') }}"
-                                               placeholder="Full name printed on ID"
-                                               maxlength="120"
-                                               style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;">
-                                    </div>
-                                    <div>
-                                        <label for="bookDiscountIdNumber" style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
-                                            ID Number <span style="color:#dc2626;">*</span>
-                                        </label>
-                                        <input type="text" name="discount_id_number" id="bookDiscountIdNumber"
-                                               value="{{ old('discount_id_number') }}"
-                                               placeholder="ID number"
-                                               maxlength="80"
-                                               style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;">
-                                    </div>
-                                </div>
-                                <div>
-                                    <label for="bookDiscountProofImage" style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
-                                        Upload Valid ID Photo <span style="color:#dc2626;">*</span>
-                                        <span style="font-weight:400;color:#64748b;">(JPG, PNG, or WebP · max 5 MB)</span>
+                                {{-- Promo code verification panel (only when selected discount has a promo code) --}}
+                                <div id="bookDiscountCodeWrap" hidden
+                                    style="margin-top:10px;padding:12px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;">
+                                    <label for="bookDiscountCodeInput"
+                                        style="display:block;font-size:12px;font-weight:700;color:#334155;margin-bottom:5px;">
+                                        Promo Code <span class="req-star">*</span>
                                     </label>
-                                    <input type="file" name="discount_proof_image" id="bookDiscountProofImage"
-                                           accept="image/jpeg,image/png,image/webp"
-                                           style="width:100%;padding:7px 10px;border-radius:8px;border:1px dashed #94a3b8;background:#f8fafc;font-size:12.5px;">
-                                    <div id="bookDiscountProofPreview" hidden style="margin-top:8px;display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;border:1px solid #e2e8f0;background:#f8fafc;">
-                                        <img id="bookDiscountProofImg" src="" alt="ID proof preview" style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;">
-                                        <div style="flex:1;min-width:0;">
-                                            <div id="bookDiscountProofName" style="font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
-                                            <div style="font-size:11px;color:#059669;font-weight:600;"><i class="bi bi-check-circle-fill"></i> ID photo ready for verification</div>
-                                        </div>
-                                        <button type="button" id="bookDiscountProofClear" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:6px;padding:4px 8px;font-size:11.5px;font-weight:700;cursor:pointer;">Remove</button>
-                                    </div>
+                                    <input type="text" name="discount_code" id="bookDiscountCodeInput"
+                                        value="{{ old('discount_code') }}" placeholder="Enter promo code" maxlength="40"
+                                        style="width:100%;padding:8px 11px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;text-transform:uppercase;font-weight:600;">
+                                    <small id="bookDiscountCodeHint"
+                                        style="display:block;margin-top:5px;font-size:11.5px;color:#64748b;">Enter the promo
+                                        code to activate this discount.</small>
                                 </div>
-                                <small style="display:block;margin-top:7px;font-size:11px;color:#64748b;">
-                                    Complete all ID details above to apply the discount. Please also bring your original valid ID upon check-in.
-                                </small>
-                            </div>
 
-                            <div id="bookDiscountError" hidden role="alert" style="margin-top:8px;padding:8px 11px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600;"></div>
-                        </div>
+                                {{-- ID Verification & Proof Upload panel (for Senior Citizen, PWD, Student, Birthday,
+                                Corporate, etc.) --}}
+                                <div id="bookDiscountProofWrap" hidden
+                                    style="margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid #bae6fd;background:#fff;">
+                                    <div
+                                        style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;font-weight:700;color:#0369a1;margin-bottom:10px;">
+                                        <span><i class="bi bi-person-vcard-fill"></i> <span id="bookDiscountIdHeading">Valid
+                                                ID</span> Verification Required</span>
+                                        <span id="bookDiscountScopeBadge"
+                                            style="font-size:11px;font-weight:600;background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:999px;"></span>
+                                    </div>
+                                    <div id="bookDiscountEligibleWrap"
+                                        style="margin-bottom:10px;padding:9px 11px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">
+                                        <label for="bookDiscountEligibleGuests"
+                                            style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">
+                                            Number of Eligible Guests with Valid ID
+                                        </label>
+                                        <select name="eligible_discount_guests" id="bookDiscountEligibleGuests"
+                                            style="width:100%;max-width:220px;padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;background:#fff;">
+                                            <option value="1">1 eligible guest (1 ID)</option>
+                                        </select>
+                                        <small id="bookDiscountScopeHelp"
+                                            style="display:block;margin-top:4px;font-size:11px;color:#475569;"></small>
+                                    </div>
+                                    <div
+                                        style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:10px;">
+                                        <div>
+                                            <label for="bookDiscountHolderName"
+                                                style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
+                                                ID Holder Full Name <span class="req-star">*</span>
+                                            </label>
+                                            <input type="text" name="discount_holder_name" id="bookDiscountHolderName"
+                                                value="{{ old('discount_holder_name') }}" placeholder="Full name printed on ID"
+                                                maxlength="120"
+                                                style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;">
+                                        </div>
+                                        <div>
+                                            <label for="bookDiscountIdNumber"
+                                                style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
+                                                ID Number <span class="req-star">*</span>
+                                            </label>
+                                            <input type="text" name="discount_id_number" id="bookDiscountIdNumber"
+                                                value="{{ old('discount_id_number') }}" placeholder="ID number" maxlength="80"
+                                                style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;">
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label for="bookDiscountProofImage"
+                                            style="display:block;font-size:11.5px;font-weight:600;color:#334155;margin-bottom:4px;">
+                                            Upload <span id="bookDiscountIdUploadLabel">Valid ID</span> Photo <span
+                                                class="req-star">*</span>
+                                            <span style="font-weight:400;color:#64748b;">(JPG, PNG, or WebP · max 5 MB)</span>
+                                        </label>
+                                        <input type="file" name="discount_proof_image" id="bookDiscountProofImage"
+                                            accept="image/jpeg,image/png,image/webp"
+                                            style="width:100%;padding:7px 10px;border-radius:8px;border:1px dashed #94a3b8;background:#f8fafc;font-size:12.5px;">
+                                        <div id="bookDiscountProofPreview" hidden
+                                            style="margin-top:8px;display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;border:1px solid #e2e8f0;background:#f8fafc;">
+                                            <img id="bookDiscountProofImg"
+                                                src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+                                                alt="ID proof preview"
+                                                style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;">
+                                            <div style="flex:1;min-width:0;">
+                                                <div id="bookDiscountProofName"
+                                                    style="font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                                                </div>
+                                                <div style="font-size:11px;color:#059669;font-weight:600;"><i
+                                                        class="bi bi-check-circle-fill"></i> ID photo ready for verification
+                                                </div>
+                                            </div>
+                                            <button type="button" id="bookDiscountProofClear"
+                                                style="border:0;background:#fee2e2;color:#b91c1c;border-radius:6px;padding:4px 8px;font-size:11.5px;font-weight:700;cursor:pointer;">Remove</button>
+                                        </div>
+                                    </div>
+                                    <div id="bookDiscountExtraIdsWrap"
+                                        style="margin-top:10px;display:flex;flex-direction:column;gap:8px;"></div>
+                                    <div id="bookMixedClaimsSection"
+                                        style="margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1;">
+                                        <div
+                                            style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                                            <span style="font-size:11.5px;font-weight:700;color:#334155;">
+                                                Have another guest with a different discount? <span
+                                                    style="font-weight:500;color:#64748b;">(e.g., Senior + Student)</span>
+                                            </span>
+                                            <button type="button" id="bookAddMixedClaimBtn"
+                                                style="border:1px solid #0284c7;background:#f0f9ff;color:#0369a1;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:700;cursor:pointer;">
+                                                + Add Another Guest Discount
+                                            </button>
+                                        </div>
+                                        <div id="bookMixedClaimsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+                                    </div>
+                                    <small style="display:block;margin-top:7px;font-size:11px;color:#64748b;">
+                                        Complete all ID details above to apply the discount. Please also bring your original
+                                        valid ID upon check-in.
+                                    </small>
+                                    <small style="display:block;margin-top:4px;font-size:10.5px;color:#0369a1;line-height:1.4;">
+                                        <i class="bi bi-shield-lock-fill"></i>
+                                        {{ \App\Support\ResortPolicy::idPrivacyNotice() }}
+                                    </small>
+                                </div>
+
+                                <div id="bookDiscountError" hidden role="alert"
+                                    style="margin-top:8px;padding:8px 11px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600;">
+                                </div>
+                            </div>
                         @endif
 
                         @php
@@ -460,18 +574,11 @@
                                 <div id="reviewTaxableRow"><span>VATable sales</span><strong id="reviewTaxable">₱0.00</strong>
                                 </div>
                                 <div id="reviewVatRow"><span>{{ $bookingTax->tax_name ?: 'VAT' }}
-                                        ({{ $bookingTaxRateLabel }}% of VATable sales){{ $bookingTaxExclusive ? '' : ' · included' }}</span><strong
+                                        ({{ $bookingTaxRateLabel }}% of VATable
+                                        sales){{ $bookingTaxExclusive ? '' : ' · included' }}</span><strong
                                         id="reviewVat">₱0.00</strong></div>
                             @endif
                             <div class="lp-recap-grand"><span>Full total</span><strong id="reviewTotal">₱0.00</strong></div>
-                        </div>
-
-                        <div id="reviewDownBox" @if($reviewDownPct <= 0) hidden @endif style="margin:14px 0;padding:12px 14px;border-radius:12px;border:1.5px solid #bae6fd;background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%);color:#0c4a6e;font-size:13px;">
-                            <strong id="reviewDownTitle" style="display:flex;align-items:center;gap:6px;margin-bottom:4px;"><i class="bi bi-wallet2"></i> {{ $reviewDownPct }}% Downpayment Policy (Before You Pay)</strong>
-                            <p id="reviewDownNotice" style="margin:0;line-height:1.45;color:#0369a1;">{{ \App\Support\BookingRules::downPaymentPolicyNotice() }}</p>
-                            <p style="margin:6px 0 0;font-size:12.5px;font-weight:700;color:#0f172a;">
-                                <span id="reviewDownPctLabel">{{ $reviewDownPct }}% Downpayment</span>: <span id="reviewDownAmt">₱0.00</span> · Full Payment: <span id="reviewFullAmt">₱0.00</span>
-                            </p>
                         </div>
 
                         <h3 class="lp-guest-head"><label for="bookNote">Special Request</label></h3>
@@ -507,7 +614,8 @@
                         <button type="button" class="lp-btn lp-btn-outline" id="payBack"><i class="bi bi-arrow-left"></i>
                             Back</button>
                         @if($guestReady)
-                            <button type="submit" class="lp-btn lp-btn-sand lp-continue" id="bookNowBtn">Continue <i class="bi bi-arrow-right"></i></button>
+                            <button type="submit" class="lp-btn lp-btn-sand lp-continue" id="bookNowBtn">Continue <i
+                                    class="bi bi-arrow-right"></i></button>
                         @else
                             <button type="button" class="lp-btn lp-btn-sand lp-continue" id="loginToBook">Log in to
                                 book</button>
@@ -659,12 +767,14 @@
             function partyCaps(unit) {
                 const adults = Number(unit.adults || unit.occupancy || 1);
                 const children = Number(unit.children || 0);
+                const extraLabel = unit.extraRuleLabel ? (' · ' + unit.extraRuleLabel) : '';
                 if (unit.kind === 'cottage') {
                     const guests = Math.max(adults + children, Number(unit.occupancy || 0));
-                    return 'Up to ' + guests + (guests === 1 ? ' guest' : ' guests');
+                    return 'Up to ' + guests + (guests === 1 ? ' guest' : ' guests') + extraLabel;
                 }
                 return 'Up to ' + adults + (adults === 1 ? ' adult' : ' adults')
-                    + (children > 0 ? ' · ' + children + (children === 1 ? ' child' : ' children') : '');
+                    + (children > 0 ? ' · ' + children + (children === 1 ? ' child' : ' children') : '')
+                    + extraLabel;
             }
             function lockedUnit() {
                 if (!state.pinned || !state.unit) return null;
@@ -683,12 +793,13 @@
                 box.hidden = false;
                 $('pinnedName').textContent = unit.name;
                 $('pinnedMeta').textContent = unit.variant + ' ' + unit.type + ' · ' + partyCaps(unit).toLowerCase() + '. Choose your dates, then payment.';
+                const unitMaxTotal = Number(unit.totalOccupancy || unit.occupancy || 1);
                 Array.from(select.options).forEach((opt) => {
-                    const over = Number(opt.value) > unit.occupancy;
+                    const over = Number(opt.value) > unitMaxTotal;
                     opt.hidden = over;
                     opt.disabled = over;
                 });
-                if (Number(select.value) > unit.occupancy) select.value = String(unit.occupancy);
+                if (Number(select.value) > unitMaxTotal) select.value = String(unitMaxTotal);
                 $('checkStay').textContent = 'Continue';
             }
             function exclusiveClash(start, end) {
@@ -1036,7 +1147,7 @@
                 const needRooms = Math.max(1, Number(state.rooms || 1));
                 const perRoom = Math.max(1, Math.ceil(party / needRooms));
                 const fitScore = (unit) => {
-                    const cap = Number(unit.occupancy || 0);
+                    const cap = Number(unit.totalOccupancy || unit.occupancy || 0);
                     const spareWhole = cap - party;
                     const spareSplit = cap - perRoom;
                     if (needRooms > 1) {
@@ -1397,7 +1508,7 @@
                         renderRooms();
                         paintActivities();
                     })
-                    .catch(() => {})
+                    .catch(() => { })
                     .finally(() => { liveAvailBusy = false; });
             }
             setInterval(refreshLiveAvailability, 10000);
@@ -1432,17 +1543,6 @@
                 const childNode = $('childFreePolicyText');
                 if (childNode && policy.child_free_policy_text) childNode.textContent = policy.child_free_policy_text;
 
-                const revBox = $('reviewDownBox');
-                if (revBox) {
-                    revBox.hidden = pct <= 0;
-                    const t = $('reviewDownTitle');
-                    if (t) t.innerHTML = '<i class="bi bi-wallet2"></i> ' + pct + '% Downpayment Policy (Before You Pay)';
-                    const n = $('reviewDownNotice');
-                    if (n && policy.down_payment_notice) n.textContent = policy.down_payment_notice;
-                    const l = $('reviewDownPctLabel');
-                    if (l) l.textContent = pct + '% Downpayment';
-                }
-
                 document.querySelectorAll('.pay-fields').forEach((pf) => {
                     pf.dataset.downPercent = String(pct);
                     const dpCard = pf.querySelector('[data-dp-card]');
@@ -1453,6 +1553,8 @@
                     if (dpTitle && policy.down_payment_title) dpTitle.textContent = policy.down_payment_title + ' (' + pct + '%)';
                     const dpNotice = pf.querySelector('[data-dp-notice]');
                     if (dpNotice && policy.down_payment_notice) dpNotice.textContent = policy.down_payment_notice;
+                    const dpPctLabel = pf.querySelector('.js-dp-pct-label');
+                    if (dpPctLabel) dpPctLabel.textContent = pct + '% Downpayment';
                     const dpRules = pf.querySelector('[data-dp-rules]');
                     if (dpRules && Array.isArray(policy.down_payment_rules)) {
                         dpRules.innerHTML = '';
@@ -1526,7 +1628,43 @@
             function refreshActivityTotal() {
                 const total = $('payTotal');
                 if (!total) return;
-                const base = Number(total.dataset.base || 0);
+                const baseRaw = Number(total.dataset.base || 0);
+                const selectedUnits = (state.kind !== 'exclusive') ? pickedUnits() : [];
+                let extraGuestFee = 0;
+                if (selectedUnits.length > 0) {
+                    const aNow = Math.max(1, Number($('payAdults')?.value || 1));
+                    const cNow = Math.max(0, Number($('payChildren')?.value || 0));
+                    const stayMult = state.stay === 'hour' ? 1 : Math.max(1, (state.inn && state.out ? nightsBetween(state.inn, state.out) : 1));
+                    // Distribute adults and children across picked units matching BookingService::splitParty
+                    const splitA = selectedUnits.map(() => 1);
+                    const splitC = selectedUnits.map(() => 0);
+                    let remA = Math.max(0, aNow - selectedUnits.length);
+                    selectedUnits.forEach((u, idx) => {
+                        const extraMaxAge = (u.extraMaxAge !== null && u.extraMaxAge !== undefined && u.extraMaxAge !== '') ? Number(u.extraMaxAge) : null;
+                        const aCap = Math.max(1, Number(u.adults || u.occupancy || 1)) + (extraMaxAge === null ? Number(u.extraGuests || 0) : 0);
+                        const add = Math.min(remA, Math.max(0, aCap - 1));
+                        splitA[idx] += add;
+                        remA -= add;
+                    });
+                    let remC = cNow;
+                    selectedUnits.forEach((u, idx) => {
+                        const totCap = Number(u.totalOccupancy || (Number(u.adults || u.occupancy || 1) + Number(u.children || 0) + Number(u.extraGuests || 0)));
+                        const add = Math.min(remC, Math.max(0, totCap - splitA[idx]));
+                        splitC[idx] += add;
+                        remC -= add;
+                    });
+                    selectedUnits.forEach((u, idx) => {
+                        const fee = Number(u.extraFee || 0);
+                        const exAllow = Number(u.extraGuests || 0);
+                        if (fee > 0 && exAllow > 0) {
+                            const baseCap = Math.max(Number(u.occupancy || 1), Number(u.adults || 1) + Number(u.children || 0));
+                            const exUsed = Math.min(exAllow, Math.max(0, (splitA[idx] + splitC[idx]) - baseCap));
+                            extraGuestFee += exUsed * fee * stayMult;
+                        }
+                    });
+                    extraGuestFee = Math.round(extraGuestFee * 100) / 100;
+                }
+                const base = Math.round((baseRaw + extraGuestFee) * 100) / 100;
                 const locked = activitiesLocked();
                 if (locked) {
                     document.querySelectorAll('#activityPicks input[type="checkbox"]:checked').forEach((box) => {
@@ -1546,33 +1684,182 @@
                 const discSel = $('bookDiscountSelect');
                 const discOpt = discSel?.selectedOptions?.[0];
                 const discCheck = syncDiscountVerificationUI(discOpt);
+                const totalGuestsCount = Math.max(1, Number($('payAdults')?.value || 1) + Number($('payChildren')?.value || 0));
+
+                // Smart unit-type filtering: disable 'room' discounts when no room is picked, and 'cottage' discounts when no cottage is picked
+                if (discSel && selectedUnits.length > 0) {
+                    const hasRoom = selectedUnits.some((u) => u && (u.kind === 'room' || u.type === 'room'));
+                    const hasCottage = selectedUnits.some((u) => u && (u.kind === 'cottage' || u.type === 'cottage'));
+                    Array.from(discSel.options).forEach((opt) => {
+                        if (!opt.value) return;
+                        const app = opt.dataset.appliesTo || 'all';
+                        const incompat = (app === 'room' && !hasRoom) || (app === 'cottage' && !hasCottage);
+                        opt.disabled = incompat;
+                        opt.hidden = incompat;
+                    });
+                    if (discOpt && discOpt.disabled) {
+                        discSel.value = '';
+                    }
+                }
+                const activeDiscOpt = discSel?.selectedOptions?.[0];
+                const discScope = activeDiscOpt?.dataset.scope || (activeDiscOpt?.dataset.requiresId === '1' ? 'per_id_single_unit' : 'entire_booking');
+                const cottageProportional = activeDiscOpt?.dataset.cottageProportional === '1';
+                const isCottageOnlySelection = selectedUnits.length > 0 && selectedUnits.every((u) => u && (u.kind === 'cottage' || u.type === 'cottage'));
+                const effectiveDiscScope = (isCottageOnlySelection && cottageProportional) ? 'per_eligible_guest_share' : discScope;
+                const maxUnitsPerId = Math.max(1, parseInt(discOpt?.dataset.maxUnits || '1', 10) || 1);
+                const maxCap = parseFloat(discOpt?.dataset.maxCap || '0') || 0;
+                const eligSel = $('bookDiscountEligibleGuests');
+                const scopeBadge = $('bookDiscountScopeBadge');
+                const scopeHelp = $('bookDiscountScopeHelp');
+                const extraWrap = $('bookDiscountExtraIdsWrap');
+                let eligibleIdCount = 1;
+                if (discOpt && discOpt.value && discOpt.dataset.requiresId === '1' && eligSel) {
+                    const maxEligible = discScope === 'per_id_single_unit' && selectedUnits.length > 0
+                        ? Math.max(1, Math.min(totalGuestsCount, selectedUnits.length))
+                        : Math.max(1, totalGuestsCount);
+                    const prevVal = Math.max(1, Math.min(maxEligible, parseInt(eligSel.value || '1', 10) || 1));
+                    if (eligSel.options.length !== maxEligible) {
+                        eligSel.innerHTML = '';
+                        for (let k = 1; k <= maxEligible; k++) {
+                            const o = document.createElement('option');
+                            o.value = String(k);
+                            o.textContent = k === 1 ? '1 eligible guest (1 ID)' : (k + ' eligible guests (' + k + ' IDs)');
+                            eligSel.appendChild(o);
+                        }
+                    }
+                    eligSel.value = String(prevVal);
+                    eligibleIdCount = prevVal;
+                    if (scopeBadge) {
+                        scopeBadge.textContent = discScope === 'per_id_single_unit'
+                            ? '1 room per verified ID'
+                            : (discScope === 'per_eligible_guest_share' ? 'Proportional per eligible guest' : 'Entire booking');
+                    }
+                    if (scopeHelp) {
+                        if (discScope === 'per_id_single_unit') {
+                            const unitsCovered = selectedUnits.length > 0 ? Math.min(selectedUnits.length, eligibleIdCount * maxUnitsPerId) : 1;
+                            scopeHelp.textContent = selectedUnits.length > 1
+                                ? ('Covers ' + unitsCovered + ' of ' + selectedUnits.length + ' selected rooms/cottages (1 unit per verified ID).')
+                                : 'Applies to 1 room/cottage per verified Senior/PWD ID.';
+                        } else if (discScope === 'per_eligible_guest_share') {
+                            scopeHelp.textContent = 'Applies to ' + eligibleIdCount + ' of ' + totalGuestsCount + ' guest(s) proportionally.';
+                        } else {
+                            scopeHelp.textContent = 'Applies to the entire eligible booking after ID approval.';
+                        }
+                    }
+                    if (extraWrap) {
+                        const needExtra = Math.max(0, eligibleIdCount - 1);
+                        while (extraWrap.children.length > needExtra) {
+                            extraWrap.lastElementChild.remove();
+                        }
+                        for (let idx = extraWrap.children.length; idx < needExtra; idx++) {
+                            const card = document.createElement('div');
+                            card.style.cssText = 'padding:10px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;';
+                            card.innerHTML =
+                                '<div style="font-size:11.5px;font-weight:700;color:#0369a1;margin-bottom:6px;">Additional Valid ID #' + (idx + 2) + '</div>' +
+                                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px;">' +
+                                '<input type="text" name="discount_extra_holders[]" placeholder="ID Holder #' + (idx + 2) + ' Full Name" maxlength="120" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
+                                '<input type="text" name="discount_extra_id_numbers[]" placeholder="ID Number #' + (idx + 2) + '" maxlength="80" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
+                                '</div>' +
+                                '<input type="file" name="discount_extra_proof_images[]" accept="image/jpeg,image/png,image/webp" required style="width:100%;padding:6px 8px;border-radius:8px;border:1px dashed #94a3b8;background:#fff;font-size:12px;">';
+                            extraWrap.appendChild(card);
+                        }
+                    }
+                } else if (extraWrap) {
+                    extraWrap.innerHTML = '';
+                }
+
+                let discScopeNote = '';
                 if (discOpt && discOpt.value && discCheck.ready) {
                     const minAmt = parseFloat(discOpt.dataset.min || '0') || 0;
                     const val = parseFloat(discOpt.dataset.value || '0') || 0;
                     const appliesTo = discOpt.dataset.appliesTo || 'all';
                     let eligibleSub = grossSubtotal;
+                    const mult = (typeof state !== 'undefined' && state.stay === 'hour')
+                        ? Math.max(1, Number(hoursChosen() || 1))
+                        : Math.max(1, (state.inn && state.out ? nightsBetween(state.inn, state.out) : 1));
+
                     if (appliesTo === 'activity') {
                         eligibleSub = Math.round(extra * 100) / 100;
-                    } else if ((appliesTo === 'room' || appliesTo === 'cottage') && typeof state !== 'undefined' && Array.isArray(state.picked) && state.picked.length > 0 && !state.exclusive) {
-                        const mult = state.stay === 'hour' ? Math.max(1, Number(state.hours || 1)) : Math.max(1, Number(nightsCount() || 1));
-                        const matchRate = state.picked
-                            .filter((u) => u && u.type === appliesTo)
-                            .reduce((sum, u) => sum + Number(state.stay === 'hour' ? (u.hour_price || 0) : (u.price || 0)), 0);
-                        eligibleSub = Math.round(matchRate * mult * 100) / 100;
+                    } else if (selectedUnits.length > 0) {
+                        const matchingUnits = selectedUnits.filter((u) => u && (appliesTo === 'all' || u.kind === appliesTo || u.type === appliesTo));
+                        const unitTotals = matchingUnits.map((u) => Math.round(Number(state.stay === 'hour' ? (u.hour || u.hour_price || 0) : (u.night || u.price || 0)) * mult * 100) / 100);
+                        if (effectiveDiscScope === 'per_id_single_unit') {
+                            const maxDiscUnits = Math.min(unitTotals.length, eligibleIdCount * maxUnitsPerId);
+                            const coveredSum = unitTotals.slice(0, maxDiscUnits).reduce((s, v) => s + v, 0);
+                            eligibleSub = Math.round(coveredSum * 100) / 100;
+                            if (unitTotals.length > 1) {
+                                discScopeNote = ' (' + maxDiscUnits + ' of ' + unitTotals.length + ' units)';
+                            }
+                        } else if (appliesTo === 'room' || appliesTo === 'cottage') {
+                            eligibleSub = Math.round(unitTotals.reduce((s, v) => s + v, 0) * 100) / 100;
+                            if (appliesTo === 'cottage') {
+                                discScopeNote = ' (Cottages only)';
+                            }
+                        }
                     }
-                    if (eligibleSub > 0 && eligibleSub >= minAmt) {
+
+                    if (effectiveDiscScope === 'per_eligible_guest_share' && eligibleSub > 0) {
+                        const ratio = Math.min(1, eligibleIdCount / Math.max(1, totalGuestsCount));
+                        eligibleSub = Math.round(eligibleSub * ratio * 100) / 100;
+                        if (totalGuestsCount > 1) {
+                            discScopeNote = ' (' + eligibleIdCount + ' of ' + totalGuestsCount + ' guests)';
+                        }
+                    }
+
+                    if (eligibleSub > 0 && grossSubtotal >= minAmt) {
                         discountAmt = discOpt.dataset.type === 'fixed'
                             ? Math.min(eligibleSub, val)
                             : Math.round(eligibleSub * (Math.min(100, val) / 100) * 100) / 100;
+                        if (maxCap > 0) {
+                            const capTotal = discScope === 'per_id_single_unit' ? (maxCap * eligibleIdCount) : maxCap;
+                            discountAmt = Math.min(discountAmt, capTotal);
+                        }
                     }
                 }
+                const isPendingIdDiscount = Boolean(discOpt && discOpt.value && discOpt.dataset.requiresId === '1');
                 const discRow = $('reviewDiscountRow');
                 if (discRow) {
                     discRow.hidden = discountAmt <= 0;
-                    if ($('reviewDiscountLabel')) $('reviewDiscountLabel').textContent = discOpt?.dataset.label ? ('Discount (' + discOpt.dataset.label + ')') : 'Discount';
-                    if ($('reviewDiscount')) $('reviewDiscount').textContent = '-' + peso(discountAmt);
+                    if ($('reviewDiscountLabel')) {
+                        const baseLbl = discOpt?.dataset.label ? ('Discount (' + discOpt.dataset.label + ')') : 'Discount';
+                        $('reviewDiscountLabel').textContent = isPendingIdDiscount
+                            ? (baseLbl + discScopeNote + ' · Applied after ID approval')
+                            : (baseLbl + discScopeNote);
+                    }
+                    if ($('reviewDiscount')) {
+                        $('reviewDiscount').textContent = isPendingIdDiscount
+                            ? ('Est. -' + peso(discountAmt) + ' after approval')
+                            : ('-' + peso(discountAmt));
+                    }
                 }
-                const subtotal = Math.max(0, Math.round((grossSubtotal - discountAmt) * 100) / 100);
+                const appliedDiscountNow = isPendingIdDiscount ? 0 : discountAmt;
+                const subtotal = Math.max(0, Math.round((grossSubtotal - appliedDiscountNow) * 100) / 100);
+
+                // Lock payment plan to 50% Downpayment when an ID-required discount is selected
+                const pfWrap = document.querySelector('#lpBookForm .pay-fields');
+                if (pfWrap) {
+                    const dpPctNow = Number(pfWrap.dataset.downPercent || 0);
+                    const downRadio = pfWrap.querySelector('input[name="payment_plan"][value="down"]');
+                    const fullRadio = pfWrap.querySelector('input[name="payment_plan"][value="full"]');
+                    const fullChoice = pfWrap.querySelector('[data-dp-full-choice]') || fullRadio?.closest('.pay-choice');
+                    const lockNotice = pfWrap.querySelector('[data-dp-id-lock-notice]');
+                    const lockToDown = isPendingIdDiscount && dpPctNow > 0;
+                    if (fullRadio) {
+                        fullRadio.disabled = lockToDown;
+                        if (lockToDown && downRadio && !downRadio.disabled) {
+                            downRadio.checked = true;
+                            fullRadio.checked = false;
+                            downRadio.closest('.pay-choice')?.classList.add('is-on');
+                            fullChoice?.classList.remove('is-on');
+                        }
+                    }
+                    if (fullChoice) {
+                        fullChoice.style.opacity = lockToDown ? '0.5' : '';
+                        fullChoice.style.pointerEvents = lockToDown ? 'none' : '';
+                        fullChoice.title = lockToDown ? 'Unavailable while discount ID is pending verification' : '';
+                    }
+                    if (lockNotice) lockNotice.hidden = !lockToDown;
+                }
                 let grandTotal = subtotal;
                 if (BOOKING_TAX.active && BOOKING_TAX.rate > 0) {
                     let taxable = subtotal;
@@ -1592,18 +1879,11 @@
                 }
                 $('reviewTotal').textContent = peso(grandTotal);
                 total.textContent = peso(grandTotal);
-                const downPctVal = Number(BOOKING_DOWN_PCT || 0);
-                if ($('reviewDownAmt') && downPctVal > 0) {
-                    $('reviewDownAmt').textContent = peso(Math.round(grandTotal * downPctVal) / 100);
-                }
-                if ($('reviewFullAmt')) {
-                    $('reviewFullAmt').textContent = peso(grandTotal);
-                }
                 document.querySelectorAll('#activityPicks .lp-act-card').forEach(paintActCard);
                 paintPickBar();
                 if (typeof refreshPayQuote === 'function') refreshPayQuote($('lpBookForm'));
             }
-                        function syncDiscountVerificationUI(discOpt) {
+            function syncDiscountVerificationUI(discOpt) {
                 const codeWrap = $('bookDiscountCodeWrap');
                 const proofWrap = $('bookDiscountProofWrap');
                 const descEl = $('bookDiscountDesc');
@@ -1627,7 +1907,12 @@
 
                 const reqCode = (discOpt.dataset.code || '').trim().toUpperCase();
                 const reqId = discOpt.dataset.requiresId === '1';
+                const reqIdLabel = (discOpt.dataset.requiredIdLabel || '').trim() || 'Valid ID';
                 const desc = (discOpt.dataset.desc || '').trim();
+                const idHeadingEl = $('bookDiscountIdHeading');
+                const idUploadEl = $('bookDiscountIdUploadLabel');
+                if (idHeadingEl) idHeadingEl.textContent = reqIdLabel;
+                if (idUploadEl) idUploadEl.textContent = reqIdLabel;
 
                 if (descEl) {
                     descEl.textContent = desc;
@@ -1683,6 +1968,44 @@
                 return { ready: !error, error };
             }
 
+            $('bookDiscountEligibleGuests')?.addEventListener('change', refreshActivityTotal);
+            $('bookAddMixedClaimBtn')?.addEventListener('click', () => {
+                const list = $('bookMixedClaimsList');
+                const discSel = $('bookDiscountSelect');
+                if (!list || !discSel) return;
+                const totalGuests = Math.max(1, Number($('payAdults')?.value || 1) + Number($('payChildren')?.value || 0));
+                const currentElig = Math.max(1, parseInt($('bookDiscountEligibleGuests')?.value || '1', 10) || 1);
+                if (currentElig + list.children.length >= totalGuests) {
+                    alert('You cannot add more discount IDs than the total number of guests (' + totalGuests + ').');
+                    return;
+                }
+                const idOpts = Array.from(discSel.options)
+                    .filter((o) => o.value && o.dataset.requiresId === '1')
+                    .map((o) => '<option value="' + o.value + '" data-type="' + (o.dataset.type || 'percent') + '" data-value="' + (o.dataset.value || '0') + '">' + o.textContent.trim() + '</option>')
+                    .join('');
+                if (!idOpts) return;
+                const row = document.createElement('div');
+                row.className = 'js-mixed-claim-row';
+                row.style.cssText = 'padding:10px;border-radius:10px;border:1px solid #bae6fd;background:#f8fafc;';
+                row.innerHTML =
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
+                    '<strong style="font-size:11.5px;color:#0369a1;">Additional Guest Discount Claim</strong>' +
+                    '<button type="button" class="js-remove-mixed-claim" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;">Remove</button>' +
+                    '</div>' +
+                    '<select name="discount_claim_ids[]" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;margin-bottom:7px;background:#fff;">' + idOpts + '</select>' +
+                    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:7px;">' +
+                    '<input type="text" name="discount_claim_holders[]" placeholder="ID Holder Full Name" maxlength="120" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
+                    '<input type="text" name="discount_claim_numbers[]" placeholder="Valid ID Number" maxlength="80" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
+                    '</div>' +
+                    '<input type="file" name="discount_claim_proofs[]" accept="image/jpeg,image/png,image/webp" required style="width:100%;padding:6px 8px;border-radius:8px;border:1px dashed #94a3b8;background:#fff;font-size:12px;">';
+                row.querySelector('.js-remove-mixed-claim')?.addEventListener('click', () => {
+                    row.remove();
+                    refreshActivityTotal();
+                });
+                row.querySelector('select')?.addEventListener('change', refreshActivityTotal);
+                list.appendChild(row);
+                refreshActivityTotal();
+            });
             $('bookDiscountSelect')?.addEventListener('change', () => {
                 if ($('bookDiscountError')) $('bookDiscountError').hidden = true;
                 refreshActivityTotal();
@@ -1843,21 +2166,52 @@
             if (presetActivity) state.pendingActs = [[presetActivity, 0]];
             let CHECK_IN_LABEL = @json(\Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkInTime())->format('g:i A'));
             let CHECK_OUT_LABEL = @json(\Carbon\Carbon::createFromFormat('H:i', \App\Support\BookingRules::checkOutTime())->format('g:i A'));
-            function partyOptions(from, to) {
-                let html = '';
-                for (let n = from; n <= to; n++) html += '<option value="' + n + '">' + n + '</option>';
-                return html;
+            function syncPartySteppers() {
+                const aEl = $('payAdults');
+                const cEl = $('payChildren');
+                if (!aEl || !cEl) return;
+                const aMin = Number(aEl.min || 1);
+                const aMax = Number(aEl.max || aMin);
+                const aVal = Number(aEl.value || aMin);
+                const cMin = Number(cEl.min || 0);
+                const cMax = Number(cEl.max || 0);
+                const cVal = Number(cEl.value || 0);
+                const setBtn = (id, off) => {
+                    const b = $(id);
+                    if (!b) return;
+                    b.disabled = off;
+                    b.style.opacity = off ? '0.4' : '1';
+                    b.style.cursor = off ? 'not-allowed' : 'pointer';
+                };
+                setBtn('payAdultsMinus', aVal <= aMin);
+                setBtn('payAdultsPlus', aVal >= aMax);
+                setBtn('payChildrenMinus', cVal <= cMin);
+                setBtn('payChildrenPlus', cVal >= cMax);
             }
             function fillChildren(want) {
-                const adultCap = Number($('payAdults').dataset.cap || 1);
-                const childCap = Number($('payAdults').dataset.children || 0);
-                const room = Math.max(0, childCap + adultCap - Number($('payAdults').value || 1));
-                $('payChildren').innerHTML = partyOptions(0, room);
-                $('payChildren').value = String(Math.min(Math.max(0, Number(want) || 0), room));
+                const aEl = $('payAdults');
+                const cEl = $('payChildren');
+                const aMin = Number(aEl.min || 1);
+                const adultCap = Number(aEl.dataset.cap || 1);
+                const childCap = Number(aEl.dataset.children || 0);
+                const clampedAdults = Math.min(adultCap, Math.max(aMin, parseInt(aEl.value || String(aMin), 10) || aMin));
+                aEl.value = String(clampedAdults);
+                const room = Math.max(0, childCap + adultCap - clampedAdults);
+                cEl.min = '0';
+                cEl.max = String(room);
+                cEl.value = String(Math.min(Math.max(0, parseInt(want, 10) || 0), room));
+                syncPartySteppers();
             }
             function paintParty() {
-                const adults = Number($('payAdults').value || 1);
-                const children = Number($('payChildren').value || 0);
+                const aEl = $('payAdults');
+                const cEl = $('payChildren');
+                const aMin = Number(aEl.min || 1);
+                const aMax = Number(aEl.max || aMin);
+                const cMax = Number(cEl.max || 0);
+                const adults = Math.min(aMax, Math.max(aMin, parseInt(aEl.value || String(aMin), 10) || aMin));
+                const children = Math.min(cMax, Math.max(0, parseInt(cEl.value || '0', 10) || 0));
+                aEl.value = String(adults);
+                cEl.value = String(children);
                 const total = adults + children;
                 state.adults = adults;
                 state.children = children;
@@ -1869,21 +2223,72 @@
                     + ' (' + total + (total === 1 ? ' guest' : ' guests') + ').';
                 if (state.kind === 'exclusive') state.party = String(total);
                 else if ($('guestCount').querySelector('option[value="' + total + '"]')) $('guestCount').value = String(total);
+                const extraRuleBanner = $('extraGuestRuleBanner');
+                const extraRuleBannerText = $('extraGuestRuleBannerText');
+                if (extraRuleBanner && extraRuleBannerText) {
+                    const ruleUnits = state.kind === 'exclusive' ? [] : pickedUnits().filter((u) => Number(u.extraGuests || 0) > 0);
+                    if (ruleUnits.length > 0) {
+                        const baseTotalCap = ruleUnits.reduce((s, u) => s + Math.max(Number(u.occupancy || 1), Number(u.adults || 1) + Number(u.children || 0)), 0);
+                        const overBase = Math.max(0, total - baseTotalCap);
+                        const descriptions = ruleUnits.map((u) => '<strong>' + text(u.name) + '</strong>: ' + text(u.partyLabel || partyCaps(u)));
+                        const usedNote = overBase > 0
+                            ? ' <span style="display:inline-block;margin-left:4px;padding:1px 7px;border-radius:999px;background:#0284c7;color:#fff;font-weight:700;font-size:11px;">Using ' + overBase + ' extra ' + (overBase === 1 ? 'slot' : 'slots') + '</span>'
+                            : '';
+                        extraRuleBannerText.innerHTML = descriptions.join(' · ') + usedNote;
+                        extraRuleBanner.hidden = false;
+                        const ageRules = ruleUnits
+                            .filter((u) => u.extraMaxAge !== null && u.extraMaxAge !== undefined && u.extraMaxAge !== '')
+                            .map((u) => ({ name: u.name, maxAge: Number(u.extraMaxAge), extraSlots: Number(u.extraGuests || 0), baseCap: Math.max(Number(u.occupancy || 1), Number(u.adults || 1) + Number(u.children || 0)) }));
+                        window.__bookingExtraGuestContext = { total, adults, children, overBase, ageRules };
+                    } else {
+                        extraRuleBanner.hidden = true;
+                        window.__bookingExtraGuestContext = null;
+                    }
+                }
+                syncPartySteppers();
+                if (typeof refreshActivityTotal === 'function') refreshActivityTotal();
+                window.dispatchEvent(new CustomEvent('booking:party-changed'));
             }
             function fillParty(caps, least, guests) {
+                const aEl = $('payAdults');
                 const adultCap = Math.max(least, Number(caps.adults) || least);
                 const childCap = Math.max(0, Number(caps.children) || 0);
                 const wanted = Math.max(least, Number(guests) || least);
                 const adults = Math.min(adultCap, Math.max(least, state.adults > 0 ? state.adults : wanted));
-                $('payAdults').dataset.cap = String(adultCap);
-                $('payAdults').dataset.children = String(childCap);
-                $('payAdults').innerHTML = partyOptions(least, adultCap);
-                $('payAdults').value = String(adults);
+                aEl.dataset.cap = String(adultCap);
+                aEl.dataset.children = String(childCap);
+                aEl.min = String(least);
+                aEl.max = String(adultCap);
+                aEl.value = String(adults);
                 fillChildren(state.adults > 0 ? state.children : 0);
                 paintParty();
             }
             $('payAdults').addEventListener('change', () => { fillChildren($('payChildren').value); paintParty(); });
+            $('payAdults').addEventListener('input', () => { if ($('payAdults').value !== '') { fillChildren($('payChildren').value); paintParty(); } });
             $('payChildren').addEventListener('change', paintParty);
+            $('payChildren').addEventListener('input', () => { if ($('payChildren').value !== '') paintParty(); });
+            $('payAdultsMinus')?.addEventListener('click', () => {
+                const aEl = $('payAdults');
+                aEl.value = String(Math.max(Number(aEl.min || 1), (parseInt(aEl.value || '1', 10) || 1) - 1));
+                fillChildren($('payChildren').value);
+                paintParty();
+            });
+            $('payAdultsPlus')?.addEventListener('click', () => {
+                const aEl = $('payAdults');
+                aEl.value = String(Math.min(Number(aEl.max || 1), (parseInt(aEl.value || '1', 10) || 1) + 1));
+                fillChildren($('payChildren').value);
+                paintParty();
+            });
+            $('payChildrenMinus')?.addEventListener('click', () => {
+                const cEl = $('payChildren');
+                cEl.value = String(Math.max(0, (parseInt(cEl.value || '0', 10) || 0) - 1));
+                paintParty();
+            });
+            $('payChildrenPlus')?.addEventListener('click', () => {
+                const cEl = $('payChildren');
+                cEl.value = String(Math.min(Number(cEl.max || 0), (parseInt(cEl.value || '0', 10) || 0) + 1));
+                paintParty();
+            });
             function reviewRow(image, icon, title, lines, price, note, removeId, removeKind = 'unpick') {
                 return '<article class="lp-recap-item">'
                     + (image ? '<img src="' + text(image) + '" alt="">' : '<div class="lp-recap-ph"><i class="bi ' + icon + '"></i></div>')
@@ -1936,19 +2341,34 @@
                 $('reviewDates').textContent = stayDates();
                 paintReviewUnits(units, hours);
                 const acts = paintReviewActivities();
-                const base = units.reduce((sum, unit) => sum + Number(unit.total || 0), 0);
-                const label = (units.length === 1 ? (units[0].kind === 'cottage' ? 'Cottage' : 'Room') : 'Rooms and cottages') + ' (' + stayLength() + ')';
+                const stayMult = state.stay === 'hour'
+                    ? Math.max(1, Number(hours || 1))
+                    : Math.max(1, (state.inn && state.out ? nightsBetween(state.inn, state.out) : 1));
+                const combinedRate = Math.round(units.reduce((sum, unit) => sum + Number(state.stay === 'hour' ? (unit.hour || 0) : (unit.night || 0)), 0) * 100) / 100;
+                const base = Math.round(combinedRate * stayMult * 100) / 100;
+                const unitPrefix = units.length === 1
+                    ? (units[0].kind === 'cottage' ? 'Cottage' : 'Room')
+                    : (units.every((u) => u.kind === 'cottage') ? 'Cottages' : (units.every((u) => u.kind !== 'cottage') ? 'Rooms' : 'Rooms and cottages'));
+                const label = unitPrefix + ' (' + peso(combinedRate) + ' × ' + stayLength() + ')';
                 $('reviewBaseLabel').textContent = label;
                 $('payBaseLabel').textContent = label;
                 $('payTotal').dataset.base = String(base);
-                const caps = units.reduce((sum, unit) => ({
-                    adults: sum.adults + Math.max(1, Number(unit.adults || unit.occupancy || 1)),
-                    children: sum.children + Math.max(0, Number(unit.children || 0)),
-                }), { adults: 0, children: 0 });
+                const caps = units.reduce((sum, unit) => {
+                    const extraGuests = Math.max(0, Number(unit.extraGuests || 0));
+                    const hasAgeCap = unit.extraMaxAge !== null && unit.extraMaxAge !== undefined && unit.extraMaxAge !== '';
+                    const adultUnitCap = Math.max(1, Number(unit.adults || unit.occupancy || 1)) + (hasAgeCap ? 0 : extraGuests);
+                    const childUnitCap = Math.max(0, Number(unit.children || 0)) + (hasAgeCap ? extraGuests : 0);
+                    return {
+                        adults: sum.adults + adultUnitCap,
+                        children: sum.children + childUnitCap,
+                        extraGuests: sum.extraGuests + extraGuests,
+                    };
+                }, { adults: 0, children: 0, extraGuests: 0 });
                 fillParty(caps, units.length, $('guestCount').value);
+                const extraParts = units.filter((u) => u.extraRuleLabel).map((u) => u.name + ' (' + u.extraRuleLabel + ')');
                 $('partyHint').textContent = 'Your ' + (units.length === 1 ? 'choice fits' : 'choices fit') + ' up to ' + caps.adults + (caps.adults === 1 ? ' adult' : ' adults')
                     + (caps.children > 0 ? ' and ' + caps.children + (caps.children === 1 ? ' child' : ' children') : '')
-                    + '. Children can also use any free adult places.'
+                    + (extraParts.length > 0 ? ' — includes add-on: ' + extraParts.join(', ') + '.' : '. Children can also use any free adult places.')
                     + (units.length > 1 ? ' Each room or cottage needs at least one adult.' : '');
                 paintPayItems(units.map((unit) => [unit.name + ' · ' + stayLength(), peso(unit.total)])
                     .concat(acts.map((act) => [act.title + ' · ' + act.people + (act.people === 1 ? ' person' : ' people'), act.price > 0 ? peso(act.price * act.people) : 'Included'])));
@@ -1994,10 +2414,10 @@
                     peso(quote.total), quote.nights + (quote.nights === 1 ? ' night' : ' nights'), '');
                 refreshActivityTotal();
                 paintReviewActivities();
-                const label = 'Full resort (' + quote.nights + (quote.nights === 1 ? ' night' : ' nights') + ')';
+                const label = 'Full resort (' + peso(EXCLUSIVE_NIGHT) + ' × ' + quote.nights + (quote.nights === 1 ? ' night' : ' nights') + ')';
                 $('reviewBaseLabel').textContent = label;
                 $('payBaseLabel').textContent = label;
-                $('payTotal').dataset.base = String(quote.total);
+                $('payTotal').dataset.base = String(Math.round(EXCLUSIVE_NIGHT * quote.nights * 100) / 100);
                 state.adults = 0;
                 fillParty({ adults: VISITOR_CAP, children: 0 }, 1, guests);
                 $('partyHint').textContent = 'Up to ' + VISITOR_CAP + ' guests, the resort’s daily visitor cap.';
@@ -2018,8 +2438,19 @@
                     }
                 }
                 if (document.body.dataset.signedIn !== '1') { openLoginModal(null, bookingReturn('pay')); return; }
+                const bookFormEl = $('lpBookForm');
+                if (bookFormEl) {
+                    if (state.kind === 'exclusive') {
+                        bookFormEl.dataset.bookingCategory = 'exclusive';
+                    } else {
+                        const pickedObjs = state.picked.map((id) => UNITS.find((u) => String(u.id) === String(id))).filter(Boolean);
+                        const allCottages = pickedObjs.length > 0 && pickedObjs.every((u) => u.kind === 'cottage');
+                        bookFormEl.dataset.bookingCategory = allCottages ? 'cottage' : 'room';
+                    }
+                }
                 show(4, 'pay');
-                if (typeof showPayPanels === 'function') showPayPanels($('lpBookForm'));
+                if (typeof showPayPanels === 'function') showPayPanels(bookFormEl);
+                document.querySelector('[data-panel="4"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
             $('pickContinue').addEventListener('click', openReview);
             $('reviewContinue').addEventListener('click', openPayment);
@@ -2243,7 +2674,7 @@
                 state.kindPicked = true;
                 state.party = @json((string) old('guests_count'));
             @endif
-        if (state.inn) state.cursor = new Date(parse(state.inn).getFullYear(), parse(state.inn).getMonth(), 1);
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                if (state.inn) state.cursor = new Date(parse(state.inn).getFullYear(), parse(state.inn).getMonth(), 1);
             paint();
             paintModes();
             if (resortOnArrival && !DONE) {

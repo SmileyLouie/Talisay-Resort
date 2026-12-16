@@ -260,14 +260,14 @@ class WalletPaymentAndActivityTest extends TestCase
         $payment = $booking->payment;
 
         $response->assertRedirect(route('tourist.bookings.receipt', $booking));
-        $this->assertSame(Booking::STATUS_PAID, $booking->status);
+        $this->assertSame(Booking::STATUS_PENDING, $booking->status);
         $this->assertSame('card', $payment->gateway);
-        $this->assertSame('success', $payment->status);
+        $this->assertSame('pending', $payment->status);
         $this->assertSame('9876', $payment->card_last_four);
         $this->assertStringStartsWith('CRD-', (string) $payment->transaction_id);
         $this->assertSame('LOUIE JAY CALACAT', $payment->metadata['card_settlement']['admin_card_name']);
         $this->assertSame('4532 0198 7654 3210', $payment->metadata['card_settlement']['admin_card_number']);
-        $this->assertTrue((bool) $payment->metadata['card_settlement']['auto_settled']);
+        $this->assertFalse((bool) $payment->metadata['card_settlement']['auto_settled']);
     }
 
     public function test_qr_app_launcher_route_renders_gcash_and_gotyme_deep_links(): void

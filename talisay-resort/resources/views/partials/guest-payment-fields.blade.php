@@ -18,6 +18,11 @@
     $gotyme = $byCode->get('gotyme');
     $methodCodes = $paymentMethods->pluck('code')->all();
     $downPercent = \App\Support\BookingRules::downPaymentEnabled() ? \App\Support\BookingRules::downPaymentPercent() : 0;
+    $downPercentRoom = \App\Support\BookingRules::downPaymentEnabled('room') ? \App\Support\BookingRules::downPaymentPercentFor('room') : 0;
+    $downPercentCottage = \App\Support\BookingRules::downPaymentEnabled('cottage') ? \App\Support\BookingRules::downPaymentPercentFor('cottage') : 0;
+    $downPercentExclusive = \App\Support\BookingRules::downPaymentEnabled('exclusive') ? \App\Support\BookingRules::downPaymentPercentFor('exclusive') : 0;
+    $allowCustomDp = \App\Support\BookingRules::downPaymentAllowCustom();
+    $midChipPct = ($downPercent > 0 && $downPercent < 90) ? (int) round(($downPercent + 100) / 2) : 75;
     $pickedMethod = old('payment_method');
     $onlineOpen = in_array($pickedMethod, ['card', 'gcash', 'gotyme'], true);
     $cardAccount = $card ? \App\Models\PaymentMethod::details($card) : ['name' => $cardName, 'number' => $cardNumber, 'instructions' => ''];
@@ -28,7 +33,13 @@
 
 <input type="hidden" name="card_last_four" value="{{ old('card_last_four') }}">
 
-<div class="pay-fields" data-guest-proof="1" data-down-percent="{{ $downPercent }}" data-gateway-ready="0"
+<div class="pay-fields" data-guest-proof="1"
+    data-down-percent="{{ $downPercent }}"
+    data-down-percent-room="{{ $downPercentRoom }}"
+    data-down-percent-cottage="{{ $downPercentCottage }}"
+    data-down-percent-exclusive="{{ $downPercentExclusive }}"
+    data-down-allow-custom="{{ $allowCustomDp ? '1' : '0' }}"
+    data-gateway-ready="0"
     data-proof-later="0" data-scannable-base="{{ $scannableBase }}" data-card-number="{{ $cardNumber }}"
     data-card-name="{{ $cardName }}" data-gcash-number="{{ $gcashNumber }}" data-gcash-name="{{ $gcashName }}"
     data-gotyme-number="{{ $gotymeNumber }}" data-gotyme-name="{{ $gotymeName }}">
@@ -43,11 +54,15 @@
                 <p data-dp-notice style="margin:0;font-size:0.78rem;line-height:1.45;color:#0369a1;">
                     {{ \App\Support\BookingRules::downPaymentPolicyNotice() }}
                 </p>
-                <ul data-dp-rules style="margin:0.45rem 0 0;padding-left:1.1rem;font-size:0.74rem;line-height:1.45;color:#075985;">
+                <ul data-dp-rules
+                    style="margin:0.45rem 0 0;padding-left:1.1rem;font-size:0.74rem;line-height:1.45;color:#075985;">
                     @foreach(\App\Support\BookingRules::downPaymentPolicyRules() as $dpRule)
                         <li>{{ $dpRule }}</li>
                     @endforeach
                 </ul>
+                <p style="margin:0.55rem 0 0;padding-top:0.45rem;border-top:1px solid rgba(2,132,199,0.2);font-size:0.79rem;font-weight:700;color:#0f172a;">
+                    <span class="js-dp-pct-label">{{ $downPercent }}% Downpayment</span>: <span class="js-dp-down-amt">₱0.00</span> · Full Payment: <span class="js-dp-full-amt">₱0.00</span>
+                </p>
             </div>
         </div>
     </div>
@@ -62,13 +77,61 @@
                         style="display:block;font-weight:500;opacity:.8;">Pay {{ $downPercent }}% now · Pay Later at
                         resort</small></span>
             </label>
-            <label class="pay-choice {{ $downPercent <= 0 ? 'is-on' : '' }}">
-                <input type="radio" name="payment_plan" value="full" @checked($downPercent <= 0) onchange="refreshPayQuote(this.form)">
+            <label class="pay-choice {{ $downPercent <= 0 ? 'is-on' : '' }}" data-dp-full-choice>
+                <input type="radio" name="payment_plan" value="full" @checked($downPercent <= 0)
+                    onchange="refreshPayQuote(this.form)">
                 <span><strong>Full Payment (100%)</strong> <small style="display:block;font-weight:500;opacity:.8;">Pay
                         Now · Fully Paid</small></span>
             </label>
         </div>
-            <div><span>Pay later (balance at resort)</span><strong class="js-pay-balance">₱0.00</strong></div>
+        <div data-dp-id-lock-notice hidden
+            style="margin-top:0.65rem;padding:0.65rem 0.85rem;border-radius:0.65rem;border:1px solid #fde68a;background:#fffbeb;color:#92400e;font-size:0.78rem;line-height:1.45;">
+            <i class="bi bi-info-circle-fill" style="margin-right:4px;"></i>
+            <strong>50% Downpayment required while ID is pending verification:</strong> Full online payment is temporarily unavailable for ID-based discounts. Once the resort approves your ID, the discount will be deducted directly from your remaining balance at check-in.
+        </div>
+        <div data-custom-dp-wrap
+            style="margin-top:0.75rem;padding:0.75rem 0.9rem;border-radius:0.75rem;border:1px solid #cbd5e1;background:#f8fafc;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.4rem;margin-bottom:0.45rem;">
+                <label style="font-size:0.8rem;font-weight:700;color:#0f172a;margin:0;">
+                    Custom Amount to Pay Now (₱)
+                </label>
+                <span class="js-custom-dp-range" style="font-size:0.72rem;font-weight:600;color:#0369a1;">
+                    Min {{ $downPercent }}% · You may pay more
+                </span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;">
+                <div style="position:relative;flex:1 1 160px;min-width:150px;">
+                    <span style="position:absolute;left:11px;top:50%;transform:translateY(-50%);font-weight:700;color:#64748b;font-size:0.88rem;pointer-events:none;">₱</span>
+                    <input type="number" name="custom_downpayment_amount" class="js-custom-dp-input"
+                        step="0.01" min="0" inputmode="decimal"
+                        value="{{ old('custom_downpayment_amount') }}"
+                        placeholder="Enter amount (min {{ $downPercent }}%)"
+                        oninput="onCustomDownpaymentInput(this)"
+                        style="width:100%;padding:0.52rem 0.75rem 0.52rem 1.7rem;border-radius:0.65rem;border:1.5px solid #cbd5e1;background:#fff;font-size:0.9rem;font-weight:700;color:#0f172a;">
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:0.35rem;">
+                    <button type="button" class="js-dp-chip" data-dp-chip="min" onclick="pickCustomDownpaymentChip(this, 'min')"
+                        style="border:1px solid #bae6fd;background:#e0f2fe;color:#0369a1;border-radius:999px;padding:0.32rem 0.65rem;font-size:0.72rem;font-weight:700;cursor:pointer;">
+                        Min {{ $downPercent }}%
+                    </button>
+                    <button type="button" class="js-dp-chip" data-dp-chip="mid" data-mid-pct="{{ $midChipPct }}" onclick="pickCustomDownpaymentChip(this, 'mid')"
+                        style="border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:0.32rem 0.65rem;font-size:0.72rem;font-weight:700;cursor:pointer;">
+                        {{ $midChipPct }}%
+                    </button>
+                    <button type="button" class="js-dp-chip" data-dp-chip="full" onclick="pickCustomDownpaymentChip(this, 'full')"
+                        style="border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:0.32rem 0.65rem;font-size:0.72rem;font-weight:700;cursor:pointer;">
+                        Full 100%
+                    </button>
+                </div>
+            </div>
+            <p class="js-custom-dp-err" hidden role="alert"
+                style="margin:0.45rem 0 0;font-size:0.76rem;font-weight:700;color:#be123c;"></p>
+        </div>
+        <div class="pay-quote lp-pay-quote" style="margin-top:0.65rem;">
+            <div><span>Pay now</span><strong class="js-pay-now">₱0.00</strong></div>
+        </div>
+        <div class="pay-plan-summary" style="margin-top:0.65rem;padding-top:0.55rem;border-top:1px solid #f1f5f9;display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;color:#334155;">
+            <span>Pay later (balance at resort)</span><strong class="js-pay-balance" style="color:#0f172a;">₱0.00</strong>
         </div>
     </div>
 
@@ -193,7 +256,7 @@
         <label>
             <span>Card number <span class="req-star" aria-hidden="true">*</span></span>
             <input type="text" name="card_number_ui" inputmode="numeric" autocomplete="cc-number"
-                placeholder="Card number" maxlength="23" aria-label="Card number">
+                placeholder="4532 •••• •••• ••••" maxlength="23" aria-label="Card number">
         </label>
         <div class="pay-card-row">
             <label>
@@ -270,7 +333,7 @@
             <label>
                 <span>Transaction reference number <span class="req-star js-proof-star"
                         aria-hidden="true">*</span></span>
-                <input type="text" name="reference_number" maxlength="40" autocomplete="off"
+                <input type="number" name="reference_number" maxlength="40" autocomplete="off"
                     placeholder="Transaction reference number">
             </label>
             <label>
@@ -331,7 +394,22 @@
         return kind === 'ewallet' || kind === 'bank' || kind === 'online';
     }
     function payDownPercent(form) {
-        return parseInt(form.querySelector('.pay-fields')?.dataset.downPercent || '0', 10) || 0;
+        const root = form.querySelector('.pay-fields');
+        if (!root) return 0;
+        const cat = (form.dataset.bookingCategory || '').toLowerCase();
+        if (cat === 'cottage' && root.dataset.downPercentCottage !== undefined) {
+            return parseInt(root.dataset.downPercentCottage || '0', 10) || 0;
+        }
+        if (cat === 'exclusive' && root.dataset.downPercentExclusive !== undefined) {
+            return parseInt(root.dataset.downPercentExclusive || '0', 10) || 0;
+        }
+        if (cat === 'room' && root.dataset.downPercentRoom !== undefined) {
+            return parseInt(root.dataset.downPercentRoom || '0', 10) || 0;
+        }
+        return parseInt(root.dataset.downPercent || '0', 10) || 0;
+    }
+    function payAllowCustomDown(form) {
+        return form.querySelector('.pay-fields')?.dataset.downAllowCustom !== '0';
     }
     function payAllowsDown(form) {
         return payDownPercent(form) > 0 && payKind(form) !== 'cash';
@@ -340,8 +418,74 @@
         const total = readStayTotal(form);
         const plan = form.querySelector('input[name="payment_plan"]:checked')?.value || 'full';
         const online = payAllowsDown(form);
-        const due = online && plan === 'down' ? Math.round(total * payDownPercent(form)) / 100 : total;
-        return { total, due, balance: Math.round((total - due) * 100) / 100, plan: due < total ? 'down' : 'full' };
+        const pct = payDownPercent(form);
+        const allowCustom = payAllowCustomDown(form);
+        const minDue = (online && pct > 0) ? Math.round(total * pct) / 100 : total;
+        const customInput = form.querySelector('.js-custom-dp-input');
+        const idLocked = Boolean(form.querySelector('[data-dp-id-lock-notice]') && !form.querySelector('[data-dp-id-lock-notice]').hidden);
+        const maxAllowed = (idLocked && total > 0) ? Math.max(minDue, Math.round(total * 80) / 100) : total;
+
+        let due = (online && plan === 'down') ? minDue : total;
+        let invalidMin = false;
+        let invalidMax = false;
+        if (online && plan === 'down' && allowCustom && customInput && customInput.value.trim() !== '') {
+            const parsed = Math.round(parseFloat(customInput.value) * 100) / 100;
+            if (Number.isFinite(parsed)) {
+                if (total > 0 && parsed < minDue - 0.005) {
+                    invalidMin = true;
+                    due = parsed;
+                } else if (total > 0 && parsed > maxAllowed + 0.005) {
+                    invalidMax = true;
+                    due = maxAllowed;
+                } else {
+                    due = Math.min(maxAllowed, parsed);
+                }
+            }
+        }
+        const safeDue = Math.max(0, Math.min(total, due));
+        const balance = Math.max(0, Math.round((total - safeDue) * 100) / 100);
+        return {
+            total,
+            due: invalidMin ? due : safeDue,
+            minDue,
+            maxAllowed,
+            balance: invalidMin ? Math.max(0, Math.round((total - minDue) * 100) / 100) : balance,
+            plan: (safeDue < total - 0.005 && online && plan === 'down') ? 'down' : 'full',
+            invalidMin,
+            invalidMax,
+            idLocked,
+        };
+    }
+    function onCustomDownpaymentInput(inputEl) {
+        const form = inputEl?.closest('form');
+        if (!form) return;
+        inputEl.dataset.userEdited = '1';
+        refreshPayQuote(form);
+    }
+    function pickCustomDownpaymentChip(btnEl, mode) {
+        const form = btnEl?.closest('form');
+        if (!form) return;
+        const quote = payDue(form);
+        const customInput = form.querySelector('.js-custom-dp-input');
+        const downRadio = form.querySelector('input[name="payment_plan"][value="down"]');
+        const fullRadio = form.querySelector('input[name="payment_plan"][value="full"]');
+        if (mode === 'full' && fullRadio && !fullRadio.disabled) {
+            fullRadio.checked = true;
+            if (customInput) { customInput.value = ''; delete customInput.dataset.userEdited; }
+            refreshPayQuote(form);
+            return;
+        }
+        if (downRadio && !downRadio.disabled) downRadio.checked = true;
+        if (customInput && quote.total > 0) {
+            const dpPct = payDownPercent(form);
+            const midPct = (dpPct > 0 && dpPct < 90) ? Math.round((dpPct + 100) / 2) : 75;
+            const target = (mode === 'mid' || mode === '75')
+                ? Math.min(quote.maxAllowed, Math.max(quote.minDue, Math.round(quote.total * midPct) / 100))
+                : (mode === 'full' ? quote.maxAllowed : quote.minDue);
+            customInput.value = target.toFixed(2);
+            customInput.dataset.userEdited = '1';
+        }
+        refreshPayQuote(form);
     }
     function markPayChoice(input) {
         const group = input?.closest('.lp-pay-plan-grid, .grid');
@@ -485,6 +629,8 @@
     }
     function paymentReady(form) {
         if (!termsOk(form)) return false;
+        const qCheck = payDue(form);
+        if (qCheck.invalidMin || qCheck.invalidMax) return false;
         if (form.dataset.proofRequired === '1') return referenceOk(form) && receiptOk(form);
         const kind = payKind(form);
         if (kind === 'card' || selectedPayMethod(form) === 'card') {
@@ -496,6 +642,13 @@
         return kind === 'cash';
     }
     function proofMessage(form) {
+        const qMsg = payDue(form);
+        if (qMsg.invalidMin) {
+            return 'Downpayment cannot be less than the ' + payDownPercent(form) + '% minimum (' + peso(qMsg.minDue) + ').';
+        }
+        if (qMsg.invalidMax) {
+            return 'Maximum upfront payment allowed right now is ' + peso(qMsg.maxAllowed) + '.';
+        }
         const method = selectedPayMethod(form);
         if (onlineGroupOn(form) && !method) return 'Under Online payment, choose Card, GCash, or GoTyme.';
         if (!method) return 'Choose an online payment method.';
@@ -578,6 +731,61 @@
             node.textContent = Number(quote.due || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         });
         form.querySelectorAll('.js-pay-balance').forEach((node) => { node.textContent = peso(quote.balance); });
+        const dpPct = payDownPercent(form);
+        const allowCustom = payAllowCustomDown(form);
+        const dpAmt = dpPct > 0 ? Math.round(quote.total * dpPct) / 100 : 0;
+        form.querySelectorAll('.js-dp-down-amt').forEach((node) => { node.textContent = peso(dpAmt); });
+        form.querySelectorAll('.js-dp-full-amt').forEach((node) => { node.textContent = peso(quote.total); });
+        form.querySelectorAll('.js-dp-pct-label').forEach((node) => { node.textContent = dpPct + '% Downpayment'; });
+        const dpRadioTitle = form.querySelector('[data-dp-radio-title]');
+        const dpRadioSub = form.querySelector('[data-dp-radio-sub]');
+        if (dpRadioTitle && dpPct > 0) dpRadioTitle.textContent = dpPct + '% Downpayment';
+        if (dpRadioSub && dpPct > 0) dpRadioSub.textContent = 'Pay ' + dpPct + '% now · Pay Later at resort';
+        const minChip = form.querySelector('[data-dp-chip="min"]');
+        const midChip = form.querySelector('[data-dp-chip="mid"]');
+        if (minChip && dpPct > 0) minChip.textContent = 'Min ' + dpPct + '%';
+        if (midChip && dpPct > 0) {
+            const midPct = dpPct < 90 ? Math.round((dpPct + 100) / 2) : 75;
+            midChip.dataset.midPct = String(midPct);
+            midChip.textContent = midPct + '%';
+            midChip.hidden = dpPct >= 90;
+        }
+
+        // Sync adaptive custom downpayment box visibility, min/max, and inline error
+        const planVal = form.querySelector('input[name="payment_plan"]:checked')?.value || 'full';
+        const customWrap = form.querySelector('[data-custom-dp-wrap]');
+        const customInput = form.querySelector('.js-custom-dp-input');
+        const customRange = form.querySelector('.js-custom-dp-range');
+        const customErr = form.querySelector('.js-custom-dp-err');
+        const showCustom = allowCustom && dpPct > 0 && planVal === 'down' && quote.total > 0;
+        if (customWrap) customWrap.hidden = !showCustom;
+        if (customInput) {
+            customInput.disabled = !showCustom;
+            if (showCustom) {
+                customInput.min = quote.minDue.toFixed(2);
+                customInput.max = quote.maxAllowed.toFixed(2);
+                if (!customInput.dataset.userEdited || customInput.value.trim() === '') {
+                    customInput.placeholder = quote.minDue.toFixed(2) + ' (min ' + dpPct + '%)';
+                }
+                customInput.style.borderColor = (quote.invalidMin || quote.invalidMax) ? '#e11d48' : '#cbd5e1';
+            }
+        }
+        if (customRange && showCustom) {
+            customRange.textContent = 'Min ' + peso(quote.minDue) + ' (' + dpPct + '%) · Up to ' + peso(quote.maxAllowed);
+        }
+        if (customErr) {
+            if (showCustom && quote.invalidMin) {
+                customErr.textContent = 'Cannot send less than the ' + dpPct + '% minimum downpayment (' + peso(quote.minDue) + ').';
+                customErr.hidden = false;
+            } else if (showCustom && quote.invalidMax) {
+                customErr.textContent = 'Amount cannot exceed ' + peso(quote.maxAllowed) + (quote.idLocked ? ' while discount ID is pending approval.' : '.');
+                customErr.hidden = false;
+            } else {
+                customErr.hidden = true;
+            }
+        }
+        const fullChip = form.querySelector('[data-dp-chip="full"]');
+        if (fullChip) fullChip.hidden = Boolean(quote.idLocked);
         form.querySelectorAll('input[name="payment_plan"]:checked').forEach(markPayChoice);
         if (payNeedsProof(form)) renderGcashQr(form);
         syncPaySubmit(form);

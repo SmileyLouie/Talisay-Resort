@@ -558,7 +558,10 @@
             }
         }
     </style>
-    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=122">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=108">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=111">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=112">
+    <link rel="stylesheet" href="{{ asset('css/admin-portal.css') }}?v=114">
 </head>
 @php
     $cbUser = auth()->user();
@@ -660,8 +663,8 @@
                 @if($authUser->isAdmin())
                     @php
                         $fmSection = request()->routeIs('maintenance.section') ? request()->route('section') : null;
-                        if ($fmSection === 'discounts') {
-                            $fmSection = 'vat';
+                        if (in_array($fmSection, ['policies', 'terms', 'downpayment'], true)) {
+                            $fmSection = null;
                         }
                         if (request()->routeIs('maintenance.housekeeping')) {
                             $fmSection = 'housekeeping';
@@ -687,7 +690,8 @@
                             __('Bookings') => [
                                 'exclusive' => [__('Exclusive booking'), 'bi-gem', route('maintenance.section', 'exclusive')],
                                 'payments' => [__('Payments'), 'bi-wallet2', route('maintenance.section', 'payments')],
-                                'vat' => [__('VAT / Tax & Discounts'), 'bi-percent', route('maintenance.section', 'vat')],
+                                'discounts' => [__('Discounts'), 'bi-tag', route('maintenance.section', 'discounts')],
+                                'vat' => [__('VAT / Tax'), 'bi-percent', route('maintenance.section', 'vat')],
                             ],
                             __('Media') => [
                                 'tour' => [__('360° Virtual Tour'), 'bi-badge-vr', route('tour.manage')],
@@ -695,7 +699,6 @@
                             ],
                             __('Accounts') => [
                                 'accounts' => [__('User accounts'), 'bi-people', route('maintenance.section', 'accounts')],
-                                'roles' => [__('Staff Roles'), 'bi-person-badge', route('maintenance.section', 'roles')],
                             ],
                         ];
                     @endphp
@@ -720,14 +723,18 @@
                             @endforeach
                         </div>
                     </div>
-
                 @endif
 
                 @if($authUser->isAdmin() || $authUser->hasModuleAccess('bookings'))
                     <a href="{{ route('bookings.index') }}"
-                        class="sidebar-link {{ request()->routeIs('bookings.*') ? 'active' : '' }}">
+                        class="sidebar-link {{ request()->routeIs('bookings.*') && !request()->routeIs('bookings.checkins') ? 'active' : '' }}">
                         <i class="bi bi-calendar-check me-3"></i>
                         <span class="sidebar-text">{{ __('Bookings') }}</span>
+                    </a>
+                    <a href="{{ route('bookings.checkins') }}"
+                        class="sidebar-link {{ request()->routeIs('bookings.checkins') ? 'active' : '' }}">
+                        <i class="bi bi-door-open me-3"></i>
+                        <span class="sidebar-text">{{ __('Check-In & Out') }}</span>
                     </a>
                 @endif
 
@@ -736,6 +743,20 @@
                         class="sidebar-link {{ request()->routeIs('payments.*') ? 'active' : '' }}">
                         <i class="bi bi-credit-card me-3"></i>
                         <span class="sidebar-text">{{ __('Payments') }}</span>
+                    </a>
+                    @php
+                        $pendingRefundsBadge = \App\Models\RefundRequest::ready()
+                            ? \App\Models\RefundRequest::where('status', \App\Models\RefundRequest::STATUS_PENDING)->count()
+                            : 0;
+                    @endphp
+                    <a href="{{ route('refunds.index') }}"
+                        class="sidebar-link {{ request()->routeIs('refunds.*') ? 'active' : '' }}">
+                        <i class="bi bi-arrow-counterclockwise me-3"></i>
+                        <span class="sidebar-text">{{ __('Refunds') }}</span>
+                        @if($pendingRefundsBadge > 0)
+                            <span class="ms-auto badge rounded-pill"
+                                style="background:#f59e0b;color:#fff;font-size:10px;">{{ $pendingRefundsBadge }}</span>
+                        @endif
                     </a>
                 @endif
 
@@ -754,6 +775,17 @@
                         <span class="sidebar-text">{{ __('Reviews & Feedback') }}</span>
                     </a>
                 @endif
+
+                <a href="{{ route('admin.notifications.index') }}"
+                    class="sidebar-link {{ request()->routeIs('admin.notifications.*') ? 'active' : '' }}">
+                    <i class="bi bi-bell me-3"></i>
+                    <span class="sidebar-text">{{ __('Notifications') }}</span>
+                    @php $sidebarUnreadNotifs = $authUser->unreadNotificationCount(); @endphp
+                    @if($sidebarUnreadNotifs > 0)
+                        <span
+                            class="ms-auto bg-rose-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full sidebar-text">{{ $sidebarUnreadNotifs > 99 ? '99+' : $sidebarUnreadNotifs }}</span>
+                    @endif
+                </a>
 
                 {{-- OPERATIONS SECTION --}}
                 @php
@@ -824,19 +856,25 @@
                         <i class="bi bi-people me-3"></i>
                         <span class="sidebar-text">{{ __('Staff Role Management') }}</span>
                     </a>
+
                     @php
                         $utilityTabs = \App\Http\Controllers\WebControllers::UTILITY_TABS;
                         $utTab = null;
                         if (request()->routeIs('utilities.index')) {
                             $utTab = in_array(request('tab'), $utilityTabs, true) ? request('tab') : 'resort';
+                        } elseif (request()->routeIs('maintenance.section') && in_array(request()->route('section'), ['policies', 'terms'], true)) {
+                            $utTab = request()->route('section');
                         }
                         $utItems = [
-                            'resort' => [__('Resort profile'), 'bi-building'],
-                            'property' => [__('Booking rules'), 'bi-calendar-check'],
-                            'downpayment' => [__('Downpayment policy'), 'bi-wallet2'],
-                            'hours' => [__('Hours & capacity'), 'bi-sun'],
-                            'arrivals' => [__('Arrivals'), 'bi-box-arrow-in-right'],
-                            'holds' => [__('Holds & selling'), 'bi-hourglass'],
+                            'resort' => [__('Resort profile'), 'bi-building', route('utilities.index', ['tab' => 'resort'])],
+                            'property' => [__('Booking rules'), 'bi-calendar-check', route('utilities.index', ['tab' => 'property'])],
+                            'downpayment' => [__('Downpayment policy'), 'bi-wallet2', route('utilities.index', ['tab' => 'downpayment'])],
+                            'policies' => [__('Cancellation & Refund Policy'), 'bi-arrow-counterclockwise', route('maintenance.section', 'policies')],
+                            'resort_policies' => [__('Stay, House & Privacy Policies'), 'bi-shield-check', route('utilities.index', ['tab' => 'resort_policies'])],
+                            'terms' => [__('Terms & Conditions'), 'bi-file-text', route('maintenance.section', 'terms')],
+                            'hours' => [__('Hours & capacity'), 'bi-sun', route('utilities.index', ['tab' => 'hours'])],
+                            'arrivals' => [__('Arrivals'), 'bi-box-arrow-in-right', route('utilities.index', ['tab' => 'arrivals'])],
+                            'holds' => [__('Holds & selling'), 'bi-hourglass', route('utilities.index', ['tab' => 'holds'])],
                         ];
                     @endphp
                     <div class="sidebar-drop" x-data="{ utOpen: {{ $utTab ? 'true' : 'false' }} }">
@@ -849,8 +887,8 @@
                             <i class="bi bi-chevron-down sidebar-drop-caret sidebar-text" :class="{ 'is-open': utOpen }"></i>
                         </button>
                         <div class="sidebar-drop-menu" id="utSidebarMenu" x-show="utOpen" x-cloak>
-                            @foreach($utItems as $utKey => [$utLabel, $utIcon])
-                                <a href="{{ route('utilities.index', ['tab' => $utKey]) }}" class="sidebar-sublink {{ $utTab === $utKey ? 'active' : '' }}">
+                            @foreach($utItems as $utKey => [$utLabel, $utIcon, $utUrl])
+                                <a href="{{ $utUrl }}" class="sidebar-sublink {{ $utTab === $utKey ? 'active' : '' }}">
                                     <i class="bi {{ $utIcon }}"></i>
                                     <span>{{ $utLabel }}</span>
                                 </a>
@@ -889,14 +927,20 @@
                         class="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200 transition">
                         <i class="bi bi-list text-xl" aria-hidden="true"></i>
                     </button>
-                    @if(auth()->user()->isAdmin() || auth()->user()->hasPermission('bookings', 'view'))
-                        <form method="GET" action="{{ route('bookings.index') }}" class="admin-top-search hidden lg:flex">
-                            <i class="bi bi-search" aria-hidden="true"></i>
-                            <input type="search" name="search"
-                                value="{{ request()->routeIs('bookings.*') ? request('search') : '' }}"
-                                placeholder="{{ __('Search booking reference or guest name') }}"
-                                aria-label="{{ __('Search reservations, guests, or rooms') }}">
-                        </form>
+                    @if(auth()->user()->isAdmin() || auth()->user()->isStaff())
+                        <div class="admin-top-search-wrap">
+                            <form id="adminGlobalSearchForm" method="GET" action="{{ route('bookings.index') }}"
+                                data-search-endpoint="{{ route('admin.global-search') }}"
+                                class="admin-top-search flex" autocomplete="off">
+                                <i class="bi bi-search" aria-hidden="true"></i>
+                                <input id="adminGlobalSearchInput" type="search" name="search"
+                                    value="{{ request()->routeIs('bookings.*') ? request('search') : '' }}"
+                                    placeholder="{{ __('Search bookings, guests, payments, rooms...') }}"
+                                    aria-label="{{ __('Search bookings, guests, payments, or rooms') }}">
+                                <span class="ags-kbd">Ctrl K</span>
+                            </form>
+                            <div id="adminGlobalSearchDropdown" class="admin-top-search-dropdown" hidden role="listbox" aria-label="{{ __('Instant search results') }}"></div>
+                        </div>
                     @endif
                     <div class="admin-crumb hidden sm:flex items-center gap-2 text-xs font-semibold text-slate-400">
                         <span class="text-slate-800 font-bold">Talisay Smart Tourism</span>
@@ -929,13 +973,14 @@
                     @php
                         $bellNotifs = auth()->user()->customNotifications()->latest()->take(10)->get()->map(fn($n) => $n->toBellItem(auth()->user()))->values();
                     @endphp
-                    <div class="relative" x-data="notifBell({
-                                                                                    unread: {{ auth()->user()->unreadNotificationCount() }},
-                                                                                    latestId: {{ (int) ($bellNotifs->first()['id'] ?? 0) }},
-                                                                                    items: {{ Js::from($bellNotifs) }},
-                                                                                    unreadClass: 'notif-item-unread',
-                                                                                    pulseUrl: {{ Js::from(route('notifications.pulse')) }},
-                                                                                })">
+                    <div class="relative"
+                        x-data="notifBell({
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                unread: {{ auth()->user()->unreadNotificationCount() }},
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                latestId: {{ (int) ($bellNotifs->first()['id'] ?? 0) }},
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                items: {{ Js::from($bellNotifs) }},
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                unreadClass: 'notif-item-unread',
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                pulseUrl: {{ Js::from(route('notifications.pulse')) }},
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            })">
                         <button type="button" @click="notifOpen = !notifOpen" :aria-expanded="notifOpen ? 'true' : 'false'"
                             aria-controls="notificationsPanel" aria-label="Notifications"
                             class="w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 hover:text-sky-600 hover:bg-slate-100 transition relative">
@@ -988,6 +1033,13 @@
                                     <i class="bi bi-bell-slash text-3xl block mb-2 text-slate-300"></i>
                                     <p class="text-xs font-semibold mb-0">{{ __('No notifications yet') }}</p>
                                 </div>
+                            </div>
+                            <div class="p-2.5 bg-slate-50 border-t border-slate-200 text-center">
+                                <a href="{{ route('admin.notifications.index') }}"
+                                    class="inline-flex items-center justify-center gap-1.5 w-full py-1.5 rounded-xl text-xs font-bold text-sky-700 hover:bg-sky-50 transition text-decoration-none">
+                                    <i class="bi bi-list-ul"></i>
+                                    <span>{{ __('View all notifications') }}</span>
+                                </a>
                             </div>
                         </div>
                     </div>
@@ -1252,38 +1304,8 @@
         window.showAppToast = showAppToast;
 
         // Realtime (Pusher, private channels)
-        @if(auth()->check() && config('broadcasting.default') === 'pusher')
-            var pusher = new Pusher('{{ config('broadcasting.connections.pusher.key') }}', {
-                cluster: '{{ config('broadcasting.connections.pusher.options.cluster') }}',
-                wsHost: '{{ config('broadcasting.connections.pusher.options.host') }}',
-                wsPort: {{ config('broadcasting.connections.pusher.options.port') }},
-                wssPort: {{ config('broadcasting.connections.pusher.options.port') }},
-                forceTLS: {{ config('broadcasting.connections.pusher.options.scheme') === 'https' ? 'true' : 'false' }},
-                disableStats: true,
-                enabledTransports: ['ws', 'wss'],
-                authEndpoint: '/broadcasting/auth',
-                auth: {
-                    headers: {
-                        'X-CSRF-TOKEN': window.APP_CSRF_TOKEN,
-                        'Accept': 'application/json'
-                    }
-                }
-            });
-
-            @if(auth()->user()->isAdmin() || auth()->user()->isStaff())
-                var staffBookingChannel = pusher.subscribe('private-staff-bookings');
-                staffBookingChannel.bind('booking.created', function (data) {
-                    window.dispatchEvent(new CustomEvent('booking-created', { detail: data }));
-                    var who = (data && data.guest_name) ? data.guest_name : 'A guest';
-                    var unit = (data && data.unit_label) ? ' for ' + data.unit_label : '';
-                    var ref = (data && data.reference_no) ? ' (' + data.reference_no + ')' : '';
-                    showAppToast('New booking received', who + ' booked' + unit + ref + '.', 'info');
-                });
-                staffBookingChannel.bind('booking.updated', function (data) {
-                    window.dispatchEvent(new CustomEvent('booking-updated', { detail: data }));
-                    document.dispatchEvent(new CustomEvent('live-refresh-now'));
-                });
-
+        @if(auth()->check() && config('broadcasting.default') === 'pusher')         var pusher = new Pusher('{{ config('broadcasting.connections.pusher.key') }}', { cluster: '{{ config('broadcasting.connections.pusher.options.cluster') }}', wsHost: '{{ config('broadcasting.connections.pusher.options.host') }}', wsPort: {{ config('broadcasting.connections.pusher.options.port') }}, wssPort: {{ config('broadcasting.connections.pusher.options.port') }}, forceTLS: {{ config('broadcasting.connections.pusher.options.scheme') === 'https' ? 'true' : 'false' }}, disableStats: true, enabledTransports: ['ws', 'wss'], authEndpoint: '/broadcasting/auth', auth: { headers: { 'X-CSRF-TOKEN': window.APP_CSRF_TOKEN, 'Accept': 'application/json' } } });
+             @if(auth()->user()->isAdmin() || auth()->user()->isStaff())         var staffBookingChannel = pusher.subscribe('private-staff-bookings'); staffBookingChannel.bind('booking.created', function (data) { window.dispatchEvent(new CustomEvent('booking-created', { detail: data })); var who = (data && data.guest_name) ? data.guest_name : 'A guest'; var unit = (data && data.unit_label) ? ' for ' + data.unit_label : ''; var ref = (data && data.reference_no) ? ' (' + data.reference_no + ')' : ''; showAppToast('New booking received', who + ' booked' + unit + ref + '.', 'info'); }); staffBookingChannel.bind('booking.updated', function (data) { window.dispatchEvent(new CustomEvent('booking-updated', { detail: data })); document.dispatchEvent(new CustomEvent('live-refresh-now')); });
                 @if(auth()->user()->isAdmin() || auth()->user()->hasModuleAccess('payments'))
                     var adminPaymentChannel = pusher.subscribe('private-admin-payments');
                     adminPaymentChannel.bind('payment.received', function (data) {
@@ -1474,6 +1496,7 @@
     @include('partials.required-stars')
     @include('partials.auto-validate', ['who' => 'other'])
     @include('partials.live-refresh')
+    @include('partials.global-auto-search')
     @stack('scripts')
 </body>
 

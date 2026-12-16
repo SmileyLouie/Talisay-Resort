@@ -272,14 +272,15 @@ class XenditPaymentTest extends TestCase
         $this->sendReceipt($payment)->assertRedirect(route('tourist.payments.send', $payment))->assertSessionHas('success');
 
         $payment->refresh();
-        $this->assertSame('success', $payment->status);
+        $this->assertSame('pending', $payment->status);
+        $this->assertTrue((bool) ($payment->metadata['xendit']['awaiting_staff_approval'] ?? false));
         $this->assertSame('1234567890123', $payment->metadata['guest_proof']['reference']);
         $this->assertNotNull($payment->proof_path);
         $this->assertSame('py-1402feb0-bb79-47ae-9d1e-e69394d3949c', $payment->transaction_id);
         $this->assertSame('QRPH', $payment->metadata['xendit']['channel']);
         $this->assertSame(1000.0, (float) $payment->metadata['xendit']['paid_amount']);
-        $this->assertSame(Booking::STATUS_PAID, $payment->booking->status);
-        $this->assertSame(1, NotificationModel::where('user_id', $this->guest->id)->where('title', 'Payment Confirmed')->count(), 'A repeated webhook must not confirm twice.');
+        $this->assertSame(Booking::STATUS_PENDING, $payment->booking->status);
+        $this->assertSame(1, NotificationModel::where('user_id', $this->guest->id)->where('title', 'Payment Submitted')->count(), 'A repeated webhook must not submit twice.');
         Http::assertSent(fn (HttpRequest $request) => str_contains($request->url(), '/v3/payments/') && $request->hasHeader('api-version', '2024-11-11'));
     }
 
@@ -325,9 +326,9 @@ class XenditPaymentTest extends TestCase
         $this->sendReceipt($payment, '1234567890123', '999')->assertSessionHas('error');
         $this->assertSame('pending', $payment->fresh()->status);
 
-        $this->sendReceipt($payment)->assertSessionHas('success', "Payment successful. Booking {$payment->booking->reference_no} is confirmed.");
-        $this->assertSame('success', $payment->fresh()->status);
-        $this->actingAs($this->guest)->get(route('tourist.payments.send', $payment))->assertSee('Payment successful');
+        $this->sendReceipt($payment)->assertSessionHas('success', "Thank you. Your online payment and receipt for {$payment->booking->reference_no} were received and are waiting for Admin/Staff approval.");
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertTrue((bool) ($payment->fresh()->metadata['xendit']['awaiting_staff_approval'] ?? false));
     }
 
     public function test_wrong_amount_or_currency_is_held_for_staff(): void
@@ -392,7 +393,8 @@ class XenditPaymentTest extends TestCase
 
         $this->assertSame(Booking::STATUS_PENDING, $payment->booking->fresh()->status, 'Money Xendit received keeps the booking while the guest sends the receipt.');
         $this->sendReceipt($payment)->assertSessionHas('success');
-        $this->assertSame(Booking::STATUS_PAID, $payment->booking->fresh()->status);
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertTrue((bool) ($payment->fresh()->metadata['xendit']['awaiting_staff_approval'] ?? false));
     }
 
     public function test_keys_come_from_env_and_admin_can_test_the_connection(): void

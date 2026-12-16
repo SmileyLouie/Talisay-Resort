@@ -133,14 +133,19 @@ class PublicPagesController extends Controller
     public function terms()
     {
         $methods = \App\Models\PaymentMethod::catalog();
+        $paymentNames = $methods->pluck('name')->filter()->values()->all();
+        $receiptUpload = $methods->contains(fn ($method) => in_array($method->kind, ['ewallet', 'bank', 'online'], true));
 
         return view('public.terms', $this->shared('terms') + [
-            'paymentNames'      => $methods->pluck('name')->filter()->values()->all(),
-            'receiptUpload'     => $methods->contains(fn ($method) => in_array($method->kind, ['ewallet', 'bank', 'online'], true)),
+            'paymentNames'      => $paymentNames,
+            'receiptUpload'     => $receiptUpload,
             'bannerImage'       => '/images/hero-landing.jpg',
+            'bookingsRules'     => ResortPolicy::bookingsRules(),
+            'paymentsRules'     => ResortPolicy::paymentsRules($paymentNames, $receiptUpload),
             'cancellationRules' => ResortPolicy::cancellationRules(),
             'cancellationNote'  => ResortPolicy::cancellationNote(),
             'houseRules'        => ResortPolicy::houseRules(),
+            'privacyRules'      => ResortPolicy::privacyRules(),
             'extraTerms'        => ResortPolicy::extraTerms(),
             'downPercent'       => BookingRules::downPaymentEnabled() ? BookingRules::downPaymentPercent() : 0,
             'downPolicyTitle'   => BookingRules::downPaymentPolicyTitle(),
@@ -152,7 +157,16 @@ class PublicPagesController extends Controller
             'checkIn'           => BookingRules::display(BookingRules::checkInTime()),
             'checkOut'          => BookingRules::display(BookingRules::checkOutTime()),
             'updatedAt'         => \App\Models\SystemSetting::query()
-                ->whereIn('key', ['resort_policies', 'cancellation_policy_note', 'terms_extra', 'full_refund_hours', 'late_refund_hours', 'late_cancellation_refund_percent', 'same_day_cancellation_refund', 'down_payment_percent', 'down_payment_policy_title', 'down_payment_policy_notice', 'down_payment_balance_rule', 'down_payment_policy_rules'])
+                ->whereIn('key', [
+                    'terms_last_updated', 'terms_bookings_rules', 'terms_payments_rules',
+                    'terms_cancellation_rules', 'terms_privacy_rules', 'resort_policies',
+                    'cancellation_policy_note', 'terms_extra', 'full_refund_hours',
+                    'late_refund_hours', 'late_cancellation_refund_percent',
+                    'same_day_cancellation_refund', 'down_payment_required',
+                    'down_payment_percent', 'down_payment_policy_title',
+                    'down_payment_policy_notice', 'down_payment_balance_rule',
+                    'down_payment_policy_rules',
+                ])
                 ->max('updated_at'),
         ]);
     }
@@ -262,8 +276,14 @@ class PublicPagesController extends Controller
                 'deluxe' => $unit->isDeluxeVariant(),
                 'kind' => $unit->unit_type,
                 'occupancy' => (int) $unit->max_occupancy,
+                'totalOccupancy' => $unit->totalCapacityWithExtras(),
                 'adults' => $unit->adultLimit(),
                 'children' => $unit->childLimit(),
+                'extraGuests' => $unit->extraGuestLimit(),
+                'extraMaxAge' => $unit->extraGuestMaxAge(),
+                'extraFee' => $unit->extraGuestFee(),
+                'extraRuleLabel' => $unit->extraGuestRuleLabel(),
+                'partyLabel' => $unit->partyLabel(),
                 'beds' => $unit->bed_configuration ?: '',
                 'night' => (float) $unit->price_per_night,
                 'hour' => $unit->allowsHourly() ? $unit->hourlyRate() : null,
@@ -440,7 +460,9 @@ class PublicPagesController extends Controller
 
     private function unitList(string $type)
     {
+        $searchGuests = max(0, (int) request()->query('guests', 0));
         $units = AccommodationUnit::query()->where('unit_type', $type)
+            ->when($searchGuests > 0, fn ($q) => $q->whereRaw('(max_occupancy + COALESCE(extra_guests_allowed, 0)) >= ?', [$searchGuests]))
             ->orderByDesc('is_available')
             ->orderBy('sort_order')
             ->orderBy('unit_number')
@@ -452,8 +474,8 @@ class PublicPagesController extends Controller
             $occupiedToday = collect($ranges)->contains(fn ($r) => ($r['check_in'] ?? '') <= $today && $today < ($r['check_out'] ?? ''));
 
             return [$u->id => [
-                'status' => $u->effectiveStatus(),
-                'status_label' => $u->is_available ? ($occupiedToday ? 'Occupied Today' : 'Available') : $u->statusLabel(),
+                'status' => $u->effectiveStatus($today),
+                'status_label' => $u->is_available ? ($occupiedToday ? 'Unavailable' : 'Available') : $u->statusLabel($today),
                 'status_reason' => $u->status_reason,
                 'occupied_today' => $occupiedToday,
                 'next_available' => $u->nextAvailableDate(),

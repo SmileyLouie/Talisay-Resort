@@ -102,6 +102,7 @@ class StayBlockingTest extends TestCase
 
         $this->get(route('public.booking'))
             ->assertOk()
-            ->assertSee('const FULL_RESORT = [{"check_in":"2026-12-20","check_out":"2026-12-22"}];', false);
+            ->assertSee('const FULL_RESORT = [', false)
+            ->assertSee('"check_in":"2026-12-20","check_out":"2026-12-22"', false);
     }
 }

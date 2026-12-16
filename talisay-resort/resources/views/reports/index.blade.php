@@ -127,6 +127,8 @@
     <span class="unit-count rpt-date-hint">{{ $dateTypeLabel }}</span>
 </form>
 
+@include('reports.partials.guest-and-sales')
+
 <div class="unit-stats rpt-stats no-print" data-live-region="rpt-stats">
     <div>
         <span>{{ __('Revenue received') }}</span>

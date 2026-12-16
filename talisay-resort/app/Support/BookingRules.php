@@ -16,13 +16,52 @@ class BookingRules
         return max(0, min(100, (int) SystemSetting::get('down_payment_percent', 50)));
     }
 
+    /** Optional per-category percentage override ('room', 'cottage', 'exclusive'). */
+    public static function downPaymentPercentOverride(string $category): ?int
+    {
+        $key = match (strtolower(trim($category))) {
+            'room'      => 'down_payment_percent_room',
+            'cottage'   => 'down_payment_percent_cottage',
+            'exclusive' => 'down_payment_percent_exclusive',
+            default     => null,
+        };
+        if (! $key) {
+            return null;
+        }
+        $raw = SystemSetting::get($key, null);
+        if ($raw === null || trim((string) $raw) === '') {
+            return null;
+        }
+
+        return max(0, min(100, (int) $raw));
+    }
+
+    /** Active minimum downpayment percentage for a booking category (room, cottage, exclusive), falling back to default. */
+    public static function downPaymentPercentFor(?string $category = null): int
+    {
+        if ($category !== null && trim($category) !== '') {
+            $override = self::downPaymentPercentOverride($category);
+            if ($override !== null) {
+                return $override;
+            }
+        }
+
+        return self::downPaymentPercent();
+    }
+
+    /** Whether guests may type a custom amount above the minimum downpayment up to 100%. */
+    public static function downPaymentAllowCustom(): bool
+    {
+        return (string) SystemSetting::get('down_payment_allow_custom', '1') !== '0';
+    }
+
     /** Down payment is offered only for a percent strictly between 0 and 100. */
-    public static function downPaymentEnabled(): bool
+    public static function downPaymentEnabled(?string $category = null): bool
     {
         if ((string) SystemSetting::get('down_payment_required', '1') === '0') {
             return false;
         }
-        $percent = self::downPaymentPercent();
+        $percent = self::downPaymentPercentFor($category);
 
         return $percent > 0 && $percent < 100;
     }
@@ -101,9 +140,9 @@ class BookingRules
         return "Children aged {$age} years old and below are admitted free of charge.";
     }
 
-    public static function downPaymentDue(float $total, ?int $percent = null): float
+    public static function downPaymentDue(float $total, ?int $percent = null, ?string $category = null): float
     {
-        $percent ??= self::downPaymentPercent();
+        $percent ??= self::downPaymentPercentFor($category);
 
         return round($total * max(0, min(100, $percent)) / 100, 2);
     }

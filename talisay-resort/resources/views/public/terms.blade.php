@@ -30,33 +30,21 @@
 
             <h2 id="booking">1. Bookings</h2>
             <ul>
-                <li>You need a guest account to book. The details on your account must be true and belong to you.</li>
-                <li>A booking reserves a room or cottage for the dates or hours you choose. It is confirmed once the resort receives or approves your payment.</li>
-                <li>Overnight stays: check-in from {{ $checkIn }}, check-out by {{ $checkOut }}. Hourly stays must end by closing time, {{ $resortInfo['closes'] }}.</li>
-                <li>Keep the number of guests within the capacity shown for the room or cottage.</li>
-                @if($holdMinutes > 0)
-                    <li>An unpaid online booking holds its room or cottage for {{ $holdMinutes }} minutes. After that it may be released to other guests.</li>
-                @endif
-                @if($graceMinutes > 0)
-                    <li>If you have not arrived or paid {{ $graceMinutes }} minutes after your check-in time, the booking may be cancelled as a no-show.</li>
-                @endif
-                <li>An exclusive full-resort booking is a request. Management reviews it before the whole resort is reserved for you.</li>
+                @foreach(($bookingsRules ?? \App\Support\ResortPolicy::bookingsRules()) as $bRule)
+                    <li>{{ $bRule }}</li>
+                @endforeach
             </ul>
 
             <h2 id="payment">2. Payments &amp; Downpayment Policy</h2>
             <ul>
-                <li>Prices are in Philippine pesos (₱) and are shown before you confirm.</li>
-                @if($paymentNames !== [])
-                    <li>Accepted payment methods: {{ implode(', ', $paymentNames) }}.</li>
-                @endif
+                @foreach(($paymentsRules ?? \App\Support\ResortPolicy::paymentsRules($paymentNames ?? [], $receiptUpload ?? true)) as $pRule)
+                    <li>{{ $pRule }}</li>
+                @endforeach
                 @if($downPercent > 0)
                     <li><strong>{{ $downPolicyTitle ?? \App\Support\BookingRules::downPaymentPolicyTitle() }} ({{ $downPercent }}%):</strong> {{ $downPolicyNotice ?? \App\Support\BookingRules::downPaymentPolicyNotice() }}</li>
                     @foreach(($downPolicyRules ?? \App\Support\BookingRules::downPaymentPolicyRules()) as $dpRule)
                         <li>{{ $dpRule }}</li>
                     @endforeach
-                @endif
-                @if($receiptUpload)
-                    <li>For a receipt upload, the reference number and screenshot must match a real payment. The resort may reject a receipt it cannot verify.</li>
                 @endif
             </ul>
 
@@ -64,6 +52,9 @@
             <ul>
                 @foreach($cancellationRules as $rule)
                     <li>{{ $rule }}</li>
+                @endforeach
+                @foreach(\App\Support\ResortPolicy::refundPolicySummaryLines() as $rLine)
+                    <li>{{ $rLine }}</li>
                 @endforeach
                 <li>Refunds are returned by the resort through the method you paid with, or as agreed with the front desk.</li>
             </ul>
@@ -76,12 +67,17 @@
                 @foreach($houseRules as $rule)
                     <li>{{ $rule }}</li>
                 @endforeach
+                @foreach(\App\Support\ResortPolicy::stayAndPropertyPolicyLines() as $spLine)
+                    <li>{{ $spLine }}</li>
+                @endforeach
             </ul>
 
             <h2 id="privacy">5. Your information</h2>
             <ul>
-                <li>The resort uses your name, contact details, and booking history to manage your stay and to contact you about it.</li>
-                <li>Booking and payment records are kept for {{ $retentionMonths }} months. If you delete your account, past bookings and payments stay in the resort's records.</li>
+                @foreach(($privacyRules ?? \App\Support\ResortPolicy::privacyRules()) as $privRule)
+                    <li>{{ $privRule }}</li>
+                @endforeach
+                <li>{{ \App\Support\ResortPolicy::idPrivacyNotice() }}</li>
             </ul>
 
             @if($extraTerms !== '')

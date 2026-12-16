@@ -115,6 +115,7 @@ class LocalGcashController extends WebControllers
         return response()->json([
             'status' => $payer->status,
             'paid' => $payer->status === 'success',
+            'submitted' => $payer->status === 'success' || (! empty($meta['gcash_qr']['paid_at']) && ($meta['proof_status'] ?? '') === 'submitted'),
             'cancelled' => $payer->booking?->status === Booking::STATUS_CANCELLED,
             'booking_status' => $payer->booking?->status,
             'reference_no' => $payer->transaction_id,

@@ -26,28 +26,27 @@
             <div class="unit-stats dash-stats">
                 <div>
                     <span>{{ __('Arrivals') }}</span>
-                    <strong data-dash="arrivals">{{ $todayStats['arrivals'] }}</strong>
+                    <strong data-dash="arrivals">{{ $todayStats['to_arrive'] }}</strong>
                     <em><a href="{{ route('bookings.index', ['today' => 'arrivals']) }}"
-                            class="pay-link">{{ __(':in checked in · :left to arrive', ['in' => $todayStats['arrived'], 'left' => $todayStats['arrivals'] - $todayStats['arrived']]) }}</a></em>
+                            class="pay-link">{{ __(':left to arrive', ['left' => $todayStats['to_arrive']]) }}</a></em>
                 </div>
                 <div>
-                    <span>{{ __('Check out') }}</span>
-                    <strong data-dash="departures">{{ $todayStats['departures'] }}</strong>
-                    <em><a href="{{ route('bookings.index', ['today' => 'departures']) }}"
-                            class="pay-link">{{ __(':out checked out · :left to leave', ['out' => $todayStats['departed'], 'left' => $todayStats['departures'] - $todayStats['departed']]) }}</a></em>
+                    <span>{{ __('Check-outs') }}</span>
+                    <strong data-dash="departures">{{ $todayStats['to_checkout'] }}</strong>
+                    <em><a href="{{ route('bookings.checkins', ['tab' => 'due_out', 'scope' => 'today']) }}"
+                            class="pay-link">{{ __(':left to check out', ['left' => $todayStats['to_checkout']]) }}</a></em>
                 </div>
                 <div>
-                    <span>{{ __('Checked in') }}</span>
+                    <span>{{ __('Checked In') }}</span>
                     <strong data-dash="in-house">{{ $todayStats['in_house'] }}</strong>
-                    <em><a href="{{ route('bookings.index', ['status' => 'check_in']) }}"
-                            class="pay-link">{{ trans_choice(':count guest|:count guests', $todayStats['in_house_guests'], ['count' => $todayStats['in_house_guests']]) }}
-                            · {{ __('cap :cap a day', ['cap' => $resortCapacity]) }}</a></em>
+                    <em><a href="{{ route('bookings.checkins', ['tab' => 'checked_in', 'scope' => 'today']) }}"
+                            class="pay-link">{{ __(':count checked in', ['count' => $todayStats['in_house']]) }}</a></em>
                 </div>
                 <div>
-                    <span>{{ __('New bookings') }}</span>
+                    <span>{{ __('New Bookings') }}</span>
                     <strong data-dash="new-bookings">{{ $todayStats['new'] }}</strong>
                     <em><a href="{{ route('bookings.index', ['status' => 'pending']) }}"
-                            class="pay-link">{{ __(':count waiting for approval', ['count' => $pendingCount]) }}</a></em>
+                            class="pay-link">{{ __(':count pending approval', ['count' => $pendingCount]) }}</a></em>
                 </div>
             </div>
         </div>
@@ -94,9 +93,19 @@
                             @endphp
                             <tr class="booking-row {{ $payment && $payment->status === 'pending' ? 'pay-row-pending' : '' }}"
                                 data-id="{{ $booking->id }}">
+                                @php
+                                    $dashSiblings = $booking->groupSiblings();
+                                    $dashIsMulti = $dashSiblings->count() > 1;
+                                    $dashUnitsLabel = $booking->groupUnitsLabel();
+                                    $dashVariantsLabel = $booking->groupVariantsLabel();
+                                    $dashGroupTotal = $booking->groupTotalAmount();
+                                @endphp
                                 <td>
                                     <button type="button" class="dash-cell-trigger" data-dash-modal="booking" data-booking-id="{{ $booking->id }}" title="{{ __('View booking details') }}">
-                                        <span class="res-ref">{{ $booking->reference_no }}</span>
+                                        <span class="res-ref">{{ $booking->displayReference() }}</span>
+                                        @if($dashIsMulti)
+                                            <div class="res-note">{{ $dashSiblings->count() }} Units</div>
+                                        @endif
                                     </button>
                                 </td>
                                 <td>
@@ -112,8 +121,8 @@
                                 <td>
                                     @if(!$booking->isSpecialResort() && $booking->accommodation_unit_id)
                                         <button type="button" class="dash-cell-trigger" data-dash-modal="unit" data-unit-id="{{ $booking->accommodation_unit_id }}" data-booking-id="{{ $booking->id }}" title="{{ __('View unit info & full booked dates') }}">
-                                            <span class="dash-unit-link">{{ $booking->accommodationUnit->unit_number ?? '—' }}</span>
-                                            <div class="res-note">{{ $booking->accommodationUnit->variant_label ?? '—' }}</div>
+                                            <span class="dash-unit-link">{{ $dashUnitsLabel }}</span>
+                                            <div class="res-note">{{ $dashVariantsLabel }}</div>
                                         </button>
                                     @else
                                         <button type="button" class="dash-cell-trigger" data-dash-modal="booking" data-booking-id="{{ $booking->id }}" title="{{ __('View exclusive booking details') }}">
@@ -139,7 +148,7 @@
                                 </td>
                                 <td>
                                     <button type="button" class="dash-cell-trigger" data-dash-modal="booking" data-booking-id="{{ $booking->id }}" title="{{ __('View booking status & details') }}">
-                                        <span class="res-status res-status-{{ $booking->listStage() }}">{{ __($booking->listStageLabel()) }}</span>
+                                        <span class="res-status res-status-{{ $booking->displayStage() }}">{{ __($booking->listStageLabel()) }}</span>
                                     </button>
                                 </td>
                                 <td>
@@ -150,10 +159,11 @@
                                     @endif
                                 </td>
                                 <td class="res-money">
+                                    @php $dashPaid = $booking->payment ? $booking->payment->groupAmountCollected() : $booking->amountReceived(); @endphp
                                     <button type="button" class="dash-cell-trigger" data-dash-modal="payment" data-booking-id="{{ $booking->id }}" title="{{ __('View full payment breakdown') }}">
-                                        <span>₱{{ number_format($booking->total_amount, 2) }}</span>
-                                        @if($balanceDue > 0 && $booking->amountReceived() > 0)
-                                            <div class="res-note">₱{{ number_format($booking->amountReceived(), 2) }} {{ __('paid') }} ·
+                                        <span>₱{{ number_format($booking->groupTotalAmount(), 2) }}</span>
+                                        @if($balanceDue > 0 && $dashPaid > 0)
+                                            <div class="res-note">₱{{ number_format($dashPaid, 2) }} {{ __('paid') }} ·
                                                 <span class="res-due">₱{{ number_format($balanceDue, 2) }} {{ __('due') }}</span></div>
                                         @endif
                                     </button>

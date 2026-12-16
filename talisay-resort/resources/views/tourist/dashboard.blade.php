@@ -150,7 +150,7 @@
                 </div>
                 @elseif($booking->status === 'paid')
                 <div class="bg-emerald-50 rounded-xl p-3 border border-emerald-200 text-xs text-emerald-900">
-                    <i class="bi bi-check-circle-fill me-1 text-emerald-600"></i>Booking Confirmed! Present your reference <strong>{{ $booking->reference_no }}</strong> at reception.
+                    <i class="bi bi-check-circle-fill me-1 text-emerald-600"></i>Paid & Approved! Present your reference <strong>{{ $booking->reference_no }}</strong> at reception.
                 </div>
                 @elseif($booking->status === 'checked_in')
                 <div class="bg-sky-50 rounded-xl p-3 border border-sky-200 text-xs text-sky-900">

@@ -79,9 +79,15 @@ class PaymentProofService
                 return ['ok' => false, 'message' => 'The payment could not be confirmed yet. Please enter your reference number and upload your receipt again.', 'payment' => $payment];
             }
 
-            return $payment->status === 'success'
-                ? ['ok' => true, 'message' => "Payment successful. Booking {$ref} is confirmed.", 'payment' => $payment]
-                : ['ok' => false, 'message' => 'Your receipt was saved, but the booking could not be confirmed automatically. The resort will check it and contact you.', 'payment' => $payment];
+            if ($payment->status === 'success') {
+                return ['ok' => true, 'message' => "Payment successful. Booking {$ref} is confirmed.", 'payment' => $payment];
+            }
+
+            if (! empty($payment->metadata['xendit']['awaiting_staff_approval'])) {
+                return ['ok' => true, 'message' => "Thank you. Your online payment and receipt for {$ref} were received and are waiting for Admin/Staff approval.", 'payment' => $payment];
+            }
+
+            return ['ok' => false, 'message' => 'Your receipt was saved, but the booking could not be confirmed automatically. The resort will check it and contact you.', 'payment' => $payment];
         }
 
         if ($payment->proof_path) {

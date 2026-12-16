@@ -222,8 +222,18 @@ class StaffAdminPortalTest extends TestCase
         $unit    = $this->makeUnit(['unit_number' => 'Cottage 01', 'price_per_night' => 800.00]);
         $booking = $this->makeBooking($guest, $unit, [
             'reference_no' => 'TBR-TESTSTAFF1',
+            'status' => 'paid',
             'guests_count' => 4,
             'total_amount' => 800.00,
+        ]);
+        Payment::create([
+            'booking_id' => $booking->id,
+            'amount' => 800.00,
+            'gateway' => 'gcash',
+            'payment_channel' => 'gcash',
+            'status' => 'success',
+            'transaction_id' => '9012345678901',
+            'paid_at' => now(),
         ]);
 
         $this->actingAs($staff);
@@ -270,7 +280,7 @@ class StaffAdminPortalTest extends TestCase
         $this->assertSame('cancelled', $booking->fresh()->status);
         $this->assertSame('failed', $payment->fresh()->status);
         $this->assertSame('available', $payment->fresh()->refundState());
-        $this->assertDatabaseHas('notifications_table', ['user_id' => $guest->id, 'title' => 'Payment declined, booking cancelled']);
+        $this->assertDatabaseHas('notifications_table', ['user_id' => $guest->id, 'title' => 'Booking rejected / payment declined']);
 
         $this->actingAs($guest)
             ->post(route('tourist.payments.upload-proof', $payment), [
@@ -289,7 +299,7 @@ class StaffAdminPortalTest extends TestCase
         $this->assertSame('refunded', $payment->status);
         $this->assertSame('sent', $payment->refundState());
         $this->assertSame('GC-REF-1', $payment->refundSent()['reference']);
-        $this->assertDatabaseHas('notifications_table', ['user_id' => $guest->id, 'title' => 'Refund sent']);
+        $this->assertDatabaseHas('notifications_table', ['user_id' => $guest->id, 'title' => 'Refund Sent']);
 
         $this->post("/payments/{$payment->id}/refund", ['refund_amount' => 100])
             ->assertSessionHasErrors(['refund_amount' => 'A refund was already recorded for this payment.']);

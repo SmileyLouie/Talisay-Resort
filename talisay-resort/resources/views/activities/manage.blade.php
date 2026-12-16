@@ -601,7 +601,7 @@
             </div>
             <div class="modal-body" style="padding: 18px 20px;">
                 <div style="background:#0b1220;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:280px;max-height:66vh;">
-                    <img id="actPhotoPreviewStageImg" src="" alt="" style="max-width:100%;max-height:66vh;width:auto;height:auto;display:block;">
+                    <img id="actPhotoPreviewStageImg" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" style="max-width:100%;max-height:66vh;width:auto;height:auto;display:block;">
                 </div>
             </div>
             <div class="manual-foot">

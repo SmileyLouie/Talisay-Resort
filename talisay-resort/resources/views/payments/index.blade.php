@@ -183,12 +183,23 @@
                     $booking = $payment->booking;
                     $receiptNo = $payment->guestReference();
                     $proof = $payment->proofUrl();
+                    $paySiblings = $booking ? $booking->groupSiblings() : collect();
+                    $payIsMulti = $paySiblings->count() > 1;
+                    $payDisplayRef = $booking ? $booking->displayReference() : '—';
+                    $payUnitsLabel = $booking ? ($booking->booking_type === 'special_resort' ? 'Full resort' : $booking->groupUnitsLabel()) : '—';
+                    $payVariantsLabel = $booking && $booking->booking_type !== 'special_resort' ? $booking->groupVariantsLabel() : '';
+                    $payChargeAmt = $payment->chargeAmount();
+                    $payGroupTotal = $booking ? $booking->groupTotalAmount() : (float) $payment->amount;
+                    $payGroupBal = $booking ? $booking->groupBalanceDue() : 0.0;
                 @endphp
                 <tr class="{{ $payment->status === 'pending' ? 'pay-row-pending' : '' }}">
                     <td>
-                        <span class="res-ref">{{ $booking->reference_no ?? '—' }}</span>
+                        <span class="res-ref">{{ $payDisplayRef }}</span>
+                        @if($payIsMulti)
+                            <span class="res-note" style="display:inline-block;margin-left:4px;font-weight:700;color:#0369a1;">{{ $paySiblings->count() }} Units</span>
+                        @endif
                         @if($booking)
-                        <div class="res-note">{{ $booking->booking_type === 'special_resort' ? 'Full resort' : ($booking->accommodationUnit->unit_number ?? '—') }}</div>
+                        <div class="res-note">{{ $payUnitsLabel }}@if($payVariantsLabel && $payVariantsLabel !== '—') · {{ $payVariantsLabel }}@endif</div>
                         @endif
                     </td>
                     <td>
@@ -198,9 +209,14 @@
                         @endif
                     </td>
                     <td class="res-money">
-                        <strong class="pay-amount">₱{{ number_format($payment->amount, 2) }}</strong>
+                        <strong class="pay-amount">₱{{ number_format($payChargeAmt, 2) }}</strong>
                         @if(($payment->metadata['payment_plan'] ?? null) === 'down')
-                        <div class="res-note">{{ (int) ($payment->metadata['down_payment_percent'] ?? 50) }}% down payment</div>
+                        <div class="res-note">{{ (int) ($payment->metadata['down_payment_percent'] ?? 50) }}% down payment · Total ₱{{ number_format($payGroupTotal, 2) }}</div>
+                        @elseif($payIsMulti && abs($payGroupTotal - $payChargeAmt) > 0.01)
+                        <div class="res-note">Stay total ₱{{ number_format($payGroupTotal, 2) }}</div>
+                        @endif
+                        @if($payment->status === 'success' && $payGroupBal > 0)
+                        <div class="res-note res-due">₱{{ number_format($payGroupBal, 2) }} due</div>
                         @endif
                     </td>
                     <td>
@@ -229,10 +245,10 @@
                         @endif
                         @switch($payment->refundState())
                             @case('due')
-                                <div class="res-note pay-refund-due">Refund due ₱{{ number_format($payment->suggestedRefund(), 2) }}</div>
+                                <div class="res-note pay-refund-due">Refund due ₱{{ number_format($payment->groupSuggestedRefund(), 2) }}</div>
                                 @break
                             @case('sent')
-                                <div class="res-note">Refunded ₱{{ number_format($payment->refundSent()['amount'], 2) }}</div>
+                                <div class="res-note">Refunded ₱{{ number_format($payment->groupAmountRefunded(), 2) }}</div>
                                 @break
                         @endswitch
                     </td>
@@ -244,7 +260,7 @@
                         <div class="unit-actions">
                             @if($payment->status === 'pending' && $canVerify)
                             <form method="POST" action="{{ route('payments.approve', $payment) }}" class="m-0"
-                                  onsubmit="return confirm('Approve ₱{{ number_format($payment->amount, 2) }} for {{ $booking->reference_no ?? 'this booking' }}?')">
+                                  onsubmit="return confirm('Approve ₱{{ number_format($payChargeAmt, 2) }} for {{ $payDisplayRef }}?')">
                                 @csrf
                                 <button type="submit" class="pay-approve" title="Approve payment">
                                     <i class="bi bi-check-lg"></i>
@@ -252,7 +268,7 @@
                                 </button>
                             </form>
                             @endif
-                            <a href="{{ route('payments.show', $payment) }}" class="res-icon-btn" title="Payment details" aria-label="Payment details for {{ $booking->reference_no ?? 'booking' }}">
+                            <a href="{{ route('payments.show', $payment) }}" class="res-icon-btn" title="Payment details" aria-label="Payment details for {{ $payDisplayRef }}">
                                 <i class="bi bi-eye"></i>
                             </a>
                         </div>

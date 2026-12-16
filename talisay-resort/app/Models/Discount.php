@@ -14,6 +14,20 @@ class Discount extends Model
     public const TYPE_PERCENT = 'percent';
     public const TYPE_FIXED = 'fixed';
 
+    public const SCOPE_ENTIRE_BOOKING = 'entire_booking';
+    public const SCOPE_PER_ID_SINGLE_UNIT = 'per_id_single_unit';
+    public const SCOPE_PER_ELIGIBLE_GUEST_SHARE = 'per_eligible_guest_share';
+
+    /** @return array<string, string> */
+    public static function scopeOptions(): array
+    {
+        return [
+            self::SCOPE_ENTIRE_BOOKING => 'Entire Booking (Promos & Group Deals)',
+            self::SCOPE_PER_ID_SINGLE_UNIT => '1 Room / Cottage per Verified ID (Senior / PWD)',
+            self::SCOPE_PER_ELIGIBLE_GUEST_SHARE => 'Per Eligible Guest Share (Proportional by Guest Count)',
+        ];
+    }
+
     /**
      * Standardized Philippine resort & hospitality discount presets.
      * Each entry provides sensible default type, value, requires_id, and description.
@@ -139,11 +153,16 @@ class Discount extends Model
         'type',
         'value',
         'applies_to',
+        'discount_scope',
+        'max_units_per_id',
+        'max_discount_amount',
+        'cottage_proportional',
         'min_amount',
         'max_bookings',
         'valid_from',
         'valid_until',
         'requires_id',
+        'required_verification_ids',
         'description',
         'is_active',
     ];
@@ -153,12 +172,113 @@ class Discount extends Model
         return [
             'value' => 'decimal:2',
             'min_amount' => 'decimal:2',
+            'max_units_per_id' => 'integer',
+            'max_discount_amount' => 'decimal:2',
+            'cottage_proportional' => 'boolean',
             'max_bookings' => 'integer',
             'valid_from' => 'date',
             'valid_until' => 'date',
             'requires_id' => 'boolean',
+            'required_verification_ids' => 'array',
             'is_active' => 'boolean',
         ];
+    }
+
+    /**
+     * Automatically determine the required ID / document label from the discount name.
+     */
+    public static function inferRequiredIdLabel(?string $name): string
+    {
+        $n = strtolower(trim((string) $name));
+        if ($n === '') {
+            return 'Government-Issued ID';
+        }
+        if (str_contains($n, 'senior') || str_contains($n, 'osca') || str_contains($n, 'elder')) {
+            return 'Senior Citizen ID';
+        }
+        if (str_contains($n, 'pwd') || str_contains($n, 'disab')) {
+            return 'PWD ID';
+        }
+        if (str_contains($n, 'student') || str_contains($n, 'school') || str_contains($n, 'scholar')) {
+            return 'Student ID';
+        }
+        if (str_contains($n, 'athlete') || str_contains($n, 'coach') || str_contains($n, 'pnstm')) {
+            return 'PNSTM / Athlete ID';
+        }
+        if (str_contains($n, 'birth')) {
+            return 'Government-Issued ID / Birth Certificate';
+        }
+        if (str_contains($n, 'corporate') || str_contains($n, 'partner') || str_contains($n, 'company') || str_contains($n, 'employee') || str_contains($n, 'staff')) {
+            return 'Company / Partner ID';
+        }
+        if (str_contains($n, 'military') || str_contains($n, 'afp') || str_contains($n, 'pnp') || str_contains($n, 'frontliner') || str_contains($n, 'teacher') || str_contains($n, 'gov')) {
+            return 'Official / Employment ID';
+        }
+
+        return 'Government-Issued ID';
+    }
+
+    /**
+     * Automatically resolve (or create) the matching DiscountVerificationType IDs
+     * based on the discount name whenever ID verification is required.
+     *
+     * @return list<int>|null
+     */
+    public static function resolveAutomaticVerificationIds(string $name, bool $requiresId): ?array
+    {
+        if (! $requiresId || ! DiscountVerificationType::ready()) {
+            return null;
+        }
+
+        $label = self::inferRequiredIdLabel($name);
+        $existing = DiscountVerificationType::query()
+            ->whereRaw('LOWER(name) = ?', [strtolower($label)])
+            ->first();
+
+        if (! $existing) {
+            $existing = DiscountVerificationType::create([
+                'name' => $label,
+                'slug' => DiscountVerificationType::uniqueSlug($label),
+                'description' => 'Automatically assigned for ' . $label . ' verification.',
+                'is_active' => true,
+                'sort_order' => (int) DiscountVerificationType::query()->max('sort_order') + 1,
+            ]);
+        }
+
+        return [(int) $existing->id];
+    }
+
+    /** @return string[] */
+    public function requiredVerificationLabels(): array
+    {
+        if (! $this->requires_id) {
+            return [];
+        }
+
+        $ids = is_array($this->required_verification_ids) ? array_filter(array_map('intval', $this->required_verification_ids)) : [];
+        if ($ids !== [] && DiscountVerificationType::ready()) {
+            $labels = DiscountVerificationType::query()
+                ->whereIn('id', $ids)
+                ->orderBy('sort_order')
+                ->pluck('name')
+                ->all();
+            if ($labels !== []) {
+                return $labels;
+            }
+        }
+
+        return [self::inferRequiredIdLabel($this->name)];
+    }
+
+    public function requiredIdSummary(): ?string
+    {
+        if (! $this->requires_id) {
+            return null;
+        }
+
+        $labels = $this->requiredVerificationLabels();
+
+        return $labels !== [] ? implode(', ', $labels) : self::inferRequiredIdLabel($this->name);
     }
 
     public static function ready(): bool
@@ -246,6 +366,34 @@ class Discount extends Model
         return rtrim(rtrim(number_format($val, 2), '0'), '.').'%';
     }
 
+    public function effectiveScope(): string
+    {
+        $scope = (string) ($this->discount_scope ?? '');
+        if (in_array($scope, [
+            self::SCOPE_ENTIRE_BOOKING,
+            self::SCOPE_PER_ID_SINGLE_UNIT,
+            self::SCOPE_PER_ELIGIBLE_GUEST_SHARE,
+        ], true)) {
+            return $scope;
+        }
+
+        return $this->requires_id ? self::SCOPE_PER_ID_SINGLE_UNIT : self::SCOPE_ENTIRE_BOOKING;
+    }
+
+    public function scopeLabel(): string
+    {
+        return match ($this->effectiveScope()) {
+            self::SCOPE_PER_ID_SINGLE_UNIT => '1 room per verified ID',
+            self::SCOPE_PER_ELIGIBLE_GUEST_SHARE => 'Proportional per eligible guest',
+            default => 'Entire booking',
+        };
+    }
+
+    public function maxUnitsPerId(): int
+    {
+        return max(1, (int) ($this->max_units_per_id ?? 1));
+    }
+
     public function appliesToLabel(): string
     {
         return match ($this->applies_to) {
@@ -276,7 +424,16 @@ class Discount extends Model
         ];
     }
 
-    public function computeAmount(float $subtotal): float
+    public function usesProportionalForUnit(?string $unitType = null): bool
+    {
+        if ($this->effectiveScope() === self::SCOPE_PER_ELIGIBLE_GUEST_SHARE) {
+            return true;
+        }
+
+        return $unitType === 'cottage' && (bool) ($this->cottage_proportional ?? false);
+    }
+
+    public function computeAmount(float $subtotal, int $totalGuests = 1, int $eligibleGuests = 1, ?string $unitType = null): float
     {
         if ($subtotal <= 0 || ! $this->isCurrentlyValid()) {
             return 0.0;
@@ -284,11 +441,26 @@ class Discount extends Model
         if ((float) $this->min_amount > 0 && $subtotal < (float) $this->min_amount) {
             return 0.0;
         }
-        if ($this->type === self::TYPE_FIXED) {
-            return round(min($subtotal, max(0.0, (float) $this->value)), 2);
-        }
-        $pct = min(100.0, max(0.0, (float) $this->value));
 
-        return round($subtotal * ($pct / 100), 2);
+        $effectiveBase = $subtotal;
+        if ($this->usesProportionalForUnit($unitType)) {
+            $guests = max(1, $totalGuests);
+            $eligible = max(1, min($guests, $eligibleGuests));
+            $effectiveBase = round($subtotal * ($eligible / $guests), 2);
+        }
+
+        if ($this->type === self::TYPE_FIXED) {
+            $raw = round(min($effectiveBase, max(0.0, (float) $this->value)), 2);
+        } else {
+            $pct = min(100.0, max(0.0, (float) $this->value));
+            $raw = round($effectiveBase * ($pct / 100), 2);
+        }
+
+        $cap = $this->max_discount_amount !== null ? (float) $this->max_discount_amount : 0.0;
+        if ($cap > 0) {
+            $raw = round(min($raw, $cap), 2);
+        }
+
+        return max(0.0, $raw);
     }
 }
