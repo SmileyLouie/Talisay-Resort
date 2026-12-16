@@ -1065,14 +1065,13 @@
             function buildAvailabilityUrl() {
                 if (!AVAILABILITY_URL) return '';
                 const url = new URL(AVAILABILITY_URL, window.location.origin);
-                if (state.inn) {
+                if (state.stay === 'hour' && state.inn) {
                     url.searchParams.set('check_in', state.inn);
-                    if (state.stay === 'hour') {
-                        url.searchParams.set('hour_start', $('hourStart')?.value || '14:00');
-                        url.searchParams.set('hours_count', String(hoursChosen()));
-                    } else if (state.out && state.out > state.inn) {
-                        url.searchParams.set('check_out', state.out);
-                    }
+                    url.searchParams.set('hour_start', $('hourStart')?.value || '14:00');
+                    url.searchParams.set('hours_count', String(hoursChosen()));
+                } else if (state.stay !== 'hour' && state.inn && state.out && state.out > state.inn) {
+                    url.searchParams.set('check_in', state.inn);
+                    url.searchParams.set('check_out', state.out);
                 }
                 return url.toString();
             }

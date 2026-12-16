@@ -250,6 +250,9 @@ describe('Suite G — Blade Templates, CSS & Wording Integrity Audit', () => {
         assert.match(content, /quote_token/);
         assert.match(content, /\/actions/);
         assert.match(content, /remove_booking_ids\[\]/);
+        assert.match(content, /awaiting_payment/);
+        assert.match(content, /checkout_url/);
+        assert.match(content, /buildModifyContractSelection/);
         assert.doesNotMatch(content, /Paid total/i);
     });
 

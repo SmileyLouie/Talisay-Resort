@@ -331,7 +331,7 @@
                                 // Early actions eligibility (prefers backend `$booking->actions` if supplied)
                                 $contractActions = is_array($booking->actions ?? null) ? $booking->actions : null;
                             @endphp
-                            <div data-booking-actions-card="{{ $booking->id }}"
+                            <div data-booking-actions-card="{{ $booking->id }}" data-booking-actions-active="{{ in_array($resStatusKey, ['pending', 'confirmed'], true) ? '1' : '0' }}"
                                 class="bg-white rounded-3xl p-6 shadow-sm border border-slate-200 hover:border-sky-300 transition space-y-4">
                               <div class="flex flex-col md:flex-row md:items-start justify-between gap-6">
 
@@ -2962,6 +2962,8 @@
         let modifyPayStepOpen = false;
         let modifyStep = 'edit'; // 'edit' | 'review' | 'pay'
         let modifyBackendPreview = null;
+        let modifyLastPreviewSelection = null;
+        let modifyLeadBookingId = null;
         let modifyQuoteToken = '';
         let modifyIdempotencyKey = '';
         let modifyRemovedBookingIds = new Set();
@@ -3040,8 +3042,14 @@
             btn.classList.remove('is-locked', 'opacity-50');
             btn.querySelectorAll('.spinner-border').forEach((el) => el.remove());
             if (modifyStep === 'pay') btn.textContent = 'Pay & Confirm';
-            else if (modifyStep === 'review') btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
-            else btn.textContent = 'Review Changes';
+            else if (modifyStep === 'review') {
+                if (modifyQuoteToken) {
+                    const addDep = Number(modifyBackendPreview?.proposed?.financials?.additional_deposit_centavos || 0);
+                    btn.textContent = addDep > 0 ? 'Confirm & Proceed to Deposit' : 'Confirm Changes';
+                } else {
+                    btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
+                }
+            } else btn.textContent = 'Review Changes';
         }
 
         function refreshModifyModal() {
@@ -3062,6 +3070,7 @@
             closeAllModifyDropdowns();
             clearModifySubmitLock();
             modifyBackendPreview = null;
+            modifyLastPreviewSelection = null;
             modifyQuoteToken = '';
             modifyRemovedBookingIds = new Set();
             showModifyEditStep();
@@ -3525,7 +3534,14 @@
             renderModifyReviewSummary(modifyBackendPreview, !!isStaleRefresh);
             clearModifySubmitLock();
             const btn = document.getElementById('modifySubmitBtn');
-            if (btn) btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
+            if (btn) {
+                if (modifyQuoteToken) {
+                    const addDep = Number(modifyBackendPreview?.proposed?.financials?.additional_deposit_centavos || 0);
+                    btn.textContent = addDep > 0 ? 'Confirm & Proceed to Deposit' : 'Confirm Changes';
+                } else {
+                    btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
+                }
+            }
         }
 
         function showModifyPayStep() {
@@ -3554,28 +3570,56 @@
             modifyBackendPreviewTimer = setTimeout(() => { runModifyBackendPreview(false); }, 250);
         }
 
-        async function runModifyBackendPreview(force) {
-            if (!modifyMeta?.id) return null;
-            if (!force && !modifyHasUnsavedChanges()) {
-                modifyBackendPreview = null;
-                modifyQuoteToken = '';
-                document.getElementById('modifyQuoteToken').value = '';
-                return null;
-            }
+        function buildModifyContractSelection() {
             const cur = currentModifyStateSnapshot();
-            const token = document.querySelector('#modifyBookingForm input[name="_token"]')?.value || '';
+            const targetId = Number(modifyLeadBookingId || modifyMeta?.id || 0);
             const payload = {
                 new_accommodation_unit_id: Number(cur.unit_id || modifyMeta.unit_id),
-                add_unit_ids: cur.add_unit_ids.map(Number),
-                remove_booking_ids: cur.remove_booking_ids.map(Number),
-                activity_ids: cur.activity_ids.map(Number),
             };
+            if (cur.add_unit_ids.length > 0) {
+                payload.add_unit_ids = cur.add_unit_ids.map(Number);
+            }
+            const secondaryRemovals = cur.remove_booking_ids
+                .map(Number)
+                .filter((id) => id > 0 && id !== targetId);
+            if (secondaryRemovals.length > 0) {
+                payload.remove_booking_ids = secondaryRemovals;
+            }
+            const origActs = (Array.isArray(modifyMeta?.activity_ids) ? modifyMeta.activity_ids : []).map(String).sort().join(',');
+            const curActs = cur.activity_ids.map(String).sort().join(',');
+            if (origActs !== curActs) {
+                payload.activity_ids = cur.activity_ids.map(Number);
+            }
             if (cur.reschedule_on && cur.reschedule_check_in && cur.reschedule_check_out) {
                 payload.reschedule_check_in = cur.reschedule_check_in;
                 payload.reschedule_check_out = cur.reschedule_check_out;
             }
+            return payload;
+        }
+
+        async function runModifyBackendPreview(force) {
+            const targetId = modifyLeadBookingId || modifyMeta?.id;
+            if (!targetId) return null;
+            const cur = currentModifyStateSnapshot();
+            if (cur.extend_on) {
+                // Extensions use the dedicated /extend/preview endpoint rather than /modify/preview
+                modifyBackendPreview = null;
+                modifyLastPreviewSelection = null;
+                modifyQuoteToken = '';
+                document.getElementById('modifyQuoteToken').value = '';
+                return null;
+            }
+            if (!force && !modifyHasUnsavedChanges()) {
+                modifyBackendPreview = null;
+                modifyLastPreviewSelection = null;
+                modifyQuoteToken = '';
+                document.getElementById('modifyQuoteToken').value = '';
+                return null;
+            }
+            const token = document.querySelector('#modifyBookingForm input[name="_token"]')?.value || '';
+            const payload = buildModifyContractSelection();
             try {
-                const res = await fetch(`/tourist/bookings/${modifyMeta.id}/modify/preview`, {
+                const res = await fetch(`/tourist/bookings/${targetId}/modify/preview`, {
                     method: 'POST',
                     headers: {
                         'Accept': 'application/json',
@@ -3588,6 +3632,7 @@
                 });
                 if (res.status === 404 || res.status === 405) {
                     modifyBackendPreview = null;
+                    modifyLastPreviewSelection = null;
                     return null;
                 }
                 const data = await res.json().catch(() => null);
@@ -3598,6 +3643,7 @@
                 }
                 showModifyInlineError('');
                 modifyBackendPreview = data;
+                modifyLastPreviewSelection = payload;
                 modifyQuoteToken = data?.quote_token || '';
                 const qtEl = document.getElementById('modifyQuoteToken');
                 if (qtEl) qtEl.value = modifyQuoteToken;
@@ -3659,6 +3705,10 @@
 
         function toggleRemoveModifyGroupUnit(bookingId) {
             const idStr = String(bookingId);
+            if (idStr === String(modifyLeadBookingId || modifyMeta?.id)) {
+                showModifyInlineError('The primary accommodation cannot be removed; you may switch it or remove secondary accommodations.');
+                return;
+            }
             const groupUnits = Array.isArray(modifyMeta?.group_units) ? modifyMeta.group_units : [];
             if (modifyRemovedBookingIds.has(idStr)) {
                 modifyRemovedBookingIds.delete(idStr);
@@ -3683,17 +3733,21 @@
             if (groupUnits.length > 1) {
                 switcherWrap.classList.remove('hidden');
                 pillsHost.innerHTML = groupUnits.map((gu, idx) => {
+                    const isLead = String(gu.booking_id) === String(modifyLeadBookingId || modifyMeta?.id);
                     const active = String(gu.booking_id) === String(modifyMeta.id);
                     const removed = modifyRemovedBookingIds.has(String(gu.booking_id));
+                    const removeBtn = isLead
+                        ? ''
+                        : `<button type="button" onclick="toggleRemoveModifyGroupUnit(${gu.booking_id})" title="${removed ? 'Keep this accommodation' : 'Remove this secondary accommodation'}"
+                            class="text-[11px] font-extrabold px-1.5 py-0.5 rounded-lg border-0 ${removed ? 'bg-rose-600 text-white' : (active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 hover:bg-rose-100 hover:text-rose-700')}">
+                            ${removed ? 'Restore' : 'Remove'}
+                        </button>`;
                     return `<div class="inline-flex items-center gap-1 rounded-xl border px-2 py-1 ${removed ? 'bg-rose-50 border-rose-200' : (active ? 'bg-sky-600 border-sky-600' : 'bg-white border-slate-200')}">
                         <button type="button" data-group-unit-idx="${idx}" onclick="selectModifyGroupUnit(${idx})"
                             class="text-xs font-bold bg-transparent border-0 px-1 ${removed ? 'line-through text-rose-700' : (active ? 'text-white' : 'text-slate-700')}">
                             ${gu.unit_name}${gu.variant ? ' (' + gu.variant + ')' : ''} · ${peso(gu.amount)}
                         </button>
-                        <button type="button" onclick="toggleRemoveModifyGroupUnit(${gu.booking_id})" title="${removed ? 'Keep this accommodation' : 'Remove this accommodation'}"
-                            class="text-[11px] font-extrabold px-1.5 py-0.5 rounded-lg border-0 ${removed ? 'bg-rose-600 text-white' : (active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 hover:bg-rose-100 hover:text-rose-700')}">
-                            ${removed ? 'Restore' : 'Remove'}
-                        </button>
+                        ${removeBtn}
                     </div>`;
                 }).join('');
             } else {
@@ -3718,6 +3772,7 @@
 
         function openModifyModal(meta) {
             modifyMeta = Object.assign({}, meta || {});
+            modifyLeadBookingId = modifyMeta.id;
             // Apply live backend Layer 1 eligibility actions if cached
             const liveActions = window.__bookingActionsCache?.[String(modifyMeta.id)];
             if (liveActions && liveActions.reschedule) {
@@ -3733,6 +3788,7 @@
             modifyAddRoomOk = true;
             modifyUnitAvailability = {};
             modifyBackendPreview = null;
+            modifyLastPreviewSelection = null;
             modifyQuoteToken = '';
             modifyRemovedBookingIds = new Set();
             modifyIdempotencyKey = window.TalisayTourist ? window.TalisayTourist.generateIdempotencyKey('mod') : ('mod-' + Date.now());
@@ -3987,9 +4043,13 @@
             params.set('stay_type', hourly ? 'hour' : 'night');
             if (hourly) {
                 params.set('hour_start', modifyMeta?.hour_start || '');
+                params.set('hours_count', modifyMeta?.hours_count || 1);
                 params.set('hours', modifyMeta?.hours_count || 1);
             }
-            if (modifyMeta?.id) params.set('exclude_booking_id', modifyMeta.id);
+            if (modifyMeta?.id) {
+                params.set('booking_id', modifyLeadBookingId || modifyMeta.id);
+                params.set('exclude_booking_id', modifyLeadBookingId || modifyMeta.id);
+            }
             Object.entries(extra).forEach(([k, v]) => {
                 if (v !== undefined && v !== null && v !== '') params.set(k, v);
             });
@@ -4327,27 +4387,58 @@
                 btn.setAttribute('aria-busy', 'true');
                 btn.textContent = 'Saving changes…';
             }
-            const formData = new FormData(form);
+            const cur = currentModifyStateSnapshot();
+            const useContractCommit = Boolean(modifyQuoteToken) && !cur.extend_on;
+            const csrfToken = document.querySelector('#modifyBookingForm input[name="_token"]')?.value || '';
+
             try {
-                const res = await fetch(form.action, {
-                    method: 'POST',
-                    headers: {
-                        'Accept': 'application/json',
-                        'Idempotency-Key': modifyIdempotencyKey,
-                        'X-Requested-With': 'XMLHttpRequest',
-                    },
-                    credentials: 'same-origin',
-                    body: formData,
-                });
+                let res;
+                if (useContractCommit) {
+                    const targetId = modifyLeadBookingId || modifyMeta?.id;
+                    const bodyPayload = Object.assign(
+                        {},
+                        modifyLastPreviewSelection || buildModifyContractSelection(),
+                        { quote_token: modifyQuoteToken, idempotency_key: modifyIdempotencyKey }
+                    );
+                    res = await fetch(`/tourist/bookings/${targetId}/modify`, {
+                        method: 'POST',
+                        headers: {
+                            'Accept': 'application/json',
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': csrfToken,
+                            'Idempotency-Key': modifyIdempotencyKey,
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                        credentials: 'same-origin',
+                        body: JSON.stringify(bodyPayload),
+                    });
+                } else {
+                    // Legacy modify/extension fallback: strip contract keys so controller routes to legacy handler
+                    const formData = new FormData(form);
+                    formData.delete('quote_token');
+                    formData.delete('idempotency_key');
+                    res = await fetch(form.action, {
+                        method: 'POST',
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                        credentials: 'same-origin',
+                        body: formData,
+                    });
+                }
                 const ct = (res.headers.get('content-type') || '').toLowerCase();
                 if (!ct.includes('application/json')) {
-                    // Legacy HTML redirect response succeeded
                     window.location.href = res.url || window.location.href;
                     return;
                 }
                 const data = await res.json().catch(() => ({}));
-                if (res.ok) {
-                    window.location.href = data.redirect_url || window.location.href;
+                if (res.ok || res.status === 202) {
+                    if (data.status === 'awaiting_payment' && data.checkout_url) {
+                        window.location.href = data.checkout_url;
+                        return;
+                    }
+                    window.location.href = data.redirect_url || data.checkout_url || window.location.href;
                     return;
                 }
                 const parsed = window.TalisayTourist
@@ -4428,7 +4519,9 @@
 
             if (modifyStep === 'review') {
                 event.preventDefault();
-                if (dueNow > 0) {
+                // When backend quote contract is active (non-extension), commit directly:
+                // backend returns 200 (applied) or 202 { status: 'awaiting_payment', checkout_url } for additional deposits.
+                if (!modifyQuoteToken && dueNow > 0) {
                     showModifyPayStep();
                     return false;
                 }
@@ -4667,7 +4760,7 @@
         });
 
         async function hydrateBookingActionsEligibility() {
-            const cards = document.querySelectorAll('[data-booking-actions-card]');
+            const cards = document.querySelectorAll('[data-booking-actions-card][data-booking-actions-active="1"]');
             for (const card of cards) {
                 const id = card.getAttribute('data-booking-actions-card');
                 if (!id) continue;
