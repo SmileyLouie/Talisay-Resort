@@ -448,6 +448,12 @@
                     <span class="rc-kicker">Payment Summary</span>
                     <div class="rc-facts">
                         <div class="rc-fact"><strong>Payment Method</strong><span>{{ $methodLabel }}</span></div>
+                        @php
+                            $customDepositPercent = (int) ($pay?->metadata['down_payment_percent'] ?? 0);
+                        @endphp
+                        @if(!empty($pay?->metadata['custom_downpayment']) && $customDepositPercent > 0 && $customDepositPercent < 100)
+                            <div class="rc-fact"><strong>Payment Plan</strong><span>Custom Down Payment ({{ $customDepositPercent }}%)</span></div>
+                        @endif
                         <div class="rc-fact"><strong>Payment Status</strong><span>{{ $payStatusLabel }}</span></div>
                         <div class="rc-fact"><strong>Transaction Reference Number</strong><span>{{ $pay?->transaction_id ?: '—' }}</span></div>
                         <div class="rc-fact"><strong>Verified Payments</strong><span>₱{{ number_format($verifiedPayments, 2) }}</span></div>

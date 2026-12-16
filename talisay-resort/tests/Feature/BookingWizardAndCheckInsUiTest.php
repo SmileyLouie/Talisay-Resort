@@ -133,7 +133,7 @@ const docListeners = {};
 const winListeners = {};
 const sandbox = {
     console, Math, Date, Number, String, Array, Object, Set, Map, JSON, parseInt, parseFloat, isNaN,
-    URLSearchParams,
+    URL, URLSearchParams,
     Option: function(text, val) { const o = makeEl('', 'option'); o.textContent = text; o.value = val; return o; },
     Event: function(t) { this.type = t; },
     CustomEvent: function(t, d) { this.type = t; this.detail = d; },
@@ -143,7 +143,7 @@ const sandbox = {
     lpLock: (btn, locked) => { if (btn) btn.setAttribute('aria-disabled', locked ? 'true' : 'false'); },
     lpNeed: () => {},
     showPayPanels: () => {},
-    location: { search: '?check_in=2026-12-24&check_out=2026-12-25', href: '' },
+    location: { origin: 'http://localhost', search: '?check_in=2026-12-24&check_out=2026-12-25', href: '' },
     scrollTo: () => {},
     scrollBy: () => {},
     scrollY: 0,

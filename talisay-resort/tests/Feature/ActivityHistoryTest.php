@@ -105,7 +105,7 @@ class ActivityHistoryTest extends TestCase
             'user_id' => $guest->id,
             'accommodation_unit_id' => $unit->id,
             'reference_no' => 'TBR-HIST0001',
-            'booking_type' => 'nightly',
+            'booking_type' => 'regular',
             'booking_date' => now()->addDays(2)->toDateString(),
             'guest_name' => 'Juan Guest',
             'check_in_date' => now()->addDays(2)->toDateString(),

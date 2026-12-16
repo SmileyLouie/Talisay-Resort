@@ -38,7 +38,7 @@ class HousekeepingModuleTest extends TestCase
             'user_id' => $guest->id,
             'accommodation_unit_id' => $unit->id,
             'reference_no' => 'TBR-HK'.strtoupper(substr(uniqid(), -6)),
-            'booking_type' => 'standard',
+            'booking_type' => 'regular',
             'status' => Booking::STATUS_CHECKED_IN,
             'check_in_date' => now()->toDateString(),
             'check_out_date' => now()->addDay()->toDateString(),

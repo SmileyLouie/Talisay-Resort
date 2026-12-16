@@ -40,7 +40,7 @@ class WebGlobalSearchController extends Controller
                     $query->where('reference_no', 'like', $like)
                         ->orWhere('group_reference_no', 'like', $like)
                         ->orWhere('guest_name_manual', 'like', $like)
-                        ->orWhere('guest_phone_manual', 'like', $like)
+                        ->orWhere('guest_contact_manual', 'like', $like)
                         ->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like)->orWhere('email', 'like', $like))
                         ->orWhereHas('accommodationUnit', fn ($a) => $a->where('unit_number', 'like', $like));
                 })

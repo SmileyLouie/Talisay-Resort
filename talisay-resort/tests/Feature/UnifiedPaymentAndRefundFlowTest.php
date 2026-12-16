@@ -135,6 +135,17 @@ class UnifiedPaymentAndRefundFlowTest extends TestCase
         $this->assertSame(['refunded', 'refunded', 'refunded'], Payment::orderBy('id')->pluck('status')->all());
         $this->assertSame(3250.0, $lead->payment->fresh()->groupAmountRefunded());
         $this->assertSame(0.0, $lead->payment->fresh()->groupRefundableBalance());
+        $summary = $lead->fresh()->financialSummary();
+        $financials = $summary['financials'];
+        $this->assertSame('cancelled', $summary['reservation_status']);
+        $this->assertSame(0, $financials['booking_total_centavos']);
+        $this->assertSame(325000, $financials['verified_payments_centavos']);
+        $this->assertSame(325000, $financials['completed_refunds_centavos']);
+        $this->assertSame(0, $financials['remaining_balance_centavos']);
+        $this->assertSame(0, $financials['overpayment_centavos']);
+        $this->assertSame(0, $financials['promotion_discount_centavos'] + $financials['statutory_discount_centavos']);
+        $this->assertSame(0, $financials['cancellation_settlement_centavos']);
+        $this->assertSame(0, $financials['refund_due_centavos']);
 
         // CashFlow outflow recorded for ₱3,250.00
         $outflow = CashFlowEntry::where('source_type', RefundRequest::class)->where('source_id', $req->id)->first();

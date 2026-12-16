@@ -19,7 +19,10 @@
         $payment->status === 'pending' && $payment->proof_path && $payment->transaction_id => 'checking',
         default => 'send',
     };
-    $holdEnds = $state === 'send' && $booking && !$viaXendit ? $booking->created_at?->copy()->addMinutes($holdMinutes) : null;
+    $isChangeDeposit = ! empty($meta['booking_change_quote_id']);
+    $holdEnds = $state === 'send' && $booking && !$viaXendit && !$isChangeDeposit
+        ? $booking->created_at?->copy()->addMinutes($holdMinutes)
+        : null;
     $isGcash = $payment->gateway === 'gcash';
     $xenditInfo = $meta['xendit'] ?? [];
     $xenditChannel = str_replace('_', ' ', (string) ($xenditInfo['channel'] ?? ''));
@@ -268,6 +271,9 @@
                         @endif
                         @if($holdEnds)
                             <p class="lp-paysend-tip">Your dates are held until <strong>{{ $holdEnds->format('m/d/Y · g:i A') }}</strong>. Complete payment before then or the booking is released.</p>
+                        @endif
+                        @if($isChangeDeposit)
+                            <p class="lp-paysend-tip">Your original reservation stays in place while the resort verifies this deposit and checks availability for the requested changes.</p>
                         @endif
                     <p class="lp-paysend-tip">Fields marked <span class="req-star" aria-hidden="true">*</span> are required. {{ $viaXendit ? 'The system checks them with Xendit before your payment is marked successful.' : 'Manual uploads are confirmed after the resort verifies the receipt.' }}</p>
 

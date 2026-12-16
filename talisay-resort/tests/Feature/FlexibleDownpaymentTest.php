@@ -89,7 +89,7 @@ class FlexibleDownpaymentTest extends TestCase
         $this->actingAs($guest)
             ->get(route('tourist.bookings.receipt', $booking))
             ->assertOk()
-            ->assertSee('Custom Downpayment (60%)')
+            ->assertSee('Custom Down Payment (60%)')
             ->assertSee('600.00')
             ->assertSee('400.00');
     }

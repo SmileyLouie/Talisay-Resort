@@ -223,7 +223,7 @@ class RefundPolicyAndQueueFlowTest extends TestCase
         $this->actingAs($guest)
             ->get(route('tourist.bookings'))
             ->assertOk()
-            ->assertSee('Refund Tracker:')
+            ->assertSee('Refund Tracking')
             ->assertSee('GCASH-REF-7788');
     }
 

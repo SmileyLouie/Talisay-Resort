@@ -135,7 +135,7 @@ class RoleBasedChatbotTest extends TestCase
             'check_out_date'        => now()->addDay()->format('Y-m-d'),
             'nights_count'          => 1,
             'guests_count'          => 2,
-            'status'                => 'confirmed',
+            'status'                => Booking::STATUS_PAID,
             'total_amount'          => 1200.00,
         ]);
 

@@ -392,6 +392,16 @@ class DiscountIdVerificationFlowTest extends TestCase
 
         $this->assertEquals(19200.0, round($totalAfter, 2));  // ₱20,000 - ₱800 (2 rooms)
         $this->assertEquals(9200.0, round($balanceAfter, 2)); // ₱10,000 - ₱800
+        $summary = $group[0]->fresh()->financialSummary();
+        $this->assertSame('partially_paid', $summary['payment_status']);
+        $this->assertSame(1920000, $summary['financials']['booking_total_centavos']);
+        $this->assertSame(1000000, $summary['financials']['verified_payments_centavos']);
+        $this->assertSame(0, $summary['financials']['completed_refunds_centavos']);
+        $this->assertSame(920000, $summary['financials']['remaining_balance_centavos']);
+        $this->assertSame(0, $summary['financials']['overpayment_centavos']);
+        $this->assertSame(80000, $summary['financials']['promotion_discount_centavos'] + $summary['financials']['statutory_discount_centavos']);
+        $this->assertSame(0, $summary['financials']['modification_fee_centavos'] + $summary['financials']['reschedule_fee_centavos']);
+        $this->assertFalse($group[0]->refundRequests()->exists());
     }
 
     public function test_proportional_guest_share_discounts_only_one_fourth_of_room_for_one_senior_of_four_guests(): void
@@ -501,7 +511,8 @@ class DiscountIdVerificationFlowTest extends TestCase
             ->get(route('payments.show', $payment))
             ->assertOk()
             ->assertSee('Discount Claims (3)')
-            ->assertSee('Approve All Pending IDs (3)')
+            ->assertSee('verify each statutory discount claim individually')
+            ->assertDontSee('Approve All Eligible Pending IDs')
             ->assertSee('Grandma Maria')
             ->assertSee('Student Juan')
             ->assertSee('Student Ana');
@@ -738,6 +749,17 @@ class DiscountIdVerificationFlowTest extends TestCase
         $this->assertEquals(2000.0, (float) $group[0]->total_amount);
         $this->assertEquals(200.0, (float) $group[1]->discount_amount);
         $this->assertEquals(1800.0, (float) $group[1]->total_amount);
+        $summary = $group[0]->fresh()->financialSummary();
+        $this->assertSame('pending', $summary['reservation_status']);
+        $this->assertSame('unpaid', $summary['payment_status']);
+        $this->assertSame(380000, $summary['financials']['booking_total_centavos']);
+        $this->assertSame(0, $summary['financials']['verified_payments_centavos']);
+        $this->assertSame(0, $summary['financials']['completed_refunds_centavos']);
+        $this->assertSame(380000, $summary['financials']['remaining_balance_centavos']);
+        $this->assertSame(0, $summary['financials']['overpayment_centavos']);
+        $this->assertSame(20000, $summary['financials']['promotion_discount_centavos']);
+        $this->assertSame(0, $summary['financials']['modification_fee_centavos'] + $summary['financials']['reschedule_fee_centavos']);
+        $this->assertFalse($group[0]->refundRequests()->exists());
     }
 
     public function test_rooms_only_discount_is_not_applied_to_cottage_booking(): void

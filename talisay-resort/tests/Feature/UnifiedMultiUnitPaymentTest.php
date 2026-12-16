@@ -118,6 +118,7 @@ class UnifiedMultiUnitPaymentTest extends TestCase
 
         $this->assertSame(['paid', 'paid', 'paid'], Booking::orderBy('id')->pluck('status')->all());
         $this->assertSame(3250.0, $lead->fresh()->groupBalanceDue());
+        $this->assertGroupCollections($lead, 'partially_paid', 325000, 325000);
 
         // 5. Collect the combined remaining balance (₱3,250.00) on the lead payment -> entire group becomes Fully Paid
         $this->actingAs($this->admin)
@@ -131,6 +132,23 @@ class UnifiedMultiUnitPaymentTest extends TestCase
 
         $this->assertSame(0.0, $lead->fresh()->groupBalanceDue());
         $this->assertSame(6500.0, $lead->payment->fresh()->groupAmountCollected());
+        $this->assertGroupCollections($lead, 'fully_paid', 650000, 0);
+    }
+
+    private function assertGroupCollections(Booking $lead, string $paymentStatus, int $paid, int $balance): void
+    {
+        $summary = $lead->fresh()->financialSummary();
+        $financials = $summary['financials'];
+        $this->assertSame('confirmed', $summary['reservation_status']);
+        $this->assertSame($paymentStatus, $summary['payment_status']);
+        $this->assertSame(650000, $financials['booking_total_centavos']);
+        $this->assertSame($paid, $financials['verified_payments_centavos']);
+        $this->assertSame(0, $financials['completed_refunds_centavos']);
+        $this->assertSame($balance, $financials['remaining_balance_centavos']);
+        $this->assertSame(0, $financials['overpayment_centavos']);
+        $this->assertSame(0, $financials['promotion_discount_centavos'] + $financials['statutory_discount_centavos']);
+        $this->assertSame(0, $financials['modification_fee_centavos'] + $financials['reschedule_fee_centavos']);
+        $this->assertFalse($lead->refundRequests()->exists());
     }
 
     public function test_multi_unit_cash_on_arrival_collects_group_cash_across_all_units(): void

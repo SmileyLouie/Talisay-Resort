@@ -204,7 +204,7 @@ class WalletPaymentAndActivityTest extends TestCase
         $this->assertSame('pending', $payment->status);
         $this->assertSame('pending', $payment->booking->status);
 
-        $this->actingAs($this->guest)->get($page)->assertSee('Checking your payment');
+        $this->actingAs($this->guest)->get($page)->assertSee('Payment submitted for verification');
     }
 
     public function test_admin_can_send_a_wrong_receipt_back_and_the_guest_sends_again(): void

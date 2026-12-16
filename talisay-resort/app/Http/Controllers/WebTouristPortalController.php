@@ -1780,7 +1780,7 @@ class WebTouristPortalController extends WebControllers
         }
 
         $method = PaymentMethod::lookup($payment->gateway);
-        $localGcash = (! $viaXendit && $payment->gateway === 'gcash')
+        $localGcash = (! $viaXendit && $payment->gateway === 'gcash' && empty($payment->metadata['booking_change_quote_id']))
             ? app(\App\Services\LocalGcashService::class)->qrDetails($payment, $request)
             : null;
 

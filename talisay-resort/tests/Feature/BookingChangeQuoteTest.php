@@ -7,8 +7,11 @@ use App\Models\Booking;
 use App\Models\Payment;
 use App\Models\SystemSetting;
 use App\Models\User;
+use App\Services\Pricing\BookingFinancials;
 use App\Services\BookingService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -64,6 +67,7 @@ class BookingChangeQuoteTest extends TestCase
 
     public function test_change_requiring_deposit_stages_until_staff_verifies_it(): void
     {
+        Storage::fake('public');
         [$booking, $unit] = $this->reservation('gcash');
         $original = $booking->payment;
         app(BookingService::class)->approvePayment($original);
@@ -80,8 +84,23 @@ class BookingChangeQuoteTest extends TestCase
         $this->assertSame(2, Payment::count());
         $this->assertNotSame($unit->id, $booking->fresh()->accommodation_unit_id);
         $payment = Payment::findOrFail($paymentId);
-        $payment->update(['proof_path' => 'payments/test-receipt.jpg', 'transaction_id' => '0123456789012']);
-        app(BookingService::class)->approvePayment($payment);
+        $this->actingAs($booking->user, 'web')
+            ->get(route('tourist.payments.send', $payment))
+            ->assertOk()
+            ->assertSee('id="paysendProof"', false)
+            ->assertDontSee('Pay with GCash Now (Open Screen)');
+        $this->post(route('tourist.payments.upload-proof', $payment), [
+            'from' => 'page',
+            'amount_sent' => '250.00',
+            'reference_number' => '0123456789012',
+            'proof_image' => UploadedFile::fake()->image('deposit.jpg'),
+        ])->assertSessionHasNoErrors()->assertRedirect(route('tourist.bookings.receipt', $booking));
+        $this->assertSame('pending', $payment->fresh()->status);
+        $this->assertSame(50000, $booking->fresh()->financialSummary()['financials']['verified_payments_centavos']);
+
+        $staff = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($staff, 'web')->post(route('payments.approve', $payment))
+            ->assertSessionHas('success', 'Payment approved successfully.');
         $this->assertSame($unit->id, $booking->fresh()->accommodation_unit_id);
         $this->assertSame(75000, $booking->fresh()->financialSummary()['financials']['verified_payments_centavos']);
         $this->assertSame(500.0, $original->fresh()->amountCollected());
@@ -141,4 +160,76 @@ class BookingChangeQuoteTest extends TestCase
         $this->getJson($ownerEndpoint)->assertForbidden();
     }
 
+    public function test_adding_multiple_rooms_and_a_cottage_then_removing_the_cottage_reconciles_the_group(): void
+    {
+        [$booking, $room, $extraRoom] = $this->reservation('cash');
+        $cottage = AccommodationUnit::create([
+            'unit_number' => 'Q-COTTAGE', 'unit_type' => 'cottage', 'variant' => 'normal',
+            'max_occupancy' => 8, 'price_per_night' => 1234.56, 'is_available' => true,
+        ]);
+
+        $this->assertUnpaidChange($booking, ['add_unit_ids' => [$room->id, $extraRoom->id]], 275000);
+        $this->assertSame(3, $booking->fresh()->groupSiblings()->count());
+
+        $this->assertUnpaidChange($booking, ['add_unit_ids' => [$cottage->id]], 398456);
+        $added = $booking->fresh()->groupSiblings()->sole('accommodation_unit_id', $cottage->id);
+        $this->assertDatabaseHas('bookings', ['id' => $added->id, 'total_amount' => 1234.56]);
+
+        $this->assertUnpaidChange($booking, ['remove_booking_ids' => [$added->id]], 275000);
+        $this->assertSame(Booking::STATUS_CANCELLED, $added->fresh()->status);
+        $this->assertSame(3, $booking->fresh()->groupSiblings()->count());
+    }
+
+    public function test_expired_free_reschedule_requires_a_new_quote_before_dates_change(): void
+    {
+        [$booking] = $this->reservation('cash');
+        SystemSetting::set('reschedule_fee_percent', '0');
+        $checkIn = now()->addDays(17)->toDateString();
+        $selection = [
+            'new_accommodation_unit_id' => $booking->accommodation_unit_id,
+            'reschedule_check_in' => $checkIn,
+            'reschedule_check_out' => now()->addDays(18)->toDateString(),
+        ];
+        $endpoint = "/api/bookings/{$booking->id}/modify";
+        $quote = $this->postJson("$endpoint/preview", $selection)->assertOk()->json('quote_token');
+
+        $this->travel(11)->minutes();
+        $this->postJson($endpoint, $selection + ['quote_token' => $quote])
+            ->assertConflict()->assertJsonPath('code', 'stale_quote');
+        $this->assertSame(0, (int) $booking->fresh()->reschedule_count);
+        $this->assertUnpaidChange($booking, $selection, 100000);
+        $this->assertSame($checkIn, $booking->fresh()->checkInDate()->toDateString());
+        $this->assertSame(1, (int) $booking->fresh()->reschedule_count);
+    }
+
+    private function assertUnpaidChange(Booking $booking, array $selection, int $total): void
+    {
+        $selection += ['new_accommodation_unit_id' => $booking->accommodation_unit_id];
+        $endpoint = "/api/bookings/{$booking->id}/modify";
+        $quote = $this->postJson("$endpoint/preview", $selection)->assertOk();
+        $result = $this->postJson($endpoint, $selection + ['quote_token' => $quote->json('quote_token')])
+            ->assertOk()->assertJsonPath('status', 'committed');
+
+        $expected = [
+            'booking_total_centavos' => $total,
+            'verified_payments_centavos' => 0,
+            'completed_refunds_centavos' => 0,
+            'remaining_balance_centavos' => $total,
+            'overpayment_centavos' => 0,
+            'promotion_discount_centavos' => 0,
+            'statutory_discount_centavos' => 0,
+            'modification_fee_centavos' => 0,
+            'reschedule_fee_centavos' => 0,
+        ];
+        $booking = $booking->fresh();
+        foreach ($expected as $key => $value) {
+            $quote->assertJsonPath("proposed.financials.$key", $value);
+            $result->assertJsonPath("financials.$key", $value);
+            $this->assertSame($value, $booking->financialSummary()['financials'][$key]);
+        }
+        $this->assertSame($total, $booking->groupSiblings()->sum(fn (Booking $item) => BookingFinancials::centavos($item->total_amount)));
+        $this->assertSame(Booking::STATUS_PENDING, $booking->status);
+        $this->assertSame('pending', $booking->payment->status);
+        $this->assertFalse($booking->refundRequests()->exists());
+    }
 }

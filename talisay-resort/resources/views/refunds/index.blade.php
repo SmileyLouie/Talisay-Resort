@@ -81,7 +81,7 @@
         </form>
     </div>
 
-    <div class="table-responsive" style="overflow: visible;">
+    <div class="table-responsive" role="region" aria-label="Refund requests" tabindex="0">
         <table class="table-clean pay-table">
             <thead>
                 <tr>

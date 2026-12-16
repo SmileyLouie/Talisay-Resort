@@ -320,7 +320,7 @@ class XenditPaymentTest extends TestCase
         $this->actingAs($this->guest)->get(route('tourist.payments.send', $payment))
             ->assertOk()
             ->assertSee('Xendit received your payment.')
-            ->assertSee('Reference number')
+            ->assertSee('Transaction Reference Number')
             ->assertSee('Verify and confirm payment');
 
         $this->sendReceipt($payment, '1234567890123', '999')->assertSessionHas('error');

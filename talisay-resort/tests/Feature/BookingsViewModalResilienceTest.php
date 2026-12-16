@@ -32,7 +32,7 @@ class BookingsViewModalResilienceTest extends TestCase
             'reference_no'          => 'TBR-RESIL01',
             'user_id'               => $guest->id,
             'accommodation_unit_id' => $unit->id,
-            'booking_type'          => 'nightly',
+            'booking_type'          => 'regular',
             'booking_date'          => now()->addDays(4)->toDateString(),
             'check_out_date'        => now()->addDays(5)->toDateString(),
             'nights_count'          => 1,

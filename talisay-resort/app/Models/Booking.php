@@ -587,9 +587,17 @@ class Booking extends Model
         $today = now()->toDateString();
         $now = now()->format('Y-m-d H:i:s');
         $approved = [self::STATUS_PAID, self::STATUS_CHECKED_IN];
-        $checkInDate = "date(coalesce(check_in_date, booking_date))";
-        $checkOutDate = "date(coalesce(check_out_date, date(coalesce(check_in_date, booking_date), '+' || CASE WHEN coalesce(nights_count, 0) < 1 THEN 1 ELSE nights_count END || ' days')))";
-        $hourEnd = "datetime(date(coalesce(check_in_date, booking_date)) || ' ' || hour_start, '+' || CASE WHEN coalesce(hours_count, 0) < 1 THEN 1 ELSE hours_count END || ' hours')";
+        $checkInDate = 'date(coalesce(check_in_date, booking_date))';
+        $nights = 'case when coalesce(nights_count, 0) < 1 then 1 else nights_count end';
+        $hours = 'case when coalesce(hours_count, 0) < 1 then 1 else hours_count end';
+
+        if (in_array($query->getConnection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $checkOutDate = "coalesce(check_out_date, timestampadd(day, $nights, $checkInDate))";
+            $hourEnd = "timestampadd(hour, $hours, timestamp($checkInDate, nullif(hour_start, '')))";
+        } else {
+            $checkOutDate = "date(coalesce(check_out_date, date($checkInDate, '+' || $nights || ' days')))";
+            $hourEnd = "datetime($checkInDate || ' ' || hour_start, '+' || $hours || ' hours')";
+        }
 
         $awaitingApproval = function ($q) {
             $q->where('status', self::STATUS_PENDING)

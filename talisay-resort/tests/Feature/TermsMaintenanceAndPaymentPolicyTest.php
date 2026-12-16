@@ -105,7 +105,7 @@ class TermsMaintenanceAndPaymentPolicyTest extends TestCase
         $this->actingAs($admin)
             ->get(route('maintenance.section', 'downpayment'))
             ->assertOk()
-            ->assertSee('Downpayment Policy Maintenance')
+            ->assertSee('Down Payment Policy Maintenance')
             ->assertSee('Live Guest Checkout Preview');
 
         $this->actingAs($admin)
