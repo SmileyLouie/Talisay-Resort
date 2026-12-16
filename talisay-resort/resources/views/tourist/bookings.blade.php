@@ -255,6 +255,18 @@
                                 $bookingTotal = $fin && array_key_exists('booking_total_centavos', $fin)
                                     ? ($fromC($fin['booking_total_centavos']) ?? 0.0)
                                     : $legacyTotal;
+                                $taxExemption = $fin && array_key_exists('tax_exemption_centavos', $fin)
+                                    ? ($fromC($fin['tax_exemption_centavos']) ?? 0.0)
+                                    : 0.0;
+                                $vatWaived = $fin && array_key_exists('vat_waived_centavos', $fin)
+                                    ? ($fromC($fin['vat_waived_centavos']) ?? 0.0)
+                                    : 0.0;
+                                $statutoryDiscount = $fin && array_key_exists('statutory_discount_centavos', $fin)
+                                    ? ($fromC($fin['statutory_discount_centavos']) ?? 0.0)
+                                    : 0.0;
+                                $promoDiscount = $fin && array_key_exists('promotion_discount_centavos', $fin)
+                                    ? ($fromC($fin['promotion_discount_centavos']) ?? 0.0)
+                                    : 0.0;
                                 $verifiedPaid = $fin && array_key_exists('verified_payments_centavos', $fin)
                                     ? ($fromC($fin['verified_payments_centavos']) ?? 0.0)
                                     : $legacyPaid;
@@ -604,6 +616,137 @@
                                         </div>
                                     @endif
 
+                                    @php
+                                        $tbFundedIds = app(\App\Services\Pricing\BookingFinancials::class)->fundedBookingIds($booking, true, $groupItems->pluck('id')->all());
+                                        $tbAllPayments = \App\Models\Payment::whereIn('booking_id', $tbFundedIds)->orderBy('id')->get();
+                                        $tbChangeQuotes = \App\Models\BookingChangeQuote::where('booking_id', $booking->id)
+                                            ->whereNotNull('result')
+                                            ->orderByDesc('id')
+                                            ->get();
+                                        $tbOpenChangeQuote = $tbChangeQuotes->first(function ($q) use ($tbAllPayments) {
+                                            if (($q->result['status'] ?? null) !== 'awaiting_payment' || ! $q->deposit_payment_id) {
+                                                return false;
+                                            }
+                                            $dep = $tbAllPayments->firstWhere('id', (int) $q->deposit_payment_id);
+                                            return $dep && $dep->status === 'pending' && $q->expires_at && $q->expires_at->isFuture();
+                                        });
+                                        $tbOpenDepositPay = $tbOpenChangeQuote ? $tbAllPayments->firstWhere('id', (int) $tbOpenChangeQuote->deposit_payment_id) : null;
+                                        $tbReviewQuote = ! $tbOpenChangeQuote ? $tbChangeQuotes->first(fn ($q) => ($q->result['status'] ?? null) === 'review_required') : null;
+                                        $tbCommittedQuotes = $tbChangeQuotes->filter(fn ($q) => ($q->result['status'] ?? null) === 'committed')->values();
+                                    @endphp
+
+                                    @if($tbOpenChangeQuote && $tbOpenDepositPay)
+                                        @php
+                                            $tbProp = is_array($tbOpenChangeQuote->result['proposed_summary'] ?? null) ? $tbOpenChangeQuote->result['proposed_summary'] : null;
+                                            $tbDepSubmitted = (bool) ($tbOpenDepositPay->proof_path || $tbOpenDepositPay->guestReference());
+                                            $tbDepRef = $tbOpenDepositPay->guestReference();
+                                        @endphp
+                                        <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5 text-xs text-indigo-950 space-y-1.5">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <span class="font-bold text-indigo-900">
+                                                    <i class="bi bi-arrow-repeat me-1"></i>Pending Modification · Original reservation remains active
+                                                </span>
+                                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold {{ $tbDepSubmitted ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-indigo-100 text-indigo-800 border border-indigo-200' }}">
+                                                    {{ $tbDepSubmitted ? 'Submitted · Awaiting Verification' : 'Awaiting Additional Deposit' }}
+                                                </span>
+                                            </div>
+                                            @if($tbProp)
+                                                <div class="text-[11.5px] text-indigo-900/90 space-y-0.5">
+                                                    <div>
+                                                        <strong>Proposed stay:</strong>
+                                                        {{ \Carbon\Carbon::parse($tbProp['check_in'])->format('m/d/Y') }} – {{ \Carbon\Carbon::parse($tbProp['check_out'])->format('m/d/Y') }}
+                                                        @if(!empty($tbProp['units'])) · {{ implode(', ', $tbProp['units']) }} @endif
+                                                    </div>
+                                                    <div class="flex flex-wrap gap-x-3 gap-y-0.5">
+                                                        <span>Proposed Total: <strong>₱{{ number_format(($tbProp['booking_total_centavos'] ?? 0) / 100, 2) }}</strong></span>
+                                                        @if(($tbProp['tax_exemption_centavos'] ?? 0) > 0)
+                                                            <span class="text-emerald-800">VAT Exemption: <strong>−₱{{ number_format($tbProp['tax_exemption_centavos'] / 100, 2) }}</strong></span>
+                                                        @endif
+                                                        @if(($tbProp['statutory_discount_centavos'] ?? 0) > 0)
+                                                            <span class="text-emerald-800">Statutory Discount: <strong>−₱{{ number_format($tbProp['statutory_discount_centavos'] / 100, 2) }}</strong></span>
+                                                        @endif
+                                                        <span>Additional Deposit: <strong>₱{{ number_format(($tbProp['additional_deposit_centavos'] ?? 0) / 100, 2) }}</strong></span>
+                                                    </div>
+                                                </div>
+                                            @endif
+                                            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                                @if($tbDepSubmitted)
+                                                    <span class="text-[11px] font-semibold text-amber-800">
+                                                        Deposit submitted (₱{{ number_format((float) $tbOpenDepositPay->amount, 2) }}@if($tbDepRef) · Ref {{ $tbDepRef }}@endif). Changes apply automatically once verified.
+                                                    </span>
+                                                @else
+                                                    <span class="text-[11px] text-indigo-800">Submit the additional deposit of <strong>₱{{ number_format((float) $tbOpenDepositPay->amount, 2) }}</strong> to confirm these changes.</span>
+                                                    <a href="{{ route('tourist.payments.send', $tbOpenDepositPay) }}" class="bg-ocean-600 hover:bg-ocean-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg no-underline">
+                                                        Pay Additional Deposit
+                                                    </a>
+                                                @endif
+                                            </div>
+                                        </div>
+                                    @elseif($tbReviewQuote)
+                                        <div class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 space-y-1">
+                                            <div class="font-bold text-amber-900">
+                                                <i class="bi bi-exclamation-circle-fill text-amber-600 me-1"></i>Modification Deposit Verified — Action Required
+                                            </div>
+                                            <p class="mb-0 text-[11.5px] text-amber-900">
+                                                {{ $tbReviewQuote->result['message'] ?? 'Your modification deposit was verified and credited to your reservation, but the earlier changes could not be applied. Your original reservation remains active.' }}
+                                            </p>
+                                            <p class="mb-0 text-[11px] font-semibold text-amber-800">
+                                                You can open Modify Booking to submit a new quote using your verified credit, or request a refund for any overpayment below.
+                                            </p>
+                                        </div>
+                                    @endif
+
+                                    @if($tbAllPayments->count() > 1 || $tbCommittedQuotes->isNotEmpty())
+                                        <details class="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-700">
+                                            <summary class="cursor-pointer font-bold text-slate-800 select-none">
+                                                Payment Transactions ({{ $tbAllPayments->count() }})@if($tbCommittedQuotes->isNotEmpty()) · Completed Adjustments ({{ $tbCommittedQuotes->count() }})@endif
+                                            </summary>
+                                            <div class="mt-2 space-y-1.5">
+                                                @foreach($tbAllPayments as $txPay)
+                                                    @php
+                                                        $txCollected = round((float) $txPay->amountCollected(), 2);
+                                                        $txRef = $txPay->guestReference() ?: $txPay->transaction_id;
+                                                        $txIsChange = ! empty(($txPay->metadata ?? [])['booking_change_quote_id']);
+                                                        $txStatusLabel = match (true) {
+                                                            $txPay->status === 'success' || $txCollected > 0 => 'Verified',
+                                                            $txPay->status === 'failed' => 'Declined',
+                                                            $txPay->proof_path || $txPay->guestReference() => 'Submitted · Awaiting Verification',
+                                                            default => 'Pending',
+                                                        };
+                                                        $txStatusCls = match ($txStatusLabel) {
+                                                            'Verified' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                                            'Declined' => 'bg-rose-50 text-rose-700 border-rose-200',
+                                                            default => 'bg-amber-50 text-amber-800 border-amber-200',
+                                                        };
+                                                    @endphp
+                                                    <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] border-b border-slate-200/70 pb-1 last:border-b-0 last:pb-0">
+                                                        <div>
+                                                            <span class="font-semibold text-slate-800">{{ $txIsChange ? 'Modification Deposit' : 'Reservation Payment' }}</span>
+                                                            <span class="text-slate-500">· {{ strtoupper((string) $txPay->gateway) }}@if($txRef) · {{ $txRef }}@endif · {{ $txPay->created_at?->timezone(config('app.timezone'))->format('m/d/Y g:i A') }}</span>
+                                                        </div>
+                                                        <div class="flex items-center gap-2">
+                                                            <strong>₱{{ number_format($txCollected > 0 ? $txCollected : (float) $txPay->amount, 2) }}</strong>
+                                                            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold border {{ $txStatusCls }}">{{ $txStatusLabel }}</span>
+                                                        </div>
+                                                    </div>
+                                                @endforeach
+                                                @if($tbCommittedQuotes->isNotEmpty())
+                                                    <div class="pt-1 border-t border-slate-200 space-y-1">
+                                                        <div class="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">Completed Reservation Adjustments</div>
+                                                        @foreach($tbCommittedQuotes as $cq)
+                                                            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                                                                <span>Adjustment #{{ $cq->id }} · {{ $cq->updated_at?->timezone(config('app.timezone'))->format('m/d/Y g:i A') }}</span>
+                                                                @if(isset($cq->result['financials']['booking_total_centavos']))
+                                                                    <strong class="text-slate-800">Updated Total ₱{{ number_format($cq->result['financials']['booking_total_centavos'] / 100, 2) }}</strong>
+                                                                @endif
+                                                            </div>
+                                                        @endforeach
+                                                    </div>
+                                                @endif
+                                            </div>
+                                        </details>
+                                    @endif
+
                                     @if($cancelReqStatus !== '')
                                         <div class="text-xs rounded-xl px-3 py-2 border {{ $cancelReqPending ? 'bg-amber-50 border-amber-200 text-amber-900' : ($cancelReqStatus === 'approved' ? 'bg-rose-50 border-rose-200 text-rose-900' : 'bg-slate-50 border-slate-200 text-slate-800') }}">
                                             <div class="font-bold">
@@ -626,6 +769,29 @@
                                 <div
                                     class="text-left md:text-right space-y-2.5 border-t md:border-t-0 pt-4 md:pt-0 border-slate-100 flex flex-col md:items-end justify-between md:min-w-[240px]">
                                     <div class="w-full rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5 text-left">
+                                        @if($promoDiscount > 0.009)
+                                            <div class="flex items-center justify-between gap-3 text-xs text-emerald-700">
+                                                <span>Applied Promotion</span>
+                                                <span class="font-bold">−₱{{ number_format($promoDiscount, 2) }}</span>
+                                            </div>
+                                        @endif
+                                        @if($taxExemption > 0.009)
+                                            <div class="flex items-center justify-between gap-3 text-xs text-emerald-700">
+                                                <span>VAT Exemption</span>
+                                                <span class="font-bold">−₱{{ number_format($taxExemption, 2) }}</span>
+                                            </div>
+                                        @elseif($vatWaived > 0.009)
+                                            <div class="flex items-center justify-between gap-3 text-xs text-emerald-700">
+                                                <span>VAT Exemption</span>
+                                                <span class="font-bold">₱{{ number_format($vatWaived, 2) }} waived</span>
+                                            </div>
+                                        @endif
+                                        @if($statutoryDiscount > 0.009)
+                                            <div class="flex items-center justify-between gap-3 text-xs text-emerald-700">
+                                                <span>Approved Statutory Discount</span>
+                                                <span class="font-bold">−₱{{ number_format($statutoryDiscount, 2) }}</span>
+                                            </div>
+                                        @endif
                                         <div class="flex items-center justify-between gap-3 text-xs text-slate-600">
                                             <span>{{ $resStatusKey === 'cancelled' ? 'Final Settlement' : 'Booking Total' }}</span>
                                             <span class="font-bold text-slate-900">₱{{ number_format($bookingTotal, 2) }}</span>
@@ -694,10 +860,12 @@
                                             }
                                             $modifyActionAllowed = $contractActions && isset($contractActions['modify'])
                                                 ? (bool) ($contractActions['modify']['allowed'] ?? false)
-                                                : ($canChangeUnit || $canExtendStay || $canAddRoom);
+                                                : (($canChangeUnit || $canExtendStay || $canAddRoom) && ! ($tbOpenChangeQuote ?? null));
                                             $modifyActionReason = $contractActions && isset($contractActions['modify'])
                                                 ? ($contractActions['modify']['message'] ?? null)
-                                                : ($cancelReqPending ? 'Your cancellation request is under review. Modifications are currently unavailable.' : null);
+                                                : (($tbOpenChangeQuote ?? null)
+                                                    ? 'A pending modification is awaiting deposit verification.'
+                                                    : ($cancelReqPending ? 'Your cancellation request is under review. Modifications are currently unavailable.' : null));
                                         @endphp
                                         @if($canChangeUnit || $canExtendStay || $canAddRoom || $cancelReqPending)
                                             @if($modifyActionAllowed)
@@ -726,6 +894,7 @@
                                                     'amount' => (float) $gi->total_amount,
                                                     'guests' => (int) $gi->guests_count,
                                                 ])->values()->all(),
+                                                'guest_roster' => app(\App\Services\BookingChangeParty::class)->roster($groupItems),
                                                 'activity_ids' => $booking->activities->pluck('resort_activity_id')->filter()->values(),
                                                 'can_change' => $canChangeUnit,
                                                 'can_extend' => $canExtendStay,
@@ -874,7 +1043,7 @@
                                             @endphp
                                             @if($canRequestCancel)
                                                 <button type="button" data-action-cancel="{{ $booking->id }}"
-                                                    onclick="openCancelModal({{ $booking->id }}, {{ Js::from($booking->displayReference()) }}, {{ Js::from($cancelPreview['message']) }}, {{ (float) ($cancelPreview['refund'] ?? 0) }}, {{ (float) ($cancelPreview['paid'] ?? $verifiedPaid) }})"
+                                                    onclick="openCancelModal({{ $booking->id }}, {{ Js::from($booking->displayReference()) }}, {{ Js::from($cancelPreview['message']) }}, {{ (float) ($cancelPreview['refund'] ?? 0) }}, {{ (float) ($cancelPreview['paid'] ?? $verifiedPaid) }}, {{ (float) ($cancelPreview['tax_exemption'] ?? 0) }}, {{ (float) ($cancelPreview['vat_waived'] ?? 0) }}, {{ (float) ($cancelPreview['statutory_discount'] ?? 0) }})"
                                                     class="stay-action-btn is-muted">
                                                     <i class="bi bi-x-circle" aria-hidden="true"></i>Request Cancellation
                                                 </button>
@@ -1864,10 +2033,12 @@
                     <div id="modifyUnitCatalog" class="hidden" aria-hidden="true">
                         @foreach($modifyRooms as $unit)
                             <button type="button" class="modify-unit-option" data-id="{{ $unit->id }}" data-type="room"
+                                data-capacity="{{ $unit->totalCapacityWithExtras() }}" data-available="{{ (int) $unit->is_available }}" data-hourly="{{ (int) $unit->allowsHourly() }}" data-hourly-rate="{{ $unit->hourlyRate() }}"
                                 data-price="{{ $unit->price_per_night }}" data-label="{{ $unit->unit_number }}"></button>
                         @endforeach
                         @foreach($modifyCottages as $unit)
                             <button type="button" class="modify-unit-option" data-id="{{ $unit->id }}" data-type="cottage"
+                                data-capacity="{{ $unit->totalCapacityWithExtras() }}" data-available="{{ (int) $unit->is_available }}" data-hourly="{{ (int) $unit->allowsHourly() }}" data-hourly-rate="{{ $unit->hourlyRate() }}"
                                 data-price="{{ $unit->price_per_night }}" data-label="{{ $unit->unit_number }}"></button>
                         @endforeach
                     </div>
@@ -1938,6 +2109,19 @@
                             </div>
                         </div>
                     </div>
+
+                    <section id="modifyPartyEditor" class="hidden space-y-3" aria-labelledby="modifyPartyTitle">
+                        <h4 id="modifyPartyTitle" class="text-sm font-bold mb-1">Accommodations and guests</h4>
+                        <div data-party-stays class="space-y-2"></div>
+                        <label data-party-add-row class="text-xs font-bold">Add accommodation
+                            <select class="form-select mt-1 text-sm" data-party-add aria-label="Add accommodation"></select>
+                        </label>
+                        <div class="space-y-2">
+                            <h5 class="text-xs font-bold mb-0">Guest assignments</h5>
+                            <div data-party-guests class="space-y-1.5"></div>
+                        </div>
+                        <p data-party-error role="status" class="text-xs text-rose-700 font-semibold mb-0" hidden></p>
+                    </section>
 
                     <div id="modifyChangeSection" class="hidden">
                         <div id="modifyGroupUnitSwitcher" class="hidden mb-3 space-y-2">
@@ -2678,6 +2862,7 @@
 @endsection
 
 @push('scripts')
+    <script src="{{ asset('js/booking-change-party.js') }}?v={{ filemtime(public_path('js/booking-change-party.js')) }}"></script>
     <script src="/js/qrcode.min.js"></script>
     <script>
         const unitTotalSum = {{ $accommodationUnits->sum('price_per_night') }};
@@ -3000,6 +3185,8 @@
         let modifyRemovedBookingIds = new Set();
         let modifySubmitting = false;
         let modifyBackendPreviewTimer = null;
+        let modifyPartyEditor = null;
+        let modifyPreviewSequence = 0;
         window.__bookingActionsCache = window.__bookingActionsCache || {};
 
         function showModifyInlineError(msg) {
@@ -3032,6 +3219,7 @@
 
         function modifyHasUnsavedChanges() {
             if (!modifyMeta || !modifyMeta.id) return false;
+            if (modifyPartyEditor?.dirty()) return true;
             const cur = currentModifyStateSnapshot();
             if (window.TalisayTourist && typeof window.TalisayTourist.hasModificationChanges === 'function') {
                 return window.TalisayTourist.hasModificationChanges(modifyMeta, cur);
@@ -3080,7 +3268,10 @@
                 } else {
                     btn.textContent = modifyPayDueAmount() > 0 ? 'Continue to Payment' : 'Confirm Changes';
                 }
-            } else btn.textContent = 'Review Changes';
+            } else {
+                btn.textContent = 'Review Changes';
+                syncModifyPartyControls();
+            }
         }
 
         function refreshModifyModal() {
@@ -3495,7 +3686,10 @@
                     if (pf.accommodation_subtotal_centavos != null) rows.push(['Accommodation Subtotal', fmtC(pf.accommodation_subtotal_centavos)]);
                     if (pf.additional_charges_centavos > 0) rows.push(['Additional Services', fmtC(pf.additional_charges_centavos)]);
                     if (pf.promotion_discount_centavos > 0) rows.push(['Applied Promotion', '−' + fmtC(pf.promotion_discount_centavos), 'text-emerald-700']);
+                    if (pf.tax_exemption_centavos > 0) rows.push(['VAT Exemption', '−' + fmtC(pf.tax_exemption_centavos), 'text-emerald-700']);
+                    else if (pf.vat_waived_centavos > 0) rows.push(['VAT Exemption', fmtC(pf.vat_waived_centavos) + ' VAT waived', 'text-emerald-700']);
                     if (pf.statutory_discount_centavos > 0) rows.push(['Approved Statutory Discount', '−' + fmtC(pf.statutory_discount_centavos), 'text-emerald-700']);
+                    if (pf.tax_added_centavos > 0) rows.push(['Applicable Tax (VAT)', '+' + fmtC(pf.tax_added_centavos)]);
                     if (pf.modification_fee_centavos > 0) rows.push(['Modification Fee', fmtC(pf.modification_fee_centavos)]);
                     if (pf.reschedule_fee_centavos > 0) rows.push(['Rescheduling Fee', fmtC(pf.reschedule_fee_centavos)]);
                     rows.push(['Updated Booking Total', fmtC(pf.booking_total_centavos), 'text-slate-900 font-extrabold border-t border-slate-200 pt-1.5']);
@@ -3561,8 +3755,11 @@
 
         async function showModifyReviewStep(isStaleRefresh) {
             showModifyInlineError('');
+            if (modifyPartyEditor && !currentModifyStateSnapshot().extend_on && !isStaleRefresh
+                && (!modifyQuoteToken || !modifyPartyQuoteMatches())) return;
             if (!isStaleRefresh) {
-                const previewRes = await runModifyBackendPreview(true);
+                const previewRes = modifyPartyEditor && modifyPartyQuoteMatches()
+                    ? { ok: true } : await runModifyBackendPreview(true);
                 if (previewRes && previewRes.ok === false && !previewRes.fallback) {
                     return;
                 }
@@ -3629,6 +3826,12 @@
             if (secondaryRemovals.length > 0) {
                 payload.remove_booking_ids = secondaryRemovals;
             }
+            if (modifyPartyEditor && !cur.extend_on) {
+                delete payload.new_accommodation_unit_id;
+                delete payload.add_unit_ids;
+                delete payload.remove_booking_ids;
+                Object.assign(payload, modifyPartyEditor.payload());
+            }
             const origActs = (Array.isArray(modifyMeta?.activity_ids) ? modifyMeta.activity_ids : []).map(String).sort().join(',');
             const curActs = cur.activity_ids.map(String).sort().join(',');
             if (origActs !== curActs) {
@@ -3641,10 +3844,33 @@
             return payload;
         }
 
+        function modifyPartyQuoteMatches() {
+            return modifyLastPreviewSelection
+                && JSON.stringify(modifyLastPreviewSelection) === JSON.stringify(buildModifyContractSelection());
+        }
+
+        function syncModifyPartyControls() {
+            if (!modifyMeta) return;
+            const extending = currentModifyStateSnapshot().extend_on;
+            const active = Boolean(modifyPartyEditor) && !extending;
+            document.getElementById('modifyPartyEditor').classList.toggle('hidden', !active);
+            document.getElementById('modifyChangeSection').classList.toggle('hidden', active || !modifyMeta.can_change);
+            document.querySelectorAll('[data-modify-dd="add-room"], [data-modify-dd="add-cottage"], #modifyAddRoomHint').forEach(el => el.classList.toggle('hidden', active));
+            if (modifyStep !== 'edit' || modifySubmitting) return;
+            document.getElementById('modifySubmitBtn').disabled = active
+                && Boolean(modifyPartyEditor.error() || !modifyQuoteToken || !modifyPartyQuoteMatches());
+        }
+
         async function runModifyBackendPreview(force) {
             const targetId = modifyLeadBookingId || modifyMeta?.id;
             if (!targetId) return { ok: false, fallback: true };
             const cur = currentModifyStateSnapshot();
+            const sequence = ++modifyPreviewSequence;
+            if (modifyPartyEditor && !cur.extend_on && modifyPartyEditor.error()) {
+                modifyQuoteToken = '';
+                syncModifyPartyControls();
+                return { ok: false, fallback: false };
+            }
             if (cur.extend_on) {
                 // Extensions use the dedicated /extend/preview endpoint rather than /modify/preview
                 modifyBackendPreview = null;
@@ -3674,12 +3900,15 @@
                     credentials: 'same-origin',
                     body: JSON.stringify(payload),
                 });
+                const data = await res.json().catch(() => null);
+                if (sequence !== modifyPreviewSequence || targetId !== (modifyLeadBookingId || modifyMeta?.id)
+                    || JSON.stringify(payload) !== JSON.stringify(buildModifyContractSelection())) return { ok: false, fallback: false };
                 if (res.status === 404 || res.status === 405) {
                     modifyBackendPreview = null;
                     modifyLastPreviewSelection = null;
-                    return { ok: false, fallback: true };
+                    if (modifyPartyEditor) showModifyInlineError('Could not get an updated quote. Try again.');
+                    return { ok: false, fallback: !modifyPartyEditor };
                 }
-                const data = await res.json().catch(() => null);
                 if (!res.ok) {
                     modifyBackendPreview = null;
                     modifyLastPreviewSelection = null;
@@ -3688,6 +3917,7 @@
                     if (qtEl) qtEl.value = '';
                     const parsed = window.TalisayTourist ? window.TalisayTourist.parseApiError(res.status, data) : { message: data?.message };
                     if (parsed.message) showModifyInlineError(parsed.message);
+                    syncModifyPartyControls();
                     return { ok: false, fallback: false, message: parsed.message || '' };
                 }
                 showModifyInlineError('');
@@ -3697,9 +3927,11 @@
                 const qtEl = document.getElementById('modifyQuoteToken');
                 if (qtEl) qtEl.value = modifyQuoteToken;
                 applyBackendPreviewToFooter(data);
+                syncModifyPartyControls();
                 return { ok: true, fallback: false, data };
             } catch (_) {
-                return { ok: false, fallback: true };
+                if (sequence === modifyPreviewSequence && modifyPartyEditor) showModifyInlineError('Could not get an updated quote. Try again.');
+                return { ok: false, fallback: !modifyPartyEditor };
             }
         }
 
@@ -3716,7 +3948,10 @@
 
             const lines = [];
             if (pf.promotion_discount_centavos > 0) lines.push('Applied Promotion: −' + fmtC(pf.promotion_discount_centavos));
+            if (pf.tax_exemption_centavos > 0) lines.push('VAT Exemption: −' + fmtC(pf.tax_exemption_centavos));
+            else if (pf.vat_waived_centavos > 0) lines.push('VAT Exemption: ' + fmtC(pf.vat_waived_centavos) + ' VAT waived');
             if (pf.statutory_discount_centavos > 0) lines.push('Approved Statutory Discount: −' + fmtC(pf.statutory_discount_centavos));
+            if (pf.tax_added_centavos > 0) lines.push('Applicable Tax (VAT): +' + fmtC(pf.tax_added_centavos));
             if (pf.modification_fee_centavos > 0) lines.push('Modification Fee: +' + fmtC(pf.modification_fee_centavos));
             if (pf.reschedule_fee_centavos > 0) lines.push('Rescheduling Fee: +' + fmtC(pf.reschedule_fee_centavos));
             if (pf.additional_deposit_centavos > 0) lines.push('Additional Down Payment Required: ' + fmtC(pf.additional_deposit_centavos));
@@ -3842,6 +4077,8 @@
         }
 
         function openModifyModal(meta) {
+            modifyPreviewSequence++;
+            modifyPartyEditor = null;
             modifyMeta = Object.assign({}, meta || {});
             modifyLeadBookingId = modifyMeta.id;
             // Apply live backend Layer 1 eligibility actions if cached
@@ -3977,6 +4214,18 @@
 
             closeAllModifyDropdowns();
             buildModifyAddRoomMenus();
+            if ((meta.can_change || meta.can_add_room) && meta.guest_roster && meta.group_units?.every(unit => unit.unit_id)
+                && typeof window.createBookingChangeParty === 'function') {
+                const catalog = [...document.querySelectorAll('#modifyUnitCatalog .modify-unit-option')].map(el => ({
+                    id: Number(el.dataset.id), name: el.dataset.label, capacity: Number(el.dataset.capacity),
+                    available: el.dataset.available === '1', hourly: el.dataset.hourly === '1',
+                    rate: Number(meta.stay_type === 'hour' ? el.dataset.hourlyRate : el.dataset.price),
+                }));
+                modifyPartyEditor = window.createBookingChangeParty(document.getElementById('modifyPartyEditor'), meta, catalog, () => {
+                    showModifyInlineError('');
+                    recalculateModifyTotals();
+                });
+            }
             recalculateModifyTotals();
             clearModifySubmitLock();
             document.getElementById('modifyBookingModal').classList.remove('hidden');
@@ -3985,6 +4234,11 @@
 
         function toggleModifyExtend() {
             const on = document.getElementById('modifyExtendToggle').checked;
+            if (on && modifyPartyEditor?.dirty()) {
+                document.getElementById('modifyExtendToggle').checked = false;
+                showModifyInlineError('Confirm or discard your accommodation and guest changes before extending the stay.');
+                return;
+            }
             if (on && document.getElementById('modifyRescheduleToggle')?.checked) {
                 document.getElementById('modifyRescheduleToggle').checked = false;
                 toggleModifyReschedule(true);
@@ -4044,7 +4298,7 @@
             if (outEl) {
                 const base = inEl?.value || modifyMeta?.check_in || minIn;
                 const next = new Date(base + 'T00:00:00');
-                next.setDate(next.getDate() + Math.max(1, modifyNightsCount || 1));
+                next.setDate(next.getDate() + 1);
                 outEl.min = next.toISOString().slice(0, 10);
                 if (!outEl.value) outEl.value = modifyMeta?.check_out || outEl.min;
             }
@@ -4156,6 +4410,9 @@
 
             modifyUnitAvailability = {};
             results.forEach((row) => { modifyUnitAvailability[row.id] = row; });
+            if (modifyPartyEditor && !currentModifyStateSnapshot().extend_on) {
+                modifyPartyEditor.applyAvailability(results.map(row => [Number(row.id), row.available]));
+            }
             applyModifyUnitAvailability();
             buildModifyAddRoomMenus();
             recalculateModifyTotals();
@@ -4370,6 +4627,17 @@
         }
 
         function recalculateModifyTotals() {
+            syncModifyPartyControls();
+            if (modifyPartyEditor && !currentModifyStateSnapshot().extend_on) {
+                if (modifyStep === 'edit' && !modifyPartyQuoteMatches()) {
+                    document.getElementById('modifyNewTotalDisplay').textContent = '—';
+                    document.getElementById('modifyFeeLines').replaceChildren();
+                    document.getElementById('modifyDiffAmount').textContent = '—';
+                    document.getElementById('modifyBreakdownHint').textContent = 'Amounts update once the accommodation and guest assignments are valid.';
+                    scheduleModifyBackendPreview();
+                }
+                return;
+            }
             const activitiesTotal = activityAddonTotal(document.getElementById('modifyActivitiesBlock'));
             const selectedId = document.getElementById('modifyNewUnitId')?.value;
             const selectedOpt = selectedId ? document.querySelector(`.modify-unit-option[data-id="${selectedId}"]`) : null;
@@ -4464,6 +4732,11 @@
             }
             const cur = currentModifyStateSnapshot();
             const useContractCommit = Boolean(modifyQuoteToken) && !cur.extend_on;
+            if (modifyPartyEditor && !cur.extend_on && (!useContractCommit || !modifyPartyQuoteMatches())) {
+                showModifyEditStep();
+                showModifyInlineError('Review an updated quote before confirming these changes.');
+                return;
+            }
             const csrfToken = document.querySelector('#modifyBookingForm input[name="_token"]')?.value || '';
 
             try {
@@ -4734,11 +5007,19 @@
             document.getElementById('specialCalculatedTotal').textContent = '₱' + total.toLocaleString('en-US', { minimumFractionDigits: 2 });
         }
 
-        function openCancelModal(bookingId, refNo, refundNote, refundAmt, paidAmt) {
+        function openCancelModal(bookingId, refNo, refundNote, refundAmt, paidAmt, taxExAmt, vatWaivedAmt, statDiscAmt) {
             const form = document.getElementById('cancelBookingForm');
             form.action = '/tourist/bookings/' + bookingId + '/cancel';
             document.getElementById('cancelBookingRef').textContent = refNo || '';
-            document.getElementById('cancelRefundNote').textContent = refundNote || 'Your cancellation request will be reviewed according to the resort cancellation policy.';
+            const statParts = [];
+            const txEx = Number(taxExAmt || 0);
+            const vw = Number(vatWaivedAmt || 0);
+            const sd = Number(statDiscAmt || 0);
+            if (txEx > 0.009) statParts.push('VAT Exemption: −₱' + txEx.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+            else if (vw > 0.009) statParts.push('VAT Exemption: ₱' + vw.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' VAT waived');
+            if (sd > 0.009) statParts.push('Approved Statutory Discount: −₱' + sd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+            const baseNote = refundNote || 'Your cancellation request will be reviewed according to the resort cancellation policy.';
+            document.getElementById('cancelRefundNote').textContent = statParts.length > 0 ? (baseNote + ' (' + statParts.join(' · ') + ')') : baseNote;
             document.getElementById('cancellation_reason').value = '';
             const alertBox = document.getElementById('cancelModalAlert');
             if (alertBox) { alertBox.classList.add('hidden'); alertBox.textContent = ''; }

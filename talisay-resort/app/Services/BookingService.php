@@ -1215,8 +1215,34 @@ class BookingService
         $completed = $payments->sum(fn (Payment $item) => BookingFinancials::centavos($item->amountRefunded())) / 100.0;
         $net = max(0, round($paid - $completed, 2));
 
+        $chargedItems = $booking->newCollection(($group ? $booking->groupSiblings() : collect([$booking]))->all());
+        $chargedItems->loadMissing(['discountClaims', 'activities']);
+        $previewTaxExemptionC = $chargedItems->sum(fn (Booking $item) => $item->tax_pricing_method === \App\Models\TaxConfiguration::METHOD_EXCLUSIVE
+            ? 0
+            : (int) ($item->policy_snapshot['tax_exemption_centavos'] ?? 0));
+        $previewVatWaivedC = $chargedItems->sum(fn (Booking $item) => (int) ($item->policy_snapshot['vat_waived_centavos'] ?? 0));
+        $previewStatDiscC = $chargedItems->sum(function (Booking $item): int {
+            if (isset($item->policy_snapshot['statutory_discount_centavos'])) {
+                return min(BookingFinancials::centavos($item->discount_amount), (int) $item->policy_snapshot['statutory_discount_centavos']);
+            }
+
+            return min(
+                BookingFinancials::centavos($item->discount_amount),
+                $item->discountClaims->where('status', BookingDiscountClaim::STATUS_APPROVED)
+                    ->sum(fn (BookingDiscountClaim $c) => BookingFinancials::centavos($c->computed_amount))
+            );
+        });
+        $statutoryMeta = [
+            'tax_exemption_centavos' => $previewTaxExemptionC,
+            'vat_waived_centavos' => $previewVatWaivedC,
+            'statutory_discount_centavos' => $previewStatDiscC,
+            'tax_exemption' => $previewTaxExemptionC / 100,
+            'vat_waived' => $previewVatWaivedC / 100,
+            'statutory_discount' => $previewStatDiscC / 100,
+        ];
+
         if ($paid <= 0) {
-            return [
+            return $statutoryMeta + [
                 'paid' => 0.0,
                 'percent' => 0,
                 'refund' => 0.0,
@@ -1227,7 +1253,7 @@ class BookingService
         }
 
         if ((int) ($booking->reschedule_count ?? 0) > 0 && ! ResortPolicy::rescheduledBookingRefundable()) {
-            return [
+            return $statutoryMeta + [
                 'paid' => $paid,
                 'percent' => 0,
                 'refund' => 0.0,
@@ -1245,15 +1271,17 @@ class BookingService
         $grossRefund = round($paid * $percent / 100, 2);
         $feePct = ResortPolicy::refundAdminFeePercent();
         $processingFee = ($grossRefund > 0 && $feePct > 0) ? round($grossRefund * ($feePct / 100), 2) : 0.0;
-        $chargedItems = $group ? $booking->groupSiblings() : collect([$booking]);
         $nonFeeBasis = $chargedItems->sum(function (Booking $item): int {
             [$grossAccommodation] = app(DiscountClaimPricing::class)->chargeBases($item);
+            $taxExemption = $item->tax_pricing_method === \App\Models\TaxConfiguration::METHOD_EXCLUSIVE
+                ? 0
+                : (int) ($item->policy_snapshot['tax_exemption_centavos'] ?? 0);
 
-            return max(0, $grossAccommodation - BookingFinancials::centavos($item->discount_amount));
+            return max(0, $grossAccommodation - BookingFinancials::centavos($item->discount_amount) - $taxExemption);
         });
         $quotedFee = ResortPolicy::feeCentavos('cancellation', $nonFeeBasis);
         $refundableBeforeFee = max(0, BookingFinancials::centavos(round($grossRefund - $processingFee - $completed, 2)));
-        $cancellationFee = min($quotedFee, $refundableBeforeFee) / 100;
+        $cancellationFee = round(min($quotedFee, $refundableBeforeFee) / 100, 2);
         $refund = max(0.0, round($grossRefund - $processingFee - $completed - $cancellationFee, 2));
         $kept = round(max(0, $net - $refund), 2);
 
@@ -1267,7 +1295,7 @@ class BookingService
             $message = 'Under the cancellation policy (' . $policy['rule_label'] . '), the ₱'.number_format($paid, 2).' payment is not refunded.';
         }
 
-        return compact('paid', 'percent', 'refund', 'kept', 'rule') + [
+        return compact('paid', 'percent', 'refund', 'kept', 'rule') + $statutoryMeta + [
             'processing_fee' => $processingFee,
             'cancellation_fee' => $cancellationFee,
             'fee_snapshot' => [
@@ -3494,18 +3522,19 @@ class BookingService
      */
     public function rejectPayment(Payment $payment, bool $askAgain = false, ?string $reason = null): Payment
     {
+        $isChangeDeposit = ! empty(($payment->metadata ?? [])['booking_change_quote_id']);
         $askAgain = $askAgain
             && PaymentMethod::needsProof($payment->gateway)
-            && $payment->booking?->status === Booking::STATUS_PENDING;
+            && ($isChangeDeposit || $payment->booking?->status === Booking::STATUS_PENDING);
 
-        DB::transaction(function () use ($payment, $askAgain, $reason) {
+        DB::transaction(function () use ($payment, $askAgain, $reason, $isChangeDeposit) {
             $payment = Payment::query()->lockForUpdate()->findOrFail($payment->id);
             $meta = $payment->metadata ?? [];
             $collected = $payment->amountCollected();
             if ($collected > 0) {
                 $meta['amount_collected'] = $collected;
             }
-            if ($askAgain) {
+            if ($askAgain || $isChangeDeposit) {
                 $meta['proof_status'] = 'rejected';
                 $meta['proof_rejected_reason'] = $reason ?: null;
                 $meta['proof_rejected_at'] = now()->toIso8601String();
@@ -3513,13 +3542,28 @@ class BookingService
             $payment->update(['status' => 'failed', 'metadata' => $meta]);
             AuditLog::log('payment_rejected', $payment);
 
+            if ($isChangeDeposit) {
+                $quote = \App\Models\BookingChangeQuote::where('deposit_payment_id', $payment->id)->lockForUpdate()->first();
+                if ($quote) {
+                    $quote->update([
+                        'result' => array_replace($quote->result ?? [], [
+                            'status' => 'payment_declined',
+                            'payment_id' => $payment->id,
+                            'message' => 'The modification deposit payment was declined'.($reason ? " ({$reason})" : '').'. Your original reservation remains active.',
+                        ]),
+                    ]);
+                }
+
+                return;
+            }
+
             $booking = $payment->booking;
             if (! $askAgain && $booking && $booking->status === Booking::STATUS_PENDING) {
                 $this->cancel($booking, 'Payment declined by the resort.', 'booking_cancelled_payment_declined');
             }
         });
 
-        if (! $askAgain) {
+        if (! $askAgain && ! $isChangeDeposit) {
             foreach ($payment->groupPayments() as $other) {
                 if ($other->status === 'pending' && $other->booking?->status === Booking::STATUS_PENDING) {
                     $this->rejectPayment($other, false, $reason);
@@ -3946,47 +3990,69 @@ class BookingService
                 if ($appliedAmount <= 0 && $booking->discount_id) {
                     $discountModel = Discount::find($booking->discount_id);
                     if ($discountModel) {
-                        $grossSub = round((float) ($booking->subtotal_amount ?: $booking->total_amount), 2);
-                        $actSub = round((float) $booking->activities()->get()->sum(
-                            fn ($a) => (float) ($a->price ?? 0) * max(1, (int) ($a->quantity ?? 1))
-                        ), 2);
-                        $accommSub = max(0.0, round($grossSub - $actSub, 2));
+                        $pricing = app(DiscountClaimPricing::class);
+                        $booking->loadMissing(['accommodationUnit', 'activities']);
+                        [$accommCentavos, $actCentavos] = $pricing->chargeBases($booking);
+                        $grossCentavos = $accommCentavos + $actCentavos;
                         $unitType = $booking->accommodationUnit?->unit_type;
 
-                        $eligibleSub = $booking->isSpecialResort()
-                            ? $grossSub
+                        $eligibleCentavos = $booking->isSpecialResort()
+                            ? $grossCentavos
                             : match ($discountModel->applies_to) {
-                                'room'     => $unitType === 'room' ? $accommSub : 0.0,
-                                'cottage'  => $unitType === 'cottage' ? $accommSub : 0.0,
-                                'activity' => $actSub,
-                                default    => $grossSub,
+                                'room'     => $unitType === 'room' ? $accommCentavos : 0,
+                                'cottage'  => $unitType === 'cottage' ? $accommCentavos : 0,
+                                'activity' => $actCentavos,
+                                default    => $grossCentavos,
                             };
 
-                        $appliedAmount = min(
-                            $grossSub,
-                            round((float) $discountModel->computeAmount(
-                                $eligibleSub,
-                                max(1, (int) ($booking->guests_count ?? 1)),
-                                max(1, (int) ($booking->eligible_discount_guests ?? 1)),
-                                $unitType
-                            ), 2)
-                        );
-                        if ($appliedAmount > 0) {
-                            $netBase = max(0.0, round($grossSub - $appliedAmount, 2));
-                            $taxRate = (float) ($booking->tax_rate_applied ?? 0);
-                            $taxMethod = (string) ($booking->tax_pricing_method ?? 'inclusive');
-                            if ($taxRate > 0 && $taxMethod === 'exclusive') {
-                                $newTaxable = $netBase;
-                                $newTax = round($netBase * ($taxRate / 100), 2);
-                                $newTotal = round($newTaxable + $newTax, 2);
-                            } elseif ($taxRate > 0) {
-                                $newTotal = $netBase;
-                                $newTaxable = round($netBase / (1 + ($taxRate / 100)), 2);
-                                $newTax = round($newTotal - $newTaxable, 2);
-                            } else {
-                                $newTotal = $netBase;
-                                $newTaxable = $netBase;
-                                $newTax = 0.0;
+                        // Never multiply statutory discounts or VAT exemptions by guest count.
+                        $guests = max(1, (int) ($booking->guests_count ?? 1));
+                        $cottageProp = $unitType === 'cottage' && (bool) ($discountModel->cottage_proportional ?? true);
+                        $useSingleGuestShare = $cottageProp || $discountModel->effectiveScope() === Discount::SCOPE_PER_ELIGIBLE_GUEST_SHARE;
+                        $qualifyingCentavos = $useSingleGuestShare && $guests > 1
+                            ? \Brick\Math\BigDecimal::of($eligibleCentavos)->dividedBy($guests, 0, \Brick\Math\RoundingMode::HalfUp)->toInt()
+                            : $eligibleCentavos;
+
+                        $benefit = $pricing->computeClaimBenefit($booking, $discountModel, $qualifyingCentavos);
+                        $appliedCentavos = min($grossCentavos, $benefit['statutory_discount_centavos']);
+                        $appliedAmount = $appliedCentavos / 100;
+
+                        if ($appliedCentavos > 0 || $benefit['tax_exemption_centavos'] > 0 || $benefit['vat_waived_centavos'] > 0) {
+                            $historicFeesCentavos = (int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+                                + (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0);
+                            $recalc = $pricing->computeNetAndTax(
+                                $booking,
+                                $grossCentavos,
+                                $appliedCentavos,
+                                $benefit['is_vat_exempt'] ? $appliedCentavos : 0,
+                                $benefit['tax_exemption_centavos'],
+                                $benefit['exempt_qualifying_centavos'],
+                                $benefit['vat_exempt_sales_centavos']
+                            );
+                            $newTotal = ($recalc['total_centavos'] + $historicFeesCentavos) / 100;
+                            $newTaxable = $recalc['taxable_centavos'] / 100;
+                            $newTax = $recalc['tax_centavos'] / 100;
+
+                            $snapshot = array_replace($booking->policy_snapshot ?? [], [
+                                'statutory_discount_centavos' => $discountModel->isStatutoryGuestDiscount() || $discountModel->requires_id ? $appliedCentavos : 0,
+                                'tax_exemption_centavos' => $benefit['tax_exemption_centavos'],
+                                'vat_waived_centavos' => $benefit['vat_waived_centavos'],
+                                'exempt_qualifying_centavos' => $benefit['exempt_qualifying_centavos'],
+                                'vat_exempt_sales_centavos' => $recalc['exempt_sales_centavos'],
+                            ]);
+
+                            $priceBreakdown = is_array($booking->price_breakdown) ? $booking->price_breakdown : null;
+                            if ($priceBreakdown !== null) {
+                                $priceBreakdown['discount_amount'] = $appliedAmount;
+                                $priceBreakdown['taxable_amount'] = $newTaxable;
+                                $priceBreakdown['tax_amount'] = $newTax;
+                                $priceBreakdown['grand_total'] = $newTotal;
+                                if (isset($priceBreakdown['tax']) && is_array($priceBreakdown['tax'])) {
+                                    $priceBreakdown['tax']['vatable_sales'] = $newTaxable;
+                                    $priceBreakdown['tax']['exempt_sales'] = $recalc['exempt_sales_centavos'] / 100;
+                                    $priceBreakdown['tax']['tax_exemption_amount'] = $benefit['tax_exemption_centavos'] / 100;
+                                    $priceBreakdown['tax']['vat_waived_amount'] = $benefit['vat_waived_centavos'] / 100;
+                                }
                             }
 
                             $booking->update([
@@ -3995,6 +4061,8 @@ class BookingService
                                 'total_amount'                 => $newTotal,
                                 'taxable_amount'               => $newTaxable,
                                 'tax_amount'                   => $newTax,
+                                'policy_snapshot'              => $snapshot,
+                                'price_breakdown'              => $priceBreakdown,
                             ]);
 
                             if ($booking->payment) {
@@ -4004,6 +4072,8 @@ class BookingService
                                 $meta['stay_total'] = $newTotal;
                                 $meta['balance'] = max(0.0, round($newTotal - $collected, 2));
                                 $meta['discount_approved_amount'] = $appliedAmount;
+                                $meta['tax_exemption_amount'] = $benefit['tax_exemption_centavos'] / 100;
+                                $meta['vat_waived_amount'] = $benefit['vat_waived_centavos'] / 100;
 
                                 $payChanges = ['metadata' => $meta];
                                 if ($pay->status === 'pending' && $collected <= 0) {
@@ -4040,13 +4110,48 @@ class BookingService
                     'note'            => $note,
                 ]);
             } else {
-                // Rejecting discount ID removes the discount and restores original subtotal
+                // Rejecting discount ID removes the discount and any VAT exemption, restoring original total & VAT
+                $pricing = app(DiscountClaimPricing::class);
+                $booking->loadMissing(['accommodationUnit', 'activities']);
+                [$accommCentavos, $actCentavos] = $pricing->chargeBases($booking);
+                $grossCentavos = $accommCentavos + $actCentavos;
+                $historicFeesCentavos = (int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+                    + (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0);
                 $discountRemoved = round((float) ($booking->discount_amount ?? 0), 2);
-                $newTotal = round((float) $booking->total_amount + $discountRemoved, 2);
+                $recalc = $pricing->computeNetAndTax($booking, $grossCentavos, 0, 0, 0, 0, 0);
+                $newTotal = ($recalc['total_centavos'] + $historicFeesCentavos) / 100;
+                $newTaxable = $recalc['taxable_centavos'] / 100;
+                $newTax = $recalc['tax_centavos'] / 100;
+
+                $snapshot = array_replace($booking->policy_snapshot ?? [], [
+                    'statutory_discount_centavos' => 0,
+                    'tax_exemption_centavos' => 0,
+                    'vat_waived_centavos' => 0,
+                    'exempt_qualifying_centavos' => 0,
+                    'vat_exempt_sales_centavos' => 0,
+                ]);
+                $priceBreakdown = is_array($booking->price_breakdown) ? $booking->price_breakdown : null;
+                if ($priceBreakdown !== null) {
+                    $priceBreakdown['discount_amount'] = 0.0;
+                    $priceBreakdown['taxable_amount'] = $newTaxable;
+                    $priceBreakdown['tax_amount'] = $newTax;
+                    $priceBreakdown['grand_total'] = $newTotal;
+                    if (isset($priceBreakdown['tax']) && is_array($priceBreakdown['tax'])) {
+                        $priceBreakdown['tax']['vatable_sales'] = $newTaxable;
+                        $priceBreakdown['tax']['exempt_sales'] = 0.0;
+                        $priceBreakdown['tax']['tax_exemption_amount'] = 0.0;
+                        $priceBreakdown['tax']['vat_waived_amount'] = 0.0;
+                    }
+                }
+
                 $booking->update([
                     'discount_verification_status' => 'rejected',
                     'discount_amount'              => 0,
                     'total_amount'                 => $newTotal,
+                    'taxable_amount'               => $newTaxable,
+                    'tax_amount'                   => $newTax,
+                    'policy_snapshot'              => $snapshot,
+                    'price_breakdown'              => $priceBreakdown,
                 ]);
                 if ($booking->payment) {
                     $meta = is_array($booking->payment->metadata) ? $booking->payment->metadata : [];
@@ -4055,6 +4160,8 @@ class BookingService
                     $basis = $collected > 0 ? $collected : round((float) $booking->payment->amount, 2);
                     $meta['balance'] = max(0.0, round($newTotal - $basis, 2));
                     $meta['discount_rejected_note'] = $note;
+                    $meta['tax_exemption_amount'] = 0.0;
+                    $meta['vat_waived_amount'] = 0.0;
                     $booking->payment->update(['metadata' => $meta]);
                 }
                 AuditLog::log('discount_id_rejected', $booking, null, [
@@ -4222,8 +4329,8 @@ class BookingService
 
         $pricing = app(DiscountClaimPricing::class);
         [$stay, $activities] = $pricing->chargeBases($booking);
-        $historicFees = ((int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
-            + (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0)) / 100;
+        $historicFeesCentavos = (int) ($booking->policy_snapshot['reschedule_fee_centavos'] ?? 0)
+            + (int) ($booking->policy_snapshot['modification_fee_centavos'] ?? 0);
         $snapshot = $booking->policy_snapshot ?? [];
         $promotion = (int) ($snapshot['commercial_discount_centavos'] ?? max(0,
             BookingFinancials::centavos($booking->discount_amount)
@@ -4242,29 +4349,45 @@ class BookingService
             if ($computed !== (float) $claim->computed_amount) {
                 $claim->update(['computed_amount' => $computed]);
             }
-            if ($computed > 0) {
+            if ($computed > 0 || ($approval['chosen_details'][$claim->id]['tax_exemption_centavos'] ?? 0) > 0) {
                 $labels[] = $claim->discount_name.' ('.$claim->formattedValue().')';
             }
         }
+
         $totalDiscount = $approval['total'] / 100;
-        $netBase = max(0, $stay + $activities - $approval['total']) / 100;
-        $taxRate = (float) ($booking->tax_rate_applied ?? 0);
-        $taxMethod = (string) ($booking->tax_pricing_method ?? 'inclusive');
-        if ($taxRate > 0 && $taxMethod === 'exclusive') {
-            $newTaxable = $netBase;
-            $newTax = round($netBase * ($taxRate / 100), 2);
-            $newTotal = round($newTaxable + $newTax, 2);
-        } elseif ($taxRate > 0) {
-            $newTotal = $netBase;
-            $newTaxable = round($netBase / (1 + ($taxRate / 100)), 2);
-            $newTax = round($newTotal - $newTaxable, 2);
-        } else {
-            $newTotal = $netBase;
-            $newTaxable = $netBase;
-            $newTax = 0.0;
+        $recalc = $pricing->computeNetAndTax(
+            $booking,
+            $stay + $activities,
+            $approval['total'],
+            $approval['exempt_statutory_discount_centavos'],
+            $approval['tax_exemption_centavos'],
+            $approval['exempt_qualifying_centavos'],
+            $approval['vat_exempt_sales_centavos']
+        );
+        $newTaxable = $recalc['taxable_centavos'] / 100;
+        $newTax = $recalc['tax_centavos'] / 100;
+        $newTotal = ($recalc['total_centavos'] + $historicFeesCentavos) / 100;
+
+        $snapshot['statutory_discount_centavos'] = $approval['statutory_discount_centavos'];
+        $snapshot['tax_exemption_centavos'] = $approval['tax_exemption_centavos'];
+        $snapshot['vat_waived_centavos'] = $approval['vat_waived_centavos'];
+        $snapshot['exempt_qualifying_centavos'] = $approval['exempt_qualifying_centavos'];
+        $snapshot['vat_exempt_sales_centavos'] = $recalc['exempt_sales_centavos'];
+
+        $priceBreakdown = is_array($booking->price_breakdown) ? $booking->price_breakdown : null;
+        if ($priceBreakdown !== null) {
+            $priceBreakdown['discount_amount'] = $totalDiscount;
+            $priceBreakdown['taxable_amount'] = $newTaxable;
+            $priceBreakdown['tax_amount'] = $newTax;
+            $priceBreakdown['grand_total'] = $newTotal;
+            if (isset($priceBreakdown['tax']) && is_array($priceBreakdown['tax'])) {
+                $priceBreakdown['tax']['vatable_sales'] = $newTaxable;
+                $priceBreakdown['tax']['exempt_sales'] = $recalc['exempt_sales_centavos'] / 100;
+                $priceBreakdown['tax']['tax_exemption_amount'] = $approval['tax_exemption_centavos'] / 100;
+                $priceBreakdown['tax']['vat_waived_amount'] = $approval['vat_waived_centavos'] / 100;
+            }
         }
 
-        $newTotal = round($newTotal + $historicFees, 2);
         $overallStatus = $claims->contains('status', BookingDiscountClaim::STATUS_PENDING)
             ? 'pending'
             : ($claims->contains('status', BookingDiscountClaim::STATUS_APPROVED) ? 'approved' : 'rejected');
@@ -4272,6 +4395,7 @@ class BookingService
 
         $booking->update([
             'policy_snapshot' => $snapshot,
+            'price_breakdown' => $priceBreakdown,
             'discount_verification_status' => $overallStatus,
             'discount_amount'              => $totalDiscount,
             'discount_label'               => $labelSummary,
@@ -4286,6 +4410,8 @@ class BookingService
             $collected = round((float) $pay->amountCollected(), 2);
             $meta['stay_total'] = $newTotal;
             $meta['discount_approved_amount'] = $totalDiscount;
+            $meta['tax_exemption_amount'] = $approval['tax_exemption_centavos'] / 100;
+            $meta['vat_waived_amount'] = $approval['vat_waived_centavos'] / 100;
 
             $payChanges = ['metadata' => $meta];
             if ($pay->status === 'pending' && $collected <= 0) {

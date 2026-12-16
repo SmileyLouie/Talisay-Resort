@@ -1,19 +1,21 @@
 @php
     $mgnFreeAge = min(2, max(0, \App\Support\BookingRules::childFreeMaxAge()));
-    $mgnDiscountsPayload = collect($manualDiscounts ?? [])->map(fn ($d) => [
-        'id'            => (int) $d->id,
-        'name'          => (string) $d->name,
-        'type'          => (string) $d->type,
-        'value'         => (float) $d->value,
-        'formatted'     => $d->formattedValue(),
-        'requires_id'   => (bool) $d->requires_id,
-        'id_label'      => $d->requiredIdSummary() ?: 'Valid ID',
-        'applies_to'    => (string) ($d->applies_to ?? 'all'),
-        'scope'         => (string) $d->effectiveScope(),
-        'max_cap'       => (float) ($d->max_discount_amount ?? 0),
-        'min_amount'    => (float) ($d->min_amount ?? 0),
-        'is_senior'     => str_contains(strtolower((string) $d->name), 'senior'),
-    ])->values()->all();
+    $mgnDiscountsPayload = collect($manualDiscounts ?? [])
+        ->filter(fn ($d) => $d->isGuestClassificationDiscount())
+        ->map(fn ($d) => [
+            'id'            => (int) $d->id,
+            'name'          => (string) $d->name,
+            'type'          => (string) $d->type,
+            'value'         => (float) $d->value,
+            'formatted'     => $d->formattedValue(),
+            'requires_id'   => (bool) $d->requires_id,
+            'id_label'      => $d->requiredIdSummary() ?: 'Valid ID',
+            'applies_to'    => (string) ($d->applies_to ?? 'all'),
+            'scope'         => (string) $d->effectiveScope(),
+            'max_cap'       => (float) ($d->max_discount_amount ?? 0),
+            'min_amount'    => (float) ($d->min_amount ?? 0),
+            'is_senior'     => $d->isSeniorCitizen(),
+        ])->values()->all();
 @endphp
 
 <div id="manualGuestRosterCard" data-no-required-stars
@@ -22,11 +24,11 @@
         <div style="min-width:0;">
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12.5px;font-weight:700;color:#0f172a;">
                 <i class="bi bi-people-fill" style="color:#0284c7;"></i>
-                <span>Guest List &amp; Individual Discounts</span>
+                <span>Guest List &amp; Guest Classification</span>
                 <span style="font-size:10.5px;font-weight:700;padding:1px 8px;border-radius:999px;background:#e0f2fe;color:#0369a1;">Optional</span>
             </div>
             <div id="mgnSummaryLine" style="font-size:11.5px;color:#64748b;margin-top:2px;">
-                List joining guests (Name, Middle Name, Age) and assign Senior, PWD, or Student discounts per guest.
+                List joining guests and assign eligible guest classification discounts.
             </div>
         </div>
         <button type="button" id="mgnToggleBtn"
@@ -108,7 +110,7 @@
     }
 
     function discountOptionsHtml() {
-        let html = '<option value="">No discount</option>';
+        let html = '<option value="">Regular Guest</option>';
         DISCOUNTS.forEach((d) => {
             html += '<option value="' + d.id + '">' + esc(d.name) + ' (' + esc(d.formatted) + ')</option>';
         });
@@ -153,7 +155,7 @@
             + '<input type="number" name="guests[' + idx + '][age]" min="0" max="120" inputmode="numeric" placeholder="Age" class="form-control-clean mgn-age" style="padding:5px 8px;font-size:12px;">'
             + '</div>'
             + '<div>'
-            + '<label style="display:block;font-size:10.5px;font-weight:600;color:#475569;margin-bottom:2px;">Discount</label>'
+            + '<label style="display:block;font-size:10.5px;font-weight:600;color:#475569;margin-bottom:2px;">Guest Classification</label>'
             + '<select name="guests[' + idx + '][discount_id]" class="form-select-clean mgn-discount" style="padding:5px 8px;font-size:12px;">' + discountOptionsHtml() + '</select>'
             + '</div>'
             + '</div>'
@@ -346,8 +348,8 @@
             + (claims.length ? '<span style="padding:2px 8px;border-radius:999px;background:#e0f2fe;color:#0369a1;">' + claims.length + ' Discount' + (claims.length === 1 ? '' : 's') + '</span>' : '');
 
         summaryLine.textContent = filled > 0
-            ? (filled + ' of ' + partyTotal + ' guests listed' + (claims.length ? ' · ' + claims.length + ' individual discount' + (claims.length === 1 ? '' : 's') : '') + '.')
-            : 'List joining guests (Name, Middle Name, Age) and assign Senior, PWD, or Student discounts per guest.';
+            ? (filled + ' of ' + partyTotal + ' guests listed' + (claims.length ? ' · ' + claims.length + ' guest discount' + (claims.length === 1 ? '' : 's') : '') + '.')
+            : 'List joining guests and assign eligible guest classification discounts.';
 
         // Validate extra-kid max age against selected units
         if (extraAgeAlert) {
@@ -379,21 +381,12 @@
             }
         }
 
-        // Prevent double-stacking with general discount dropdown
-        const genSel = document.getElementById('manualDiscountSelect');
-        const genHint = document.getElementById('manualDiscountHint');
-        if (genSel) {
-            if (claims.length > 0) {
-                genSel.value = '';
-                genSel.disabled = true;
-                if (genHint) {
-                    genHint.textContent = 'Managed per guest in the Guest List above (' + claims.length + ' individual discount' + (claims.length === 1 ? '' : 's') + ').';
-                    genHint.classList.remove('is-warn');
-                }
-            } else {
-                genSel.disabled = false;
-            }
-        }
+        // Expose active guest classification claims for overlap validation in Reservation Promotions
+        window.getManualGuestDiscountClaims = () => claims.map((c) => ({
+            id: c.discount.id,
+            name: c.discount.name,
+            applies_to: c.discount.applies_to || 'all',
+        }));
     }
 
     window.computeManualRosterDiscount = function () {
@@ -404,26 +397,28 @@
             return { hasClaims: false, amount: 0, summary: '', pendingBackend: false };
         }
         const bits = [];
+        let hasUnverified = false;
 
         // Authoritative statutory discount amounts (including non-stacking and
         // mixed-occupancy qualifying bases) are computed on the backend.
         // Do not divide room rates by occupant count or multiply 20% by guest count in JS.
         claims.forEach((c) => {
+            if (!c.verified) hasUnverified = true;
             const pesoBadge = c.row?.querySelector('.mgn-disc-peso-badge');
             if (pesoBadge) {
-                pesoBadge.textContent = c.verified ? 'Verified · Calculated on save' : 'Pending Review';
+                pesoBadge.textContent = c.verified ? 'Verified · Calculated on save' : 'Reviewed after submission';
                 pesoBadge.style.background = c.verified ? '#e0f2fe' : '#fef3c7';
                 pesoBadge.style.color = c.verified ? '#0369a1' : '#b45309';
                 pesoBadge.hidden = false;
             }
-            bits.push(c.discount.name + ' (' + c.holder + ': ' + (c.verified ? 'verified at desk' : 'pending review') + ')');
+            bits.push(c.discount.name + ' (' + c.holder + ': ' + (c.verified ? 'verified at desk' : 'reviewed after submission') + ')');
         });
 
         if (discountBar) {
-            const multiNote = claims.length > 1
-                ? ' <span style="display:block;margin-top:3px;color:#0369a1;">Statutory discounts apply once per qualifying accommodation charge (never stacked or multiplied per occupant). Final savings are calculated by the server upon saving.</span>'
-                : ' <span style="display:block;margin-top:3px;color:#0369a1;">Final qualifying discount amount is calculated authoritatively by the server upon saving.</span>';
-            discountBar.innerHTML = '<strong><i class="bi bi-tag-fill"></i> Individual Discount Claims:</strong> ' + esc(bits.join(' · ')) + multiNote;
+            const detailNote = hasUnverified
+                ? ' <span style="display:block;margin-top:3px;color:#0369a1;">Your discount will be reviewed after submission. Discounts apply once per qualifying charge.</span>'
+                : ' <span style="display:block;margin-top:3px;color:#0369a1;">Final qualifying discount is calculated on save and applies once per qualifying charge.</span>';
+            discountBar.innerHTML = '<strong><i class="bi bi-tag-fill"></i> Guest Classification Discounts:</strong> ' + esc(bits.join(' · ')) + detailNote;
             discountBar.hidden = false;
         }
         return { hasClaims: true, amount: 0, summary: bits.join(' · '), pendingBackend: true };

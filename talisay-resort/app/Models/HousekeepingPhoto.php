@@ -34,6 +34,6 @@ class HousekeepingPhoto extends Model
 
     public function url(): string
     {
-        return Storage::disk('public')->url($this->path);
+        return '/storage/'.ltrim((string) $this->path, '/');
     }
 }

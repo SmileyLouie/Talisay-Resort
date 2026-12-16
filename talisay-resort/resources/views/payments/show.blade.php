@@ -198,6 +198,49 @@
                 </div>
             </div>
 
+            @php
+                $payChangeQuote = ! empty($meta['booking_change_quote_id'])
+                    ? \App\Models\BookingChangeQuote::find((int) $meta['booking_change_quote_id'])
+                    : null;
+                $payChangeProp = is_array($payChangeQuote?->result['proposed_summary'] ?? null)
+                    ? $payChangeQuote->result['proposed_summary']
+                    : null;
+                $payChangeStatus = $payChangeQuote?->result['status'] ?? null;
+            @endphp
+            @if($payChangeQuote)
+                <div style="margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid {{ $payChangeStatus === 'review_required' ? '#fcd34d' : '#bfdbfe' }};background:{{ $payChangeStatus === 'review_required' ? '#fffbeb' : '#eff6ff' }};font-size:12.5px;color:#0f172a;">
+                    <div style="font-weight:700;margin-bottom:4px;">
+                        @if($payChangeStatus === 'committed')
+                            Modification Deposit Applied (Quote #{{ $payChangeQuote->id }})
+                        @elseif($payChangeStatus === 'review_required')
+                            Deposit Verified — Modification Requires Reconfirmation (Quote #{{ $payChangeQuote->id }})
+                        @elseif($payChangeStatus === 'payment_declined')
+                            Modification Deposit Declined (Quote #{{ $payChangeQuote->id }})
+                        @else
+                            Pending Modification Deposit (Quote #{{ $payChangeQuote->id }} — Original Reservation Active Until Verified)
+                        @endif
+                    </div>
+                    @if($payChangeProp)
+                        <div style="display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:#334155;">
+                            <span>Proposed stay: <strong>{{ \Carbon\Carbon::parse($payChangeProp['check_in'])->format('m/d/Y') }} – {{ \Carbon\Carbon::parse($payChangeProp['check_out'])->format('m/d/Y') }}</strong></span>
+                            @if(!empty($payChangeProp['units']))
+                                <span>Units: <strong>{{ implode(', ', $payChangeProp['units']) }}</strong></span>
+                            @endif
+                            @if(($payChangeProp['tax_exemption_centavos'] ?? 0) > 0)
+                                <span style="color:#047857;">VAT Exemption: <strong>−₱{{ number_format($payChangeProp['tax_exemption_centavos'] / 100, 2) }}</strong></span>
+                            @endif
+                            @if(($payChangeProp['statutory_discount_centavos'] ?? 0) > 0)
+                                <span style="color:#047857;">Statutory Discount: <strong>−₱{{ number_format($payChangeProp['statutory_discount_centavos'] / 100, 2) }}</strong></span>
+                            @endif
+                            <span>Updated Total: <strong>₱{{ number_format(($payChangeProp['booking_total_centavos'] ?? 0) / 100, 2) }}</strong></span>
+                        </div>
+                    @endif
+                    @if(!empty($payChangeQuote->result['message']) && $payChangeStatus === 'review_required')
+                        <div style="margin-top:6px;font-size:12px;color:#92400e;font-weight:600;">{{ $payChangeQuote->result['message'] }}</div>
+                    @endif
+                </div>
+            @endif
+
             <div class="manual-row">
                 <label>Method</label>
                 <div class="detail-value">

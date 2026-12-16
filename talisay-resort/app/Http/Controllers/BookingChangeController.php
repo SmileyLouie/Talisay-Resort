@@ -62,7 +62,15 @@ class BookingChangeController extends Controller
     private function validateSelection(Request $request): array
     {
         return $request->validate([
-            'new_accommodation_unit_id' => 'required|integer|exists:accommodation_units,id',
+            'new_accommodation_unit_id' => 'required_without:accommodations|integer|exists:accommodation_units,id',
+            'accommodations' => 'required_with:guest_assignments|array|min:1|max:16',
+            'accommodations.*' => 'required|array:booking_id,unit_id',
+            'accommodations.*.booking_id' => 'nullable|integer',
+            'accommodations.*.unit_id' => 'required|integer|distinct|exists:accommodation_units,id',
+            'guest_assignments' => 'required_with:accommodations|prohibits:add_unit_ids,remove_booking_ids|array|max:300',
+            'guest_assignments.*' => 'required|array:guest_key,unit_id',
+            'guest_assignments.*.guest_key' => ['required', 'string', 'distinct', 'regex:/\A(?:guest:\d+|place:\d+:\d+)\z/'],
+            'guest_assignments.*.unit_id' => 'present|nullable|integer|exists:accommodation_units,id',
             'add_unit_ids' => 'sometimes|array|max:8',
             'add_unit_ids.*' => 'required|integer|distinct|exists:accommodation_units,id',
             'remove_booking_ids' => 'sometimes|array|max:8',

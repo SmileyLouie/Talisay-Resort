@@ -794,7 +794,7 @@
                                 ${bookingDiscountClaims.map((c) => {
                                     const claimBookingId = c.booking_id || id;
                                     const claimGuests = Math.max(1, Number(c.guests_count || 1));
-                                    const isSharedRoom = claimGuests > 1;
+                                    const isMixedOccupancy = Boolean(c.is_mixed_occupancy !== undefined ? c.is_mixed_occupancy : (claimGuests > 1));
                                     const maxCents = Math.max(0, Number(c.max_qualifying_centavos || 0));
                                     const maxPesosStr = (maxCents / 100).toFixed(2);
                                     const guestAssigned = c.guest_assigned !== false;
@@ -808,91 +808,182 @@
                                             : 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;');
                                     const statusText = claimStatus === 'approved'
                                         ? 'Approved'
-                                        : (claimStatus === 'rejected' ? 'Declined' : 'Pending Discount');
+                                        : (claimStatus === 'rejected' ? 'Declined' : 'Pending Review');
                                     const basis = (c.verification_basis && typeof c.verification_basis === 'object') ? c.verification_basis : null;
                                     const basisHtml = basis && basis.amount_centavos
                                         ? `<div class="manual-hint" style="margin-top:3px;color:#0f766e;"><strong>Verified eligible charge:</strong> ${fmtCents(basis.amount_centavos)}${basis.note ? ' · <strong>Basis:</strong> ' + escapeBookingHtml(basis.note) : ''}</div>`
                                         : '';
-                                    const blockedMsg = !canReviewClaim
-                                        ? 'Discount review is unavailable while this reservation is inactive or has a pending cancellation request.'
-                                        : (!guestAssigned
-                                            ? 'Assign this discount claim to a guest on this reservation before approving.'
-                                            : (maxCents <= 0
-                                                ? 'This discount does not apply to this reservation\'s charge type (₱0.00 eligible charge).'
-                                                : ''));
+                                    const pv = (c.preview && typeof c.preview === 'object') ? c.preview : null;
+                                    const blockedMsg = (pv && pv.blocked_reason)
+                                        ? pv.blocked_reason
+                                        : (!canReviewClaim
+                                            ? 'Discount review is unavailable for this reservation.'
+                                            : (!guestAssigned
+                                                ? 'Assign this claim to a guest on this reservation first.'
+                                                : (maxCents <= 0
+                                                    ? 'This discount does not apply to this reservation\'s charges.'
+                                                    : '')));
+                                    const discountTitle = `${c.name || 'Discount'}${c.formatted_value ? ' (' + c.formatted_value + ')' : ''}`;
+                                    const renderPreviewInner = (p) => {
+                                        if (!p) {
+                                            return `<div style="font-size:11.5px;color:#64748b;">Preview will appear here.</div>`;
+                                        }
+                                        if (p.needs_qualifying_amount) {
+                                            return `
+                                            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;">
+                                                <span>Accommodation price</span>
+                                                <strong>${fmtCents(p.accommodation_price_centavos)}</strong>
+                                            </div>
+                                            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;">
+                                                <span>Total paid</span>
+                                                <strong style="color:#047857;">${fmtCents(p.total_paid_centavos)}</strong>
+                                            </div>
+                                            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">Enter the eligible charge above to preview the discount, VAT exemption, and updated total.</div>`;
+                                        }
+                                        const vatExC = Number(p.vat_exemption_centavos || 0);
+                                        const statC = Number(p.statutory_discount_centavos || 0);
+                                        const promoC = Number(p.promotion_discount_centavos || 0);
+                                        const savingsC = Number(p.total_savings_centavos || 0);
+                                        const updatedTotalC = Number(p.updated_booking_total_centavos || 0);
+                                        const paidC = Number(p.total_paid_centavos || 0);
+                                        const remC = Number(p.remaining_balance_centavos || 0);
+                                        const overC = Number(p.overpayment_centavos || 0);
+                                        const dLabel = escapeBookingHtml(p.discount_label || discountTitle);
+                                        return `
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;">
+                                            <span>Accommodation price</span>
+                                            <strong style="color:#0f172a;">${fmtCents(p.accommodation_price_centavos)}</strong>
+                                        </div>
+                                        ${Number(p.additional_charges_centavos || 0) > 0 ? `
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;">
+                                            <span>Additional services</span>
+                                            <strong style="color:#0f172a;">${fmtCents(p.additional_charges_centavos)}</strong>
+                                        </div>` : ''}
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:${vatExC > 0 ? '#047857' : '#64748b'};">
+                                            <span>VAT exemption${p.is_vat_waived ? ' (VAT waived)' : ''}</span>
+                                            <strong>${vatExC > 0 ? '−' + fmtCents(vatExC) : '₱0.00'}</strong>
+                                        </div>
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:${statC > 0 ? '#047857' : '#64748b'};">
+                                            <span>${dLabel}</span>
+                                            <strong>${statC > 0 ? '−' + fmtCents(statC) : '₱0.00'}</strong>
+                                        </div>
+                                        ${promoC > 0 ? `
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#047857;">
+                                            <span>Applied promotion</span>
+                                            <strong>−${fmtCents(promoC)}</strong>
+                                        </div>` : ''}
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;color:#047857;padding-top:3px;border-top:1px dashed rgba(148,163,184,0.4);">
+                                            <span>Total savings</span>
+                                            <strong>${savingsC > 0 ? '−' + fmtCents(savingsC) : '₱0.00'}</strong>
+                                        </div>
+                                        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:#0f172a;padding-top:3px;border-top:1px solid rgba(148,163,184,0.35);">
+                                            <span>Updated booking total</span>
+                                            <strong>${fmtCents(updatedTotalC)}</strong>
+                                        </div>
+                                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#047857;">
+                                            <span>Total paid</span>
+                                            <strong>${fmtCents(paidC)}</strong>
+                                        </div>
+                                        ${overC > 0 ? `
+                                        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;color:#7e22ce;">
+                                            <span>Overpayment</span>
+                                            <strong>${fmtCents(overC)}</strong>
+                                        </div>` : `
+                                        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;color:${remC > 0 ? '#c2410c' : '#047857'};">
+                                            <span>Remaining balance</span>
+                                            <strong>${fmtCents(remC)}</strong>
+                                        </div>`}
+                                        ${p.policy_note ? `<div style="margin-top:4px;font-size:11px;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;">${escapeBookingHtml(p.policy_note)}</div>` : ''}`;
+                                    };
                                     return `
-                                    <div style="padding:9px 11px;border:1px solid #bae6fd;border-radius:9px;background:#f0f9ff;font-size:12px;">
+                                    <div data-tbr-claim-card="1" style="padding:10px 12px;border:1px solid #bae6fd;border-radius:10px;background:#f8fafc;font-size:12px;">
                                         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
                                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                                                <strong>${escapeBookingHtml(c.name)}${c.formatted_value ? ' (' + escapeBookingHtml(c.formatted_value) + ')' : ''}</strong>
+                                                <strong>${escapeBookingHtml(discountTitle)}</strong>
                                                 ${c.unit_label && (groupUnits.length > 1 || bookingDiscountClaims.length > 1) ? `<span style="padding:1px 6px;border-radius:999px;background:#e2e8f0;color:#334155;font-size:10.5px;font-weight:700;">${escapeBookingHtml(c.unit_label)}</span>` : ''}
                                             </div>
                                             <span style="padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;${statusBadge}">${statusText}</span>
                                         </div>
-                                        <div class="manual-hint" style="margin-top:2px;">
-                                            ${c.holder ? 'Holder: ' + escapeBookingHtml(c.holder) : ''}${c.id_number ? ' · ID #: ' + escapeBookingHtml(c.id_number) : ''}${claimStatus === 'approved' && c.amount > 0 ? ' · −₱' + Number(c.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : ''}
+                                        <div class="manual-hint" style="margin-top:3px;">
+                                            ${c.holder ? 'Guest: ' + escapeBookingHtml(c.holder) : ''}${c.id_number ? ' · ID #: ' + escapeBookingHtml(c.id_number) : ''}${claimStatus === 'approved' && c.amount > 0 ? ' · −₱' + Number(c.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : ''}
                                             ${claimStatus === 'rejected' && c.rejection_reason ? ' · Reason: ' + escapeBookingHtml(c.rejection_reason) : ''}
                                         </div>
                                         ${basisHtml}
-                                        ${c.proof ? `<a href="${escapeBookingHtml(c.proof)}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:4px;display:inline-flex;align-items:center;gap:5px;"><i class="bi bi-person-vcard"></i> View ID proof</a>` : ''}
+                                        ${c.proof ? `<a href="${escapeBookingHtml(c.proof)}" target="_blank" rel="noopener" class="pay-proof" style="margin-top:5px;display:inline-flex;align-items:center;gap:5px;"><i class="bi bi-person-vcard"></i> View ID proof</a>` : ''}
                                         ${(claimStatus === 'pending' && canApproveSpecialBooking) ? `
-                                        <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;display:flex;flex-direction:column;gap:8px;">
+                                        <div style="margin-top:8px;padding:10px 11px;border-radius:9px;background:#ffffff;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:8px;">
                                             ${blockedMsg ? `
                                             <div style="font-size:11.5px;color:#b45309;font-weight:600;"><i class="bi bi-exclamation-triangle me-1"></i>${escapeBookingHtml(blockedMsg)}</div>
                                             ` : `
                                             <form method="POST" action="/bookings/${claimBookingId}/discount-claims/${c.id}/verify"
                                                   data-tbr-claim-approve="1"
+                                                  data-preview-url="/bookings/${claimBookingId}/discount-claims/${c.id}/preview"
                                                   data-guests-count="${claimGuests}"
+                                                  data-is-mixed="${isMixedOccupancy ? '1' : '0'}"
                                                   data-max-qualifying-centavos="${maxCents}"
                                                   data-guest-assigned="${guestAssigned ? '1' : '0'}"
                                                   data-has-approved-in-bucket="${hasApprovedInBucket ? '1' : '0'}"
-                                                  data-confirm-message="Approve ${escapeBookingHtml(c.name)} for ${escapeBookingHtml(c.holder || 'this guest')}?"
-                                                  style="display:flex;flex-direction:column;gap:6px;">
+                                                  data-discount-label="${escapeBookingHtml(discountTitle)}"
+                                                  data-confirm-message="Approve ${escapeBookingHtml(discountTitle)} for ${escapeBookingHtml(c.holder || 'this guest')}?"
+                                                  style="display:flex;flex-direction:column;gap:8px;">
                                                 <input type="hidden" name="_token" value="${csrfToken}">
                                                 <input type="hidden" name="decision" value="approved">
+                                                ${isMixedOccupancy ? `
                                                 <input type="hidden" name="qualifying_amount_centavos" value="">
-                                                <div style="font-size:11.5px;color:#475569;line-height:1.35;">
-                                                    ${isSharedRoom
-                                                        ? `<strong>Shared accommodation (${claimGuests} guests):</strong> Enter the verified eligible charge amount (up to <strong>${fmtCents(maxCents)}</strong>) and the calculation basis.`
-                                                        : `<strong>Single-guest qualifying charge:</strong> Up to <strong>${fmtCents(maxCents)}</strong>. Leave blank to approve the full qualifying charge, or enter a verified amount with a basis note.`}
+                                                <div style="font-size:11.5px;color:#475569;">
+                                                    <strong>Mixed occupancy (${claimGuests} guests):</strong> Enter the eligible charge (up to <strong>${fmtCents(maxCents)}</strong>) and calculation basis.
                                                 </div>
-                                                ${hasApprovedInBucket ? `
-                                                <div style="padding:6px 8px;border-radius:6px;background:#fff7ed;border:1px solid #fdba74;font-size:11.5px;color:#9a3412;">
-                                                    <label style="display:flex;align-items:flex-start;gap:6px;margin:0;cursor:pointer;font-weight:600;">
-                                                        <input type="checkbox" class="js-claim-dup-confirm" style="margin-top:2px;">
-                                                        <span>Another discount is already approved for this accommodation charge. Only the single highest qualifying benefit will apply (no stacking) — confirm re-evaluation.</span>
-                                                    </label>
-                                                </div>` : ''}
-                                                <div style="display:grid;grid-template-columns:minmax(140px,175px) 1fr;gap:6px;align-items:start;">
+                                                <div style="display:grid;grid-template-columns:minmax(135px,170px) 1fr;gap:6px;align-items:start;">
                                                     <div>
-                                                        <label style="display:block;font-size:11px;font-weight:700;color:#334155;margin-bottom:2px;">Eligible Charge (₱)${isSharedRoom ? ' <span style="color:#be123c;">*</span>' : ''}</label>
+                                                        <label style="display:block;font-size:11px;font-weight:700;color:#334155;margin-bottom:2px;">Eligible Charge (₱) <span style="color:#be123c;">*</span></label>
                                                         <input type="number" step="0.01" min="0.01" max="${maxPesosStr}" inputmode="decimal"
                                                                class="form-control-clean js-claim-amount-pesos"
-                                                               placeholder="${isSharedRoom ? '0.01 – ' + maxPesosStr : 'Full (' + maxPesosStr + ')'}"
-                                                               ${isSharedRoom ? 'required' : ''}
+                                                               placeholder="Up to ${maxPesosStr}"
+                                                               required
                                                                style="padding:5px 8px;font-size:11.5px;width:100%;">
                                                     </div>
                                                     <div>
-                                                        <label style="display:block;font-size:11px;font-weight:700;color:#334155;margin-bottom:2px;">Calculation Basis Note${isSharedRoom ? ' <span style="color:#be123c;">*</span>' : ''}</label>
+                                                        <label style="display:block;font-size:11px;font-weight:700;color:#334155;margin-bottom:2px;">Calculation Basis Note <span style="color:#be123c;">*</span></label>
                                                         <input type="text" name="note" maxlength="300"
                                                                class="form-control-clean"
-                                                               placeholder="${isSharedRoom ? 'e.g., Pro-rata 1 of ' + claimGuests + ' guests per resort basis' : 'Required only if entering a custom eligible amount'}"
-                                                               ${isSharedRoom ? 'required' : ''}
+                                                               placeholder="e.g., 1 of ${claimGuests} guests per resort policy"
+                                                               required
                                                                style="padding:5px 8px;font-size:11.5px;width:100%;">
                                                     </div>
+                                                </div>` : ''}
+                                                <div class="js-claim-preview-box" style="padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:4px;">
+                                                    ${renderPreviewInner(pv)}
                                                 </div>
                                                 <div class="tbr-inline-err js-claim-form-error" role="alert" hidden></div>
-                                                <div style="display:flex;justify-content:flex-start;">
-                                                    <button type="submit" class="btn-ocean" style="padding:4px 11px;font-size:11.5px;">Approve Discount Claim</button>
+                                                <div class="js-claim-primary-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                                    <button type="submit" class="btn-ocean" style="padding:5px 13px;font-size:12px;">Approve Discount</button>
+                                                    ${canReviewClaim ? `<button type="button" class="btn-secondary-clean js-claim-decline-open" style="padding:5px 12px;font-size:12px;color:#be123c;border-color:#fecdd3;">Decline Discount</button>` : ''}
                                                 </div>
                                             </form>`}
                                             ${canReviewClaim ? `
-                                            <form method="POST" action="/bookings/${claimBookingId}/discount-claims/${c.id}/verify" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;padding-top:6px;border-top:1px dashed #fde68a;" onsubmit="return confirm('Decline this discount claim?');">
+                                            <form method="POST" action="/bookings/${claimBookingId}/discount-claims/${c.id}/verify"
+                                                  data-tbr-claim-decline="1"
+                                                  hidden
+                                                  style="display:none;flex-direction:column;gap:6px;padding-top:8px;border-top:1px dashed #fecdd3;">
                                                 <input type="hidden" name="_token" value="${csrfToken}">
                                                 <input type="hidden" name="decision" value="rejected">
-                                                <input type="text" name="note" required minlength="3" maxlength="300" placeholder="Decline reason (required)" class="form-control-clean" style="padding:4px 8px;font-size:11.5px;min-width:175px;flex:1;">
-                                                <button type="submit" class="btn-secondary-clean" style="padding:4px 10px;font-size:11.5px;color:#be123c;border-color:#fecdd3;">Decline</button>
+                                                <div>
+                                                    <label style="display:block;font-size:11px;font-weight:700;color:#9f1239;margin-bottom:2px;">Decline Reason <span style="color:#be123c;">*</span></label>
+                                                    <input type="text" name="note" required minlength="3" maxlength="300"
+                                                           placeholder="Enter reason for declining this discount"
+                                                           class="form-control-clean js-claim-decline-reason"
+                                                           style="padding:5px 8px;font-size:11.5px;width:100%;">
+                                                </div>
+                                                <div class="tbr-inline-err js-claim-decline-error" role="alert" hidden></div>
+                                                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                                    <button type="submit" class="btn-secondary-clean" style="padding:5px 12px;font-size:11.5px;color:#ffffff;background:#be123c;border-color:#be123c;">Confirm Decline</button>
+                                                    <button type="button" class="btn-secondary-clean js-claim-decline-cancel" style="padding:5px 10px;font-size:11.5px;">Cancel</button>
+                                                </div>
                                             </form>` : ''}
+                                            ${blockedMsg && canReviewClaim ? `
+                                            <div class="js-claim-blocked-decline-row" style="display:flex;align-items:center;gap:8px;">
+                                                <button type="button" class="btn-secondary-clean js-claim-decline-open" style="padding:5px 12px;font-size:12px;color:#be123c;border-color:#fecdd3;">Decline Discount</button>
+                                            </div>` : ''}
                                         </div>` : ''}
                                     </div>`;
                                 }).join('')}
@@ -977,6 +1068,8 @@
                         const statDiscC = Number.isFinite(f.statutory_discount_centavos) ? f.statutory_discount_centavos : 0;
                         const taxAddedC = Number.isFinite(f.tax_added_centavos) ? f.tax_added_centavos : 0;
                         const taxExC = Number.isFinite(f.tax_exemption_centavos) ? f.tax_exemption_centavos : 0;
+                        const vatWaivedC = Number.isFinite(f.vat_waived_centavos) ? f.vat_waived_centavos : 0;
+                        const vatExemptSalesC = Number.isFinite(f.vat_exempt_sales_centavos) ? f.vat_exempt_sales_centavos : 0;
                         const modFeeC = Number.isFinite(f.modification_fee_centavos) ? f.modification_fee_centavos : 0;
                         const reschFeeC = Number.isFinite(f.reschedule_fee_centavos) ? f.reschedule_fee_centavos : 0;
                         const cancelSettleC = Number.isFinite(f.cancellation_settlement_centavos) ? f.cancellation_settlement_centavos : 0;
@@ -1046,15 +1139,24 @@
                                 <span>Applied Promotion${discountLbl ? ` (${discountLbl})` : ''}</span>
                                 <strong>−${fmtCents(promoDiscC)}</strong>
                             </div>` : ''}
+                            ${taxExC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#047857;">
+                                <span>VAT Exemption</span>
+                                <strong>−${fmtCents(taxExC)}</strong>
+                            </div>` : (vatWaivedC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;color:#047857;">
+                                <span>VAT Exemption (VAT-exclusive waived)</span>
+                                <strong>${fmtCents(vatWaivedC)} waived</strong>
+                            </div>` : '')}
                             ${statDiscC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#047857;">
                                 <span>Approved Statutory Discount</span>
                                 <strong>−${fmtCents(statDiscC)}</strong>
                             </div>` : ''}
-                            ${taxExC > 0 ? `
-                            <div style="display:flex;justify-content:space-between;color:#047857;">
-                                <span>VAT Exemption</span>
-                                <strong>−${fmtCents(taxExC)}</strong>
+                            ${vatExemptSalesC > 0 ? `
+                            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#64748b;">
+                                <span>VAT-Exempt Sales</span>
+                                <span>${fmtCents(vatExemptSalesC)}</span>
                             </div>` : ''}
                             ${modFeeC > 0 ? `
                             <div style="display:flex;justify-content:space-between;color:#92400e;">
@@ -1670,6 +1772,11 @@
                 if (window.AdminRev && typeof window.AdminRev.bindDiscountClaimApprovalForm === 'function') {
                     document.querySelectorAll('#bookingDetailsContent form[data-tbr-claim-approve="1"]').forEach(function (f) {
                         window.AdminRev.bindDiscountClaimApprovalForm(f);
+                    });
+                }
+                if (window.AdminRev && typeof window.AdminRev.bindDiscountClaimDeclineWidget === 'function') {
+                    document.querySelectorAll('#bookingDetailsContent [data-tbr-claim-card="1"]').forEach(function (card) {
+                        window.AdminRev.bindDiscountClaimDeclineWidget(card);
                     });
                 }
             }

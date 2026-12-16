@@ -271,6 +271,8 @@
         : 0.0;
     $taxAdded = $fin && array_key_exists('tax_added_centavos', $fin) ? ($fromC($fin['tax_added_centavos']) ?? 0.0) : 0.0;
     $taxExemption = $fin && array_key_exists('tax_exemption_centavos', $fin) ? ($fromC($fin['tax_exemption_centavos']) ?? 0.0) : 0.0;
+    $vatWaived = $fin && array_key_exists('vat_waived_centavos', $fin) ? ($fromC($fin['vat_waived_centavos']) ?? 0.0) : 0.0;
+    $vatExemptSales = $fin && array_key_exists('vat_exempt_sales_centavos', $fin) ? ($fromC($fin['vat_exempt_sales_centavos']) ?? 0.0) : 0.0;
     $modFee = $fin && array_key_exists('modification_fee_centavos', $fin) ? ($fromC($fin['modification_fee_centavos']) ?? 0.0) : 0.0;
     $reschedFee = $fin && array_key_exists('reschedule_fee_centavos', $fin) ? ($fromC($fin['reschedule_fee_centavos']) ?? 0.0) : 0.0;
     $cancelSettlement = $fin && array_key_exists('cancellation_settlement_centavos', $fin) ? ($fromC($fin['cancellation_settlement_centavos']) ?? 0.0) : 0.0;
@@ -547,14 +549,19 @@
                                 <span>−₱{{ number_format($promoDiscount, 2) }}</span>
                             </div>
                         @endif
+                        @if($taxExemption > 0.009)
+                            <div class="row ok"><span>VAT Exemption</span><span>−₱{{ number_format($taxExemption, 2) }}</span></div>
+                        @elseif($vatWaived > 0.009)
+                            <div class="row ok"><span>VAT Exemption (VAT-exclusive)</span><span>₱{{ number_format($vatWaived, 2) }} waived</span></div>
+                        @endif
                         @if($statutoryDiscount > 0.009)
                             <div class="row ok">
                                 <span>Approved Statutory Discount</span>
                                 <span>−₱{{ number_format($statutoryDiscount, 2) }}</span>
                             </div>
                         @endif
-                        @if($taxExemption > 0.009)
-                            <div class="row ok"><span>Applicable VAT Exemption</span><span>−₱{{ number_format($taxExemption, 2) }}</span></div>
+                        @if($vatExemptSales > 0.009)
+                            <div class="row"><span>VAT-Exempt Sales</span><span>₱{{ number_format($vatExemptSales, 2) }}</span></div>
                         @endif
                         @if($taxAdded > 0.009)
                             <div class="row"><span>Applicable Tax ({{ $taxRateLabel }}%)</span><span>₱{{ number_format($taxAdded, 2) }}</span></div>
@@ -607,6 +614,33 @@
                         @endif
                     </div>
                 </div>
+
+                @php
+                    $rcFundedIds = app(\App\Services\Pricing\BookingFinancials::class)->fundedBookingIds($booking, true, $groupBookings->pluck('id')->all());
+                    $rcAllPayments = \App\Models\Payment::whereIn('booking_id', $rcFundedIds)->orderBy('id')->get();
+                @endphp
+                @if($rcAllPayments->count() > 1)
+                    <div class="rc-card">
+                        <span class="rc-kicker">Individual Payment Transactions</span>
+                        @foreach($rcAllPayments as $rcPay)
+                            @php
+                                $rcCollected = round((float) $rcPay->amountCollected(), 2);
+                                $rcRef = $rcPay->guestReference() ?: $rcPay->transaction_id;
+                                $rcIsMod = ! empty(($rcPay->metadata ?? [])['booking_change_quote_id']);
+                                $rcStatus = ($rcPay->status === 'success' || $rcCollected > 0)
+                                    ? 'Verified'
+                                    : ($rcPay->status === 'failed' ? 'Declined' : (($rcPay->proof_path || $rcPay->guestReference()) ? 'Awaiting Verification' : 'Pending'));
+                            @endphp
+                            <div class="rc-line">
+                                <div class="desc">
+                                    {{ $rcIsMod ? 'Modification Deposit' : 'Reservation Payment' }} ({{ strtoupper((string) $rcPay->gateway) }})
+                                    <small>{{ $rcRef ? 'Ref '.$rcRef.' · ' : '' }}{{ $rcPay->created_at?->timezone(config('app.timezone'))->format('m/d/Y g:i A') }} · {{ $rcStatus }}</small>
+                                </div>
+                                <div class="amt">₱{{ number_format($rcCollected > 0 ? $rcCollected : (float) $rcPay->amount, 2) }}</div>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
 
                 @if(!empty($pendingDiscounts))
                     <div class="rc-card" style="border-color:#fde68a;background:#fffbeb;">

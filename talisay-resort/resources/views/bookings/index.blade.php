@@ -384,13 +384,8 @@
                                                     $sbGuests = $sb->guests ?? collect();
                                                     $sbHasGuests = $sbGuests->isNotEmpty();
                                                     $sbLinkedClaimIds = $sbGuests->pluck('booking_discount_claim_id')->filter()->map(fn ($v) => (int) $v)->all();
-                                                    $sbExtraCents = (int) ($sb->activities ?? collect())->sum(fn ($line) => $toCents((float) $line->price * max(1, (int) $line->quantity)));
-                                                    $sbFeesCents = (int) ($sb->policy_snapshot['reschedule_fee_centavos'] ?? 0)
-                                                        + (int) ($sb->policy_snapshot['modification_fee_centavos'] ?? 0);
-                                                    $sbExclTaxCents = (($sb->tax_pricing_method ?? '') === 'exclusive') ? $toCents($sb->tax_amount ?? 0) : 0;
-                                                    $sbGrossCents = $toCents($sb->total_amount ?? 0) + $toCents($sb->discount_amount ?? 0) - $sbExclTaxCents - $sbFeesCents;
-                                                    $sbStayCents = max(0, $sbGrossCents - $sbExtraCents);
-                                                    $sbActCents = min($sbExtraCents, max(0, $sbGrossCents));
+                                                    $sbPricing = app(\App\Services\Pricing\DiscountClaimPricing::class);
+                                                    [$sbStayCents, $sbActCents] = $sbPricing->chargeBases($sb);
                                                     $sbUnitType = $sb->accommodationUnit?->unit_type;
                                                     $sbUnitLabel = (string) ($sb->accommodationUnit?->unit_number ?: $sb->reference_no);
                                                     $sbGuestsCount = max(1, (int) ($sb->guests_count ?? 1));
@@ -412,7 +407,7 @@
                                                         ->values()
                                                         ->all();
 
-                                                    return $sbClaims->map(function ($c) use ($sb, $sbStayCents, $sbActCents, $sbHasGuests, $sbLinkedClaimIds, $sbUnitLabel, $sbGuestsCount, $sbCanReview, $resolveBucket, $approvedBuckets) {
+                                                    return $sbClaims->map(function ($c) use ($sb, $sbPricing, $sbStayCents, $sbActCents, $sbHasGuests, $sbLinkedClaimIds, $sbUnitLabel, $sbGuestsCount, $sbCanReview, $resolveBucket, $approvedBuckets) {
                                                         $cBucket = $resolveBucket($c);
                                                         $cMaxCentavos = match ($cBucket) {
                                                             'stay' => $sbStayCents,
@@ -424,12 +419,21 @@
                                                         $cHasApprovedInBucket = $cBucket !== null && collect($approvedBuckets)->contains(
                                                             fn ($b) => $b === $cBucket || $b === 'all' || $cBucket === 'all'
                                                         );
+                                                        $cPreview = null;
+                                                        if ($cStatus === 'pending') {
+                                                            try {
+                                                                $cPreview = $sbPricing->previewApproval($sb, $c, null);
+                                                            } catch (\Throwable) {
+                                                                $cPreview = null;
+                                                            }
+                                                        }
                                                         return [
                                                             'id' => (int) $c->id,
                                                             'booking_id' => (int) $sb->id,
                                                             'booking_ref' => (string) $sb->reference_no,
                                                             'unit_label' => $sbUnitLabel,
                                                             'guests_count' => $sbGuestsCount,
+                                                            'is_mixed_occupancy' => $sbGuestsCount > 1,
                                                             'name' => $c->discount_name ?: ($c->discount_label ?: ($c->discount?->name ?? 'Discount')),
                                                             'formatted_value' => method_exists($c, 'formattedValue') ? $c->formattedValue() : '',
                                                             'holder' => $c->holder_name,
@@ -444,6 +448,7 @@
                                                             'verification_basis' => is_array($c->verification_basis ?? null) ? $c->verification_basis : null,
                                                             'rejection_reason' => (string) ($c->rejection_reason ?? ''),
                                                             'can_review' => $sbCanReview,
+                                                            'preview' => $cPreview,
                                                         ];
                                                     });
                                                 })->values()->all();
@@ -453,13 +458,15 @@
                                                 $rowGroupTaxable = round((float) $rowSiblings->sum(fn ($sb) => (float) ($sb->taxable_amount ?? 0)), 2);
                                                 $rowGroupTax = round((float) $rowSiblings->sum(fn ($sb) => (float) ($sb->tax_amount ?? 0)), 2);
                                                 $rowGroupDiscount = round((float) $rowSiblings->sum(fn ($sb) => (float) ($sb->discount_amount ?? 0)), 2);
-                                                $rowGroupSubtotal = round($rowGroupTotal + $rowGroupDiscount, 2);
+                                                $rowGroupTaxEx = round($rowSiblings->sum(fn ($sb) => ($sb->tax_pricing_method === 'exclusive') ? 0 : (int) ($sb->policy_snapshot['tax_exemption_centavos'] ?? 0)) / 100, 2);
+                                                $rowGroupVatExemptSales = round($rowSiblings->sum(fn ($sb) => (int) ($sb->policy_snapshot['vat_exempt_sales_centavos'] ?? 0)) / 100, 2);
+                                                $rowGroupSubtotal = round($rowGroupTotal + $rowGroupDiscount + $rowGroupTaxEx, 2);
                                                 $rowTaxRate = (float) ($booking->tax_rate_applied ?? 12);
                                                 if ($rowTaxRate <= 0) {
                                                     $rowTaxRate = 12.0;
                                                 }
                                                 $rowTaxMethod = (string) ($booking->tax_pricing_method ?? 'inclusive');
-                                                if ($rowTaxMethod !== 'exclusive' && $rowGroupTotal > 0 && ($rowGroupTax <= 0 || abs(($rowGroupTaxable + $rowGroupTax) - $rowGroupTotal) > 0.05)) {
+                                                if ($rowTaxMethod !== 'exclusive' && $rowGroupTotal > 0 && $rowGroupTaxEx <= 0 && $rowGroupVatExemptSales <= 0 && ($rowGroupTax <= 0 || abs(($rowGroupTaxable + $rowGroupTax) - $rowGroupTotal) > 0.05)) {
                                                     $rowDivisor = 1 + ($rowTaxRate / 100);
                                                     $rowGroupTaxable = round($rowGroupTotal / $rowDivisor, 2);
                                                     $rowGroupTax = round($rowGroupTotal - $rowGroupTaxable, 2);
@@ -468,7 +475,9 @@
                                                 $rowGroupBalance = $booking->groupBalanceDue();
                                                 $rowGroupUnitsPayload = $rowSiblings->map(function ($sb) {
                                                     $sbActs = (float) ($sb->activities ?? collect())->sum(fn ($a) => (float) $a->price * max(1, (int) $a->quantity));
-                                                    $sbExpectedSub = round((float) $sb->total_amount + (float) ($sb->discount_amount ?? 0), 2);
+                                                    $sbTaxEx = ($sb->tax_pricing_method === 'exclusive') ? 0.0 : round(((int) ($sb->policy_snapshot['tax_exemption_centavos'] ?? 0)) / 100, 2);
+                                                    $sbExclTax = ($sb->tax_pricing_method === 'exclusive') ? round((float) ($sb->tax_amount ?? 0), 2) : 0.0;
+                                                    $sbExpectedSub = round((float) $sb->total_amount + (float) ($sb->discount_amount ?? 0) + $sbTaxEx - $sbExclTax, 2);
                                                     $sbUnitAmt = max(0, round($sbExpectedSub - $sbActs, 2));
                                                     $sbIsCottage = ! $sb->isSpecialResort() && ($sb->accommodationUnit?->unit_type === 'cottage');
                                                     $sbDur = $sb->isHourly()
@@ -499,14 +508,24 @@
                                                         $rowDownAmt = round($rowGroupTotal * ($rowDownPct / 100), 2);
                                                     }
                                                 }
+                                                $rowTaxExCents = $rowTaxMethod === 'exclusive'
+                                                    ? 0
+                                                    : (int) ($booking->policy_snapshot['tax_exemption_centavos'] ?? 0);
+                                                $rowVatWaivedCents = $rowTaxMethod === 'exclusive'
+                                                    ? (int) ($booking->policy_snapshot['vat_waived_centavos'] ?? 0)
+                                                    : 0;
+                                                $rowVatExemptSalesCents = (int) ($booking->policy_snapshot['vat_exempt_sales_centavos'] ?? 0);
+                                                $rowStatDiscCents = min($rowDiscCents, (int) ($booking->policy_snapshot['statutory_discount_centavos'] ?? 0));
                                                 $rowFinancialsPayload = $contractFin ?: [
                                                     'currency' => 'PHP',
                                                     'accommodation_subtotal_centavos' => $rowAccomSubCents,
                                                     'additional_charges_centavos' => $rowActsCents,
                                                     'tax_added_centavos' => $rowTaxMethod === 'exclusive' ? $toCents($rowGroupTax) : 0,
-                                                    'tax_exemption_centavos' => 0,
-                                                    'promotion_discount_centavos' => $rowDiscCents,
-                                                    'statutory_discount_centavos' => 0,
+                                                    'tax_exemption_centavos' => $rowTaxExCents,
+                                                    'vat_waived_centavos' => $rowVatWaivedCents,
+                                                    'vat_exempt_sales_centavos' => $rowVatExemptSalesCents,
+                                                    'promotion_discount_centavos' => max(0, $rowDiscCents - $rowStatDiscCents),
+                                                    'statutory_discount_centavos' => $rowStatDiscCents,
                                                     'modification_fee_centavos' => 0,
                                                     'reschedule_fee_centavos' => 0,
                                                     'cancellation_settlement_centavos' => 0,
@@ -1030,6 +1049,9 @@
                             $manualDiscounts = \App\Models\Discount::ready()
                                 ? \App\Models\Discount::activeValid()->orderBy('name')->get()
                                 : collect();
+                            $manualReservationPromotions = $manualDiscounts
+                                ->filter(fn ($d) => $d->isReservationPromotion())
+                                ->values();
                             $manualTaxCfg = app(\App\Services\Tax\TaxConfigurationService::class)->current();
                         @endphp
 
@@ -1058,28 +1080,34 @@
                         @include('bookings.partials.manual-cashier-fields')
 
                         <div class="manual-row">
-                            <label for="manualDiscountSelect">Discount</label>
+                            <label for="manualDiscountSelect">Reservation Promotions (Optional)</label>
                             <div>
                                 <select name="discount_id" id="manualDiscountSelect" class="form-select-clean"
                                     onchange="calculateManualTotal()">
-                                    <option value="">No discount (optional)</option>
-                                    @foreach($manualDiscounts as $disc)
+                                    <option value="">No promotion</option>
+                                    @foreach($manualReservationPromotions as $disc)
+                                        @php
+                                            $mPromoText = $disc->name . ' (' . $disc->formattedValue() . ')' . ($disc->code ? ' · ' . $disc->code : '');
+                                        @endphp
                                         <option value="{{ $disc->id }}" data-type="{{ $disc->type }}"
+                                            data-name="{{ $disc->name }}"
+                                            data-base-text="{{ $mPromoText }}"
                                             data-value="{{ (float) $disc->value }}" data-min="{{ (float) $disc->min_amount }}" data-applies-to="{{ $disc->applies_to }}"
+                                            data-max-cap="{{ (float) ($disc->max_discount_amount ?? 0) }}"
                                             @selected((string) old('discount_id') === (string) $disc->id)>
-                                            {{ $disc->name }} ({{ $disc->formattedValue() }}){{ $disc->code ? ' · ' . $disc->code : '' }}
+                                            {{ $mPromoText }}
                                         </option>
                                     @endforeach
                                 </select>
-                                @if($manualDiscounts->isEmpty())
+                                @if($manualReservationPromotions->isEmpty())
                                     <span class="manual-hint" id="manualDiscountHint">
-                                        No active discounts yet.
+                                        No active reservation promotions yet.
                                         @if(auth()->user()->isAdmin())
-                                            <a href="{{ route('maintenance.section', ['section' => 'vat', 'tab' => 'discounts']) }}" class="text-sky-600 font-semibold no-underline">Add discounts in VAT / Tax &amp; Discounts</a>
+                                            <a href="{{ route('maintenance.section', ['section' => 'vat', 'tab' => 'discounts']) }}" class="text-sky-600 font-semibold no-underline">Manage promotions in VAT / Tax &amp; Discounts</a>
                                         @endif
                                     </span>
                                 @else
-                                    <span class="manual-hint" id="manualDiscountHint">Optional. Select a discount to apply to this booking.</span>
+                                    <span class="manual-hint" id="manualDiscountHint">Select an eligible reservation-wide promotion.</span>
                                 @endif
                             </div>
                         </div>
@@ -2676,48 +2704,93 @@
                     ? window.computeManualRosterDiscount({ grossSubtotal, roomSubtotal, cottageSubtotal, activityTotal, guestCount, cottageOnly })
                     : { hasClaims: false, amount: 0, summary: '' };
                 const discSel = document.getElementById('manualDiscountSelect');
+                const discHint = document.getElementById('manualDiscountHint');
+                const guestClaimsList = typeof window.getManualGuestDiscountClaims === 'function' ? window.getManualGuestDiscountClaims() : [];
+                const hasManualRoom = picks.some((p) => p.dataset.type === 'room');
+                const hasManualCottage = picks.some((p) => p.dataset.type === 'cottage');
+                const unavailableManualReasons = [];
+                let clearedManualReason = '';
+
+                if (discSel) {
+                    const prevManualVal = discSel.value;
+                    Array.from(discSel.options).forEach((opt) => {
+                        if (!opt.value) return;
+                        const promoName = opt.dataset.name || opt.textContent.trim();
+                        const baseText = opt.dataset.baseText || opt.textContent.trim();
+                        const appliesTo = (opt.dataset.appliesTo || 'all').toLowerCase();
+                        const minAmt = parseFloat(opt.dataset.min || '0') || 0;
+                        const qualSub = appliesTo === 'room' ? roomSubtotal : (appliesTo === 'cottage' ? cottageSubtotal : (appliesTo === 'activity' ? activityTotal : grossSubtotal));
+
+                        let reason = '';
+                        if (picks.length > 0 && appliesTo === 'room' && !hasManualRoom) {
+                            reason = 'Applies to room bookings only.';
+                        } else if (picks.length > 0 && appliesTo === 'cottage' && !hasManualCottage) {
+                            reason = 'Applies to cottage bookings only.';
+                        } else if (appliesTo === 'activity' && activityTotal <= 0) {
+                            reason = 'Add a paid activity to use this promotion.';
+                        } else if (minAmt > 0 && grossSubtotal > 0 && qualSub < minAmt) {
+                            reason = `Requires a minimum booking amount of ₱${minAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
+                        } else if (guestClaimsList.length > 0) {
+                            const conflict = guestClaimsList.find((gc) => {
+                                const ga = (gc.applies_to || 'all').toLowerCase();
+                                return appliesTo === 'all' || ga === 'all' || appliesTo === ga;
+                            });
+                            if (conflict) {
+                                reason = 'Cannot be combined with guest classification discounts on the same qualifying charge.';
+                            }
+                        }
+
+                        opt.disabled = Boolean(reason);
+                        opt.textContent = reason ? `${baseText} — Unavailable` : baseText;
+                        if (reason) {
+                            unavailableManualReasons.push(`${promoName}: ${reason}`);
+                            if (prevManualVal && String(opt.value) === String(prevManualVal)) {
+                                discSel.value = '';
+                                clearedManualReason = `${promoName}: ${reason}`;
+                            }
+                        }
+                    });
+                }
+
                 const discOpt = discSel?.selectedOptions?.[0];
                 if (rosterRes.hasClaims) {
                     discountAmt = rosterRes.amount;
                     rosterDiscountSummary = rosterRes.summary;
-                } else if (discOpt && discOpt.value) {
+                }
+                if (discOpt && discOpt.value && !discOpt.disabled && !rosterRes.hasClaims) {
                     const minAmt = parseFloat(discOpt.dataset.min || '0') || 0;
                     const val = parseFloat(discOpt.dataset.value || '0') || 0;
-                    const appliesTo = discOpt.dataset.appliesTo || 'all';
+                    const maxCap = parseFloat(discOpt.dataset.maxCap || '0') || 0;
+                    const appliesTo = (discOpt.dataset.appliesTo || 'all').toLowerCase();
                     let eligibleSub = grossSubtotal;
-                    if (appliesTo === 'room' || appliesTo === 'cottage') {
-                        const matchRate = picks
-                            .filter((pick) => pick.dataset.type === appliesTo)
-                            .reduce((sum, pick) => sum + (parseFloat(hourly ? pick.dataset.hourPrice : pick.dataset.price) || 0), 0);
-                        eligibleSub = Math.round(matchRate * units * 100) / 100;
+                    if (appliesTo === 'room') {
+                        eligibleSub = Math.round(roomSubtotal * 100) / 100;
+                    } else if (appliesTo === 'cottage') {
+                        eligibleSub = Math.round(cottageSubtotal * 100) / 100;
                     } else if (appliesTo === 'activity') {
                         eligibleSub = Math.round(activityTotal * 100) / 100;
                     }
-                    const discHint = document.getElementById('manualDiscountHint');
                     if (eligibleSub > 0 && eligibleSub >= minAmt) {
                         discountAmt = discOpt.dataset.type === 'fixed'
                             ? Math.min(eligibleSub, val)
                             : Math.round(eligibleSub * (Math.min(100, val) / 100) * 100) / 100;
-                        if (discHint) {
-                            discHint.textContent = `−₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} discount applied.`;
-                            discHint.classList.remove('is-warn');
+                        if (maxCap > 0) {
+                            discountAmt = Math.min(discountAmt, maxCap);
                         }
-                    } else if (discHint) {
-                        if (eligibleSub <= 0 && grossSubtotal > 0) {
-                            discHint.textContent = appliesTo === 'room' ? 'Applies to rooms only.' : (appliesTo === 'cottage' ? 'Applies to cottages only.' : 'Applies to activities only.');
-                            discHint.classList.add('is-warn');
-                        } else if (minAmt > 0 && eligibleSub < minAmt) {
-                            discHint.textContent = `Minimum booking of ₱${minAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} required.`;
-                            discHint.classList.add('is-warn');
-                        } else {
-                            discHint.textContent = 'Select a room, cottage, or activity to calculate discount.';
+                        if (discHint) {
+                            discHint.textContent = `−₱${discountAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} promotion applied.`;
                             discHint.classList.remove('is-warn');
                         }
                     }
-                } else {
-                    const discHint = document.getElementById('manualDiscountHint');
-                    if (discHint && discSel && discSel.options.length > 1) {
-                        discHint.textContent = 'Optional. Select a discount to apply to this booking.';
+                } else if (discHint && discSel && discSel.options.length > 1) {
+                    if (clearedManualReason) {
+                        discHint.textContent = `Promotion cleared — ${clearedManualReason}`;
+                        discHint.classList.add('is-warn');
+                    } else if (unavailableManualReasons.length > 0) {
+                        discHint.textContent = unavailableManualReasons.join(' ');
+                        discHint.classList.remove('is-warn');
+                    } else {
+                        discHint.textContent = 'Select an eligible reservation-wide promotion.';
                         discHint.classList.remove('is-warn');
                     }
                 }
@@ -2834,8 +2907,8 @@
                 setupManualQuickUnitSearch();
                 if (window.AdminRev && typeof window.AdminRev.enhanceSearchableSelect === 'function') {
                     window.AdminRev.enhanceSearchableSelect(document.getElementById('manualDiscountSelect'), {
-                        placeholder: 'Search discounts or promos...',
-                        emptyText: 'No active discounts match.',
+                        placeholder: 'Search reservation promotions...',
+                        emptyText: 'No reservation promotions match.',
                     });
                     window.AdminRev.enhanceSearchableSelect(document.getElementById('manualPaymentMethod'), {
                         placeholder: 'Search payment method...',

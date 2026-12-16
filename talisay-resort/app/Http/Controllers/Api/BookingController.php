@@ -398,7 +398,7 @@ class BookingController extends Controller
 
     public function modify(Request $request, Booking $booking)
     {
-        if ($request->hasAny(['quote_token', 'idempotency_key', 'remove_booking_ids']) || $request->hasHeader('Idempotency-Key')) {
+        if ($request->hasAny(['quote_token', 'idempotency_key', 'remove_booking_ids', 'accommodations', 'guest_assignments']) || $request->hasHeader('Idempotency-Key')) {
             return app(\App\Http\Controllers\BookingChangeController::class)->commit(
                 $request, $booking, app(\App\Services\BookingChangeService::class)
             );

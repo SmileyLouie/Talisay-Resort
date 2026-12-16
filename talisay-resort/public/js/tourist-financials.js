@@ -77,6 +77,8 @@
             additional_charges_centavos: readC('additional_charges_centavos'),
             tax_added_centavos: readC('tax_added_centavos'),
             tax_exemption_centavos: readC('tax_exemption_centavos'),
+            vat_waived_centavos: readC('vat_waived_centavos'),
+            vat_exempt_sales_centavos: readC('vat_exempt_sales_centavos'),
             promotion_discount_centavos: readC('promotion_discount_centavos'),
             statutory_discount_centavos: readC('statutory_discount_centavos'),
             modification_fee_centavos: readC('modification_fee_centavos'),

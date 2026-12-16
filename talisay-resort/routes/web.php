@@ -32,6 +32,28 @@ use App\Http\Controllers\WebNotificationController;
 |--------------------------------------------------------------------------
 */
 
+// Public storage fallback: serves files on the public disk if the web server did not resolve the symlink directly,
+// avoiding Laravel's signed storage.local 403 Forbidden response for uploaded receipts, IDs, and resort media.
+Route::get('/storage/{path}', function (string $path) {
+    $clean = ltrim(str_replace('\\', '/', $path), '/');
+    if ($clean === '' || str_contains($clean, '..')) {
+        abort(404);
+    }
+    $disk = \Illuminate\Support\Facades\Storage::disk('public');
+    if (! $disk->exists($clean)) {
+        abort(404);
+    }
+    $root = realpath($disk->path(''));
+    $full = realpath($disk->path($clean));
+    if (! $root || ! $full || ! is_file($full) || ! str_starts_with($full, $root.DIRECTORY_SEPARATOR)) {
+        abort(404);
+    }
+
+    return response()->file($full, [
+        'Cache-Control' => 'public, max-age=86400',
+    ]);
+})->where('path', '.*')->name('public.storage.serve');
+
 // ── Public guest pages (no login needed) ────────────────────────────────
 Route::get('/', [PublicPagesController::class, 'home'])->name('home');
 Route::get('/about', [PublicPagesController::class, 'about'])->name('public.about');
@@ -142,6 +164,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/bookings/{booking}/cancellation-requests/{cancellationRequest}/approve', [\App\Http\Controllers\WebCancellationRequestController::class, 'approve'])->middleware('permission:bookings,cancel')->name('bookings.cancellation-requests.approve');
         Route::post('/bookings/{booking}/cancellation-requests/{cancellationRequest}/decline', [\App\Http\Controllers\WebCancellationRequestController::class, 'decline'])->middleware('permission:bookings,cancel')->name('bookings.cancellation-requests.decline');
         Route::post('/bookings/{booking}/discount-verify', [WebBookingController::class, 'verifyDiscount'])->middleware('permission:bookings,confirm')->name('bookings.discount-verify');
+        Route::get('/bookings/{booking}/discount-claims/{claim}/preview', [WebBookingController::class, 'previewDiscountClaim'])->middleware('permission:bookings,confirm')->name('bookings.discount-claim-preview');
         Route::post('/bookings/{booking}/discount-claims/{claim}/verify', [WebBookingController::class, 'verifyDiscountClaim'])->middleware('permission:bookings,confirm')->name('bookings.discount-claim-verify');
         Route::post('/bookings/{booking}/discount-claims/approve-all', [WebBookingController::class, 'approveAllDiscountClaims'])->middleware('permission:bookings,confirm')->name('bookings.discount-claims-approve-all');
         Route::post('/bookings/{booking}/approve-special', [WebBookingController::class, 'approveSpecialBooking'])->middleware('permission:bookings,confirm')->name('bookings.approve-special');

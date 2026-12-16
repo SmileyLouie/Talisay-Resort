@@ -22,7 +22,13 @@
         }
         $bGrand = round((float) ($b->total_amount ?? 0), 2);
         $bDisc = round((float) ($b->discount_amount ?? 0), 2);
-        $bSub = round($bGrand + $bDisc, 2);
+        $bTaxEx = ($b->tax_pricing_method === 'exclusive')
+            ? 0.0
+            : round(((int) ($b->policy_snapshot['tax_exemption_centavos'] ?? 0)) / 100, 2);
+        $bExclTax = ($b->tax_pricing_method === 'exclusive')
+            ? round((float) ($b->tax_amount ?? 0), 2)
+            : 0.0;
+        $bSub = round($bGrand + $bDisc + $bTaxEx - $bExclTax, 2);
         $stayAmount = max(0.0, round($bSub - $activitiesTotal, 2));
 
         $qty = $b->isHourly()
@@ -150,14 +156,33 @@
         $taxAmount = round($taxAmount, 2);
         $grand = round($grand, 2);
 
-        // Final VAT sync guard: compute combined inclusive VAT directly from grand total so multi-unit totals match Receipt/Booking modal to the centavo
+        $pbFinPre = is_array($financials ?? null)
+            ? $financials
+            : (isset($booking) && method_exists($booking, 'financialSummary') ? ($booking->financialSummary(! $singleUnitOnly)['financials'] ?? null) : null);
+        $pbTaxExemption = $pbFinPre && isset($pbFinPre['tax_exemption_centavos'])
+            ? round($pbFinPre['tax_exemption_centavos'] / 100, 2)
+            : round($pbGroupSiblings->sum(fn ($s) => ($s->tax_pricing_method === 'exclusive') ? 0 : (int) ($s->policy_snapshot['tax_exemption_centavos'] ?? 0)) / 100, 2);
+        $pbVatWaived = $pbFinPre && isset($pbFinPre['vat_waived_centavos'])
+            ? round($pbFinPre['vat_waived_centavos'] / 100, 2)
+            : round($pbGroupSiblings->sum(fn ($s) => ($s->tax_pricing_method === 'exclusive') ? (int) ($s->policy_snapshot['vat_waived_centavos'] ?? 0) : 0) / 100, 2);
+        $pbVatExemptSales = $pbFinPre && isset($pbFinPre['vat_exempt_sales_centavos'])
+            ? round($pbFinPre['vat_exempt_sales_centavos'] / 100, 2)
+            : round($pbGroupSiblings->sum(fn ($s) => (int) ($s->policy_snapshot['vat_exempt_sales_centavos'] ?? 0)) / 100, 2);
+        $pbStatutoryDiscount = $pbFinPre && isset($pbFinPre['statutory_discount_centavos'])
+            ? round($pbFinPre['statutory_discount_centavos'] / 100, 2)
+            : 0.0;
+        $pbPromoDiscount = $pbFinPre && isset($pbFinPre['promotion_discount_centavos'])
+            ? round($pbFinPre['promotion_discount_centavos'] / 100, 2)
+            : max(0.0, round($discount - $pbStatutoryDiscount, 2));
+
+        // Final VAT sync guard: only sync combined inclusive VAT from grand total when there are NO statutory VAT-exempt sales
         $pbTaxMethod = (string) ($tax['pricing_method'] ?? $booking->tax_pricing_method ?? 'inclusive');
-        if ($pbTaxMethod !== 'exclusive' && $grand > 0 && $taxAmount > 0) {
+        if ($pbTaxMethod !== 'exclusive' && $grand > 0 && $taxAmount > 0 && $pbTaxExemption <= 0 && $pbVatExemptSales <= 0) {
             $syncRate = (float) ($tax['rate'] ?? $booking->tax_rate_applied ?? 12) ?: 12.0;
             $taxable = round($grand / (1 + ($syncRate / 100)), 2);
             $taxAmount = round($grand - $taxable, 2);
         }
-        if (empty($tax) && $taxAmount > 0) {
+        if (empty($tax) && ($taxAmount > 0 || $pbTaxExemption > 0 || $pbVatWaived > 0)) {
             $tax = [
                 'charges_guest_vat' => true,
                 'rate' => (float) ($booking->tax_rate_applied ?? 12) ?: 12.0,
@@ -172,7 +197,14 @@
             $dueNow = isset($amountDue) ? (float) $amountDue : (float) ($booking->payment?->chargeAmount() ?? $grand);
             $balance = isset($remainingBalance) ? (float) $remainingBalance : (float) $booking->groupBalanceDue();
         } else {
-            $paid = isset($amountPaid) ? (float) $amountPaid : (float) ($booking->amountReceived() ?? 0);
+            $pbTaxExemption = round((float) ($tax['tax_exemption_amount'] ?? ($booking->policy_snapshot['tax_exemption_centavos'] ?? 0) / 100), 2);
+        $pbVatWaived = round((float) ($tax['vat_waived_amount'] ?? ($booking->policy_snapshot['vat_waived_centavos'] ?? 0) / 100), 2);
+        $pbVatExemptSales = round((float) ($tax['exempt_sales'] ?? ($booking->policy_snapshot['vat_exempt_sales_centavos'] ?? 0) / 100), 2);
+        $pbStatutoryDiscount = isset($booking) && isset($booking->policy_snapshot['statutory_discount_centavos'])
+            ? min($discount, round(((int) $booking->policy_snapshot['statutory_discount_centavos']) / 100, 2))
+            : 0.0;
+        $pbPromoDiscount = max(0.0, round($discount - $pbStatutoryDiscount, 2));
+        $paid = isset($amountPaid) ? (float) $amountPaid : (float) ($booking->amountReceived() ?? 0);
             $dueNow = isset($amountDue) ? (float) $amountDue : (float) ($booking->payment?->amount ?? $paymentSummary['amount_due'] ?? $grand);
             $balance = isset($remainingBalance) ? (float) $remainingBalance : max(0, round($grand - $paid, 2));
         }
@@ -189,6 +221,13 @@
         $taxable = (float) ($breakdown['taxable_amount'] ?? $booking->taxable_amount ?? 0);
         $taxAmount = (float) ($breakdown['tax_amount'] ?? $booking->tax_amount ?? 0);
         $grand = (float) ($breakdown['grand_total'] ?? $booking->total_amount ?? 0);
+        $pbTaxExemption = round((float) ($tax['tax_exemption_amount'] ?? ($booking->policy_snapshot['tax_exemption_centavos'] ?? 0) / 100), 2);
+        $pbVatWaived = round((float) ($tax['vat_waived_amount'] ?? ($booking->policy_snapshot['vat_waived_centavos'] ?? 0) / 100), 2);
+        $pbVatExemptSales = round((float) ($tax['exempt_sales'] ?? ($booking->policy_snapshot['vat_exempt_sales_centavos'] ?? 0) / 100), 2);
+        $pbStatutoryDiscount = isset($booking) && isset($booking->policy_snapshot['statutory_discount_centavos'])
+            ? min($discount, round(((int) $booking->policy_snapshot['statutory_discount_centavos']) / 100, 2))
+            : 0.0;
+        $pbPromoDiscount = max(0.0, round($discount - $pbStatutoryDiscount, 2));
         $paid = isset($amountPaid) ? (float) $amountPaid : (float) ($booking->amountReceived() ?? 0);
         $dueNow = isset($amountDue) ? (float) $amountDue : (float) ($paymentSummary['amount_due'] ?? $booking->payment?->amount ?? $grand);
         $balance = isset($remainingBalance) ? (float) $remainingBalance : max(0, round($grand - $paid, 2));
@@ -341,7 +380,45 @@
                     <td colspan="3" class="text-end">{{ __('Subtotal') }}</td>
                     <td class="text-end">₱{{ number_format($subtotal, 2) }}</td>
                 </tr>
-                @if($discount > 0)
+                @if($pbPromoDiscount > 0.009)
+                    <tr>
+                        <td colspan="3" class="text-end">
+                            {{ __('Applied Promotion') }}
+                            @if(!empty($booking->discount_label) && $pbStatutoryDiscount <= 0.009)
+                                <span class="res-note">({{ $booking->discount_label }})</span>
+                            @endif
+                        </td>
+                        <td class="text-end" style="color:#047857;">-₱{{ number_format($pbPromoDiscount, 2) }}</td>
+                    </tr>
+                @endif
+                @if($pbTaxExemption > 0.009)
+                    <tr>
+                        <td colspan="3" class="text-end">
+                            {{ __('VAT Exemption') }}
+                            <span class="res-note">({{ __('Senior / PWD statutory exemption') }})</span>
+                        </td>
+                        <td class="text-end" style="color:#047857;">-₱{{ number_format($pbTaxExemption, 2) }}</td>
+                    </tr>
+                @elseif($pbVatWaived > 0.009)
+                    <tr>
+                        <td colspan="3" class="text-end">
+                            {{ __('VAT Exemption') }}
+                            <span class="res-note">({{ __('VAT-exclusive · ₱') . number_format($pbVatWaived, 2) . __(' VAT waived') }})</span>
+                        </td>
+                        <td class="text-end" style="color:#047857;">₱0.00</td>
+                    </tr>
+                @endif
+                @if($pbStatutoryDiscount > 0.009)
+                    <tr>
+                        <td colspan="3" class="text-end">
+                            {{ __('Approved Statutory Discount') }}
+                            @if(!empty($booking->discount_label))
+                                <span class="res-note">({{ $booking->discount_label }})</span>
+                            @endif
+                        </td>
+                        <td class="text-end" style="color:#047857;">-₱{{ number_format($pbStatutoryDiscount, 2) }}</td>
+                    </tr>
+                @elseif($discount > 0.009 && $pbPromoDiscount <= 0.009)
                     <tr>
                         <td colspan="3" class="text-end">
                             {{ __('Discount') }}
@@ -352,7 +429,15 @@
                         <td class="text-end">-₱{{ number_format($discount, 2) }}</td>
                     </tr>
                 @endif
-                @if(($tax['charges_guest_vat'] ?? false) && $taxAmount > 0)
+                @if($pbVatExemptSales > 0.009)
+                    <tr>
+                        <td colspan="3" class="text-end">
+                            {{ __('VAT-Exempt Sales') }}
+                        </td>
+                        <td class="text-end">₱{{ number_format($pbVatExemptSales, 2) }}</td>
+                    </tr>
+                @endif
+                @if(($tax['charges_guest_vat'] ?? false) && ($taxAmount > 0 || $pbVatExemptSales > 0.009))
                     @php
                         $pbRate = (float) ($tax['rate'] ?? 12);
                         $pbRateClean = rtrim(rtrim(number_format($pbRate, 2), '0'), '.');
@@ -362,7 +447,7 @@
                         <td colspan="3" class="text-end">
                             {{ __('VATable Sales') }}
                             <span
-                                class="res-note">({{ $pbInclusive ? __('Total ÷ ') . number_format(1 + ($pbRate / 100), 2) : __('Subtotal') }})</span>
+                                class="res-note">({{ $pbInclusive ? __('Taxable portion ÷ ') . number_format(1 + ($pbRate / 100), 2) : __('Taxable subtotal') }})</span>
                         </td>
                         <td class="text-end">₱{{ number_format($taxable, 2) }}</td>
                     </tr>

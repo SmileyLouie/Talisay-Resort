@@ -131,6 +131,12 @@ class BookingExtensionService
             throw new InvalidBookingTransitionException("{$unit->unit_number} is marked unavailable by management.");
         }
 
+        $taxCfg = $booking->tax_registration_type ? new \App\Models\TaxConfiguration([
+            'tax_name' => $booking->price_breakdown['tax']['name'] ?? 'VAT',
+            'registration_type' => $booking->tax_registration_type,
+            'pricing_method' => $booking->tax_pricing_method ?? 'inclusive',
+            'vat_rate' => $booking->tax_rate_applied ?? 0,
+        ]) : null;
         $breakdown = app(\App\Services\Pricing\PriceBreakdownService::class)->calculate([[
             'key' => 'extension',
             'category' => 'accommodation',
@@ -138,7 +144,52 @@ class BookingExtensionService
             'quantity' => $nights,
             'unit_price' => (float) $unit->price_per_night,
             'tax_class' => 'standard',
-        ]]);
+        ]], null, null, $taxCfg);
+        $taxExemptionAmount = 0.0;
+        $statutoryDiscountAmount = 0.0;
+        $approvedClaims = $booking->discountClaims()->where('status', \App\Models\BookingDiscountClaim::STATUS_APPROVED)->get();
+        if ($approvedClaims->isNotEmpty()) {
+            $claimPricing = app(\App\Services\Pricing\DiscountClaimPricing::class);
+            [$oldStay] = $claimPricing->chargeBases($booking);
+            $extGrossCents = \App\Services\Pricing\BookingFinancials::centavos($breakdown->subtotal);
+            $qualifyingClaim = $approvedClaims->first(function (\App\Models\BookingDiscountClaim $c) use ($booking, $oldStay) {
+                $basisCents = (int) ($c->verification_basis['amount_centavos'] ?? 0);
+
+                return (int) ($booking->guests_count ?? 1) === 1 || ($oldStay > 0 && $basisCents >= $oldStay);
+            });
+            if ($qualifyingClaim && $extGrossCents > 0) {
+                $benefit = $claimPricing->computeClaimBenefit($booking, $qualifyingClaim, $extGrossCents);
+                $recalc = $claimPricing->computeNetAndTax(
+                    $booking,
+                    $extGrossCents,
+                    $benefit['statutory_discount_centavos'],
+                    $benefit['is_vat_exempt'] ? $benefit['statutory_discount_centavos'] : 0,
+                    $benefit['tax_exemption_centavos'],
+                    $benefit['exempt_qualifying_centavos'],
+                    $benefit['vat_exempt_sales_centavos']
+                );
+                $taxExemptionAmount = ($benefit['tax_exemption_centavos'] > 0 ? $benefit['tax_exemption_centavos'] : $benefit['vat_waived_centavos']) / 100;
+                $statutoryDiscountAmount = $benefit['statutory_discount_centavos'] / 100;
+                $taxMeta = array_replace($breakdown->tax, [
+                    'vatable_sales' => $recalc['taxable_centavos'] / 100,
+                    'exempt_sales' => $recalc['exempt_sales_centavos'] / 100,
+                    'tax_exemption_amount' => $benefit['tax_exemption_centavos'] / 100,
+                    'vat_waived_amount' => $benefit['vat_waived_centavos'] / 100,
+                ]);
+                $breakdown = new \App\Support\Pricing\PriceBreakdown(
+                    $breakdown->lines,
+                    $breakdown->subtotal,
+                    $statutoryDiscountAmount,
+                    $recalc['taxable_centavos'] / 100,
+                    $recalc['tax_centavos'] / 100,
+                    $breakdown->fees,
+                    $recalc['total_centavos'] / 100,
+                    $taxMeta,
+                    array_replace($breakdown->payment, ['grand_total' => $recalc['total_centavos'] / 100, 'amount_due' => $recalc['total_centavos'] / 100]),
+                    $breakdown->taxNote
+                );
+            }
+        }
         $amount = $breakdown->grandTotal;
         $isTransfer = (int) $unit->id !== (int) $booking->accommodation_unit_id;
         $available = $this->unitFreeForExtension($unit, $start, $end, (int) $booking->id);

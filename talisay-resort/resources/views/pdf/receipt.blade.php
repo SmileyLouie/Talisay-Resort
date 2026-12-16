@@ -135,6 +135,8 @@
             ? ($fromC($fin['statutory_discount_centavos']) ?? 0.0)
             : 0.0;
         $taxExemption = $fin && array_key_exists('tax_exemption_centavos', $fin) ? ($fromC($fin['tax_exemption_centavos']) ?? 0.0) : 0.0;
+        $vatWaived = $fin && array_key_exists('vat_waived_centavos', $fin) ? ($fromC($fin['vat_waived_centavos']) ?? 0.0) : 0.0;
+        $vatExemptSales = $fin && array_key_exists('vat_exempt_sales_centavos', $fin) ? ($fromC($fin['vat_exempt_sales_centavos']) ?? 0.0) : 0.0;
         $modFee = $fin && array_key_exists('modification_fee_centavos', $fin) ? ($fromC($fin['modification_fee_centavos']) ?? 0.0) : 0.0;
         $reschedFee = $fin && array_key_exists('reschedule_fee_centavos', $fin) ? ($fromC($fin['reschedule_fee_centavos']) ?? 0.0) : 0.0;
         $cancelSettlement = $fin && array_key_exists('cancellation_settlement_centavos', $fin) ? ($fromC($fin['cancellation_settlement_centavos']) ?? 0.0) : 0.0;
@@ -317,16 +319,27 @@
                 <td style="text-align:right;">-PHP {{ number_format($promoDiscount, 2) }}</td>
             </tr>
             @endif
+            @if($taxExemption > 0.009)
+            <tr>
+                <td colspan="3" style="text-align:right;">VAT Exemption:</td>
+                <td style="text-align:right;">-PHP {{ number_format($taxExemption, 2) }}</td>
+            </tr>
+            @elseif($vatWaived > 0.009)
+            <tr>
+                <td colspan="3" style="text-align:right;">VAT Exemption (VAT-exclusive):</td>
+                <td style="text-align:right;">PHP {{ number_format($vatWaived, 2) }} waived</td>
+            </tr>
+            @endif
             @if($statutoryDiscount > 0.009)
             <tr>
                 <td colspan="3" style="text-align:right;">Approved Statutory Discount:</td>
                 <td style="text-align:right;">-PHP {{ number_format($statutoryDiscount, 2) }}</td>
             </tr>
             @endif
-            @if($taxExemption > 0.009)
+            @if($vatExemptSales > 0.009)
             <tr>
-                <td colspan="3" style="text-align:right;">VAT Exemption:</td>
-                <td style="text-align:right;">-PHP {{ number_format($taxExemption, 2) }}</td>
+                <td colspan="3" style="text-align:right;">VAT-Exempt Sales:</td>
+                <td style="text-align:right;">PHP {{ number_format($vatExemptSales, 2) }}</td>
             </tr>
             @endif
             @if($groupTaxAmt > 0.009)

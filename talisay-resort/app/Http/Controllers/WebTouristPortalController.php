@@ -315,15 +315,20 @@ class WebTouristPortalController extends WebControllers
             return back()->with('error', $message)->withInput();
         }
 
+        $ids = array_map('intval', $request->input('units') ?: [$request->accommodation_unit_id]);
+        $found = AccommodationUnit::whereIn('id', $ids)->get()->keyBy('id');
+        $units = array_map(fn (int $id) => $found[$id], $ids);
+
         $discountVerification = $this->validateAndStoreDiscountVerification($request);
         [$guestManifest, $manifestDiscountOverlay] = $this->extractGuestManifest($request, $discountVerification);
+
+        // Early promotion eligibility & non-overlapping discount guard
+        $this->assertPromotionEligibilityForBooking($request, $units, $manifestDiscountOverlay);
+
         if ($manifestDiscountOverlay !== []) {
             $discountVerification = array_merge($discountVerification, $manifestDiscountOverlay);
         }
 
-        $ids = array_map('intval', $request->input('units') ?: [$request->accommodation_unit_id]);
-        $found = AccommodationUnit::whereIn('id', $ids)->get()->keyBy('id');
-        $units = array_map(fn (int $id) => $found[$id], $ids);
         $user = Auth::user();
 
         try {
@@ -461,7 +466,7 @@ class WebTouristPortalController extends WebControllers
 
     public function modifyBooking(Request $request, Booking $booking)
     {
-        if ($request->hasAny(['quote_token', 'idempotency_key', 'remove_booking_ids']) || $request->hasHeader('Idempotency-Key')) {
+        if ($request->hasAny(['quote_token', 'idempotency_key', 'remove_booking_ids', 'accommodations', 'guest_assignments']) || $request->hasHeader('Idempotency-Key')) {
             return app(\App\Http\Controllers\BookingChangeController::class)->commit(
                 $request, $booking, app(\App\Services\BookingChangeService::class)
             );
@@ -1460,7 +1465,13 @@ class WebTouristPortalController extends WebControllers
 
         $discount = null;
         if ($request->filled('discount_id')) {
-            $discount = \App\Models\Discount::activeValid()->find((int) $request->input('discount_id'));
+            $discount = \App\Models\Discount::find((int) $request->input('discount_id'));
+            if ($discount && ! $discount->isCurrentlyValid()) {
+                $elig = $discount->evaluatePromotionEligibility();
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'discount_id' => $elig['reason'] ?: "{$discount->name} is not currently available.",
+                ]);
+            }
         } elseif ($request->filled('discount_code')) {
             $code = strtoupper(trim((string) $request->input('discount_code')));
             $discount = \App\Models\Discount::activeValid()->whereRaw('UPPER(code) = ?', [$code])->first();
@@ -1662,6 +1673,11 @@ class WebTouristPortalController extends WebControllers
             if ($discId && \App\Models\Discount::ready()) {
                 $discModel = \App\Models\Discount::find($discId);
                 if ($discModel && $discModel->isCurrentlyValid()) {
+                    if (! $discModel->isGuestClassificationDiscount()) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            "guests.{$idx}.discount_id" => "{$discModel->name} is a reservation-wide promotion. Select it under Reservation Promotions instead of Guest Classification.",
+                        ]);
+                    }
                     if ($category === \App\Models\BookingGuest::CATEGORY_INFANT_FREE) {
                         throw \Illuminate\Validation\ValidationException::withMessages([
                             "guests.{$idx}.discount_id" => "Guest #{$displayIdx} is aged 2 or below (already free of charge) and does not need a discount.",
@@ -1753,6 +1769,99 @@ class WebTouristPortalController extends WebControllers
         }
 
         return [$manifest, $overlay];
+    }
+
+    /**
+     * Validate reservation-wide promotion eligibility early and prevent overlapping
+     * discounts on the same qualifying charge (matching DiscountClaimPricing rules).
+     *
+     * @param  AccommodationUnit[]  $units
+     */
+    private function assertPromotionEligibilityForBooking(Request $request, array $units, array $manifestDiscountOverlay = []): void
+    {
+        if (! \App\Models\Discount::ready()) {
+            return;
+        }
+
+        $promo = null;
+        if ($request->filled('discount_id')) {
+            $promo = \App\Models\Discount::find((int) $request->input('discount_id'));
+        } elseif ($request->filled('discount_code')) {
+            $code = strtoupper(trim((string) $request->input('discount_code')));
+            $promo = \App\Models\Discount::activeValid()->whereRaw('UPPER(code) = ?', [$code])->first();
+        }
+        if (! $promo) {
+            return;
+        }
+
+        $guestClaimIds = collect((array) ($manifestDiscountOverlay['discount_claims'] ?? []))
+            ->pluck('discount_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        if ($guestClaimIds !== [] && $promo->isGuestClassificationDiscount()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'discount_id' => "{$promo->name} is handled under Guest Classification and cannot be duplicated under Reservation Promotions.",
+            ]);
+        }
+
+        $hourly = $request->input('stay_type') === 'hour';
+        $hours = $hourly ? max(1, (int) $request->input('hours_count', 1)) : 0;
+        $nights = 1;
+        if (! $hourly && $request->filled('booking_date')) {
+            [, , $nights] = Booking::normaliseStay((string) $request->input('booking_date'), $request->input('check_out_date'));
+        }
+
+        $roomSub = 0.0;
+        $cottageSub = 0.0;
+        $unitTypes = [];
+        foreach ($units as $u) {
+            if (! $u) {
+                continue;
+            }
+            $unitTypes[] = (string) $u->unit_type;
+            $uSub = $hourly
+                ? round($u->hourlyRate() * $hours, 2)
+                : round((float) $u->price_per_night * max(1, $nights), 2);
+            if ($u->unit_type === 'cottage') {
+                $cottageSub += $uSub;
+            } else {
+                $roomSub += $uSub;
+            }
+        }
+
+        $actTotal = 0.0;
+        $actIds = array_values(array_filter(array_map('intval', (array) $request->input('activity_ids', []))));
+        if ($actIds !== []) {
+            $actPeople = (array) $request->input('activity_people', []);
+            $activities = \App\Models\ResortActivity::whereIn('id', $actIds)->get();
+            foreach ($activities as $act) {
+                $qty = max(1, (int) ($actPeople[$act->id] ?? 1));
+                $actTotal += round((float) $act->price * $qty, 2);
+            }
+        }
+
+        $guestDiscounts = $guestClaimIds !== []
+            ? \App\Models\Discount::whereIn('id', $guestClaimIds)->get()->all()
+            : [];
+
+        $eligibility = $promo->evaluatePromotionEligibility([
+            'unit_types' => $unitTypes,
+            'room_subtotal' => round($roomSub, 2),
+            'cottage_subtotal' => round($cottageSub, 2),
+            'activity_total' => round($actTotal, 2),
+            'gross_subtotal' => round($roomSub + $cottageSub + $actTotal, 2),
+            'guest_discounts' => $guestDiscounts,
+        ]);
+
+        if (! $eligibility['eligible']) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'discount_id' => $eligibility['reason'] ?: "{$promo->name} cannot be applied to this booking.",
+            ]);
+        }
     }
 
     private function proofLater(Request $request): bool

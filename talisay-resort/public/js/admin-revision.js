@@ -501,54 +501,46 @@
 
     /**
      * Authoritative client-side mirror of DiscountClaimPricing::basis() validation.
-     * Does NOT calculate discount deductions; only validates that staff submit
-     * supported qualifying amounts, calculation basis notes, and duplicate checks
-     * matching POST /bookings/{booking}/discount-claims/{claim}/verify.
+     * Single-occupancy fully qualifying bookings require no manual eligible charge or basis note;
+     * mixed-occupancy bookings require a verified eligible charge and basis note.
      */
     function validateDiscountClaimApproval(params) {
         const guestsCount = Math.max(1, parseInt(params.guestsCount || 1, 10) || 1);
+        const isMixed = params.isMixed !== undefined ? Boolean(params.isMixed) : (guestsCount > 1);
         const maxCentavos = Math.max(0, parseInt(params.maxQualifyingCentavos || 0, 10) || 0);
         const guestAssigned = params.guestAssigned !== false;
-        const hasApprovedInBucket = Boolean(params.hasApprovedInBucket);
-        const duplicateConfirmed = Boolean(params.duplicateConfirmed);
         const rawAmount = String(params.qualifyingPesosRaw ?? '').trim();
         const note = String(params.noteRaw ?? '').trim();
 
         const fieldErrors = {};
 
         if (!guestAssigned) {
-            fieldErrors.form = 'Assign this discount claim to a guest on this reservation before approving.';
+            fieldErrors.form = 'Assign this claim to a guest on this reservation first.';
         } else if (maxCentavos <= 0) {
-            fieldErrors.form = 'This discount does not apply to this reservation\'s charge type (₱0.00 qualifying charge).';
+            fieldErrors.form = 'This discount does not apply to this reservation\'s charges.';
         }
 
-        const isShared = guestsCount > 1;
         let qualifyingCentavos = null;
 
-        if (rawAmount === '') {
-            if (isShared) {
-                fieldErrors.amount = 'Enter the verified eligible charge amount for this shared accommodation.';
-            }
-        } else {
-            const parsed = parsePesosToCentavos(rawAmount);
-            if (!Number.isInteger(parsed) || parsed <= 0) {
-                fieldErrors.amount = 'Enter a valid peso amount greater than ₱0.00 (up to 2 decimal places).';
-            } else if (maxCentavos > 0 && parsed > maxCentavos) {
-                fieldErrors.amount = 'Verified eligible amount cannot exceed the qualifying charge (' + formatCentavos(maxCentavos) + ').';
+        if (isMixed) {
+            if (rawAmount === '') {
+                fieldErrors.amount = 'Enter the eligible charge amount for this mixed-occupancy stay.';
             } else {
-                qualifyingCentavos = parsed;
+                const parsed = parsePesosToCentavos(rawAmount);
+                if (!Number.isInteger(parsed) || parsed <= 0) {
+                    fieldErrors.amount = 'Enter a valid amount greater than ₱0.00 (up to 2 decimal places).';
+                } else if (maxCentavos > 0 && parsed > maxCentavos) {
+                    fieldErrors.amount = 'Eligible charge cannot exceed ' + formatCentavos(maxCentavos) + '.';
+                } else {
+                    qualifyingCentavos = parsed;
+                }
             }
-        }
 
-        const noteRequired = isShared || rawAmount !== '';
-        if (noteRequired && note === '') {
-            fieldErrors.note = 'Explain the calculation basis for the eligible charge amount.';
-        } else if (note.length > 300) {
-            fieldErrors.note = 'Calculation basis note must be 300 characters or fewer.';
-        }
-
-        if (!fieldErrors.form && hasApprovedInBucket && !duplicateConfirmed) {
-            fieldErrors.form = 'Another discount is already approved for this charge. Confirm re-evaluation before approving.';
+            if (note === '') {
+                fieldErrors.note = 'Enter the calculation basis for the eligible charge.';
+            } else if (note.length > 300) {
+                fieldErrors.note = 'Calculation basis note must be 300 characters or fewer.';
+            }
         }
 
         const valid = !fieldErrors.form && !fieldErrors.amount && !fieldErrors.note;
@@ -560,9 +552,57 @@
         };
     }
 
+    function renderDiscountClaimPreviewHtml(preview, fallbackLabel) {
+        if (!preview || typeof preview !== 'object') {
+            return '<div style="font-size:11.5px;color:#64748b;">Preview unavailable.</div>';
+        }
+        if (preview.blocked_reason) {
+            return '<div style="font-size:11.5px;color:#b45309;font-weight:600;">' + esc(preview.blocked_reason) + '</div>';
+        }
+        if (preview.needs_qualifying_amount) {
+            return ''
+                + '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;"><span>Accommodation price</span><strong>' + esc(formatCentavos(preview.accommodation_price_centavos)) + '</strong></div>'
+                + '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;"><span>Total paid</span><strong style="color:#047857;">' + esc(formatCentavos(preview.total_paid_centavos)) + '</strong></div>'
+                + '<div style="font-size:11.5px;color:#64748b;margin-top:2px;">Enter the eligible charge above to preview the discount, VAT exemption, and updated total.</div>';
+        }
+
+        const vatExC = Number(preview.vat_exemption_centavos || 0);
+        const statC = Number(preview.statutory_discount_centavos || 0);
+        const promoC = Number(preview.promotion_discount_centavos || 0);
+        const savingsC = Number(preview.total_savings_centavos || 0);
+        const updatedTotalC = Number(preview.updated_booking_total_centavos || 0);
+        const paidC = Number(preview.total_paid_centavos || 0);
+        const remC = Number(preview.remaining_balance_centavos || 0);
+        const overC = Number(preview.overpayment_centavos || 0);
+        const dLabel = esc(preview.discount_label || fallbackLabel || 'Discount');
+
+        let html = ''
+            + '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;"><span>Accommodation price</span><strong style="color:#0f172a;">' + esc(formatCentavos(preview.accommodation_price_centavos)) + '</strong></div>';
+        if (Number(preview.additional_charges_centavos || 0) > 0) {
+            html += '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#334155;"><span>Additional services</span><strong style="color:#0f172a;">' + esc(formatCentavos(preview.additional_charges_centavos)) + '</strong></div>';
+        }
+        html += '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:' + (vatExC > 0 ? '#047857' : '#64748b') + ';"><span>VAT exemption' + (preview.is_vat_waived ? ' (VAT waived)' : '') + '</span><strong>' + (vatExC > 0 ? '−' + esc(formatCentavos(vatExC)) : '₱0.00') + '</strong></div>';
+        html += '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:' + (statC > 0 ? '#047857' : '#64748b') + ';"><span>' + dLabel + '</span><strong>' + (statC > 0 ? '−' + esc(formatCentavos(statC)) : '₱0.00') + '</strong></div>';
+        if (promoC > 0) {
+            html += '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#047857;"><span>Applied promotion</span><strong>−' + esc(formatCentavos(promoC)) + '</strong></div>';
+        }
+        html += '<div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;color:#047857;padding-top:3px;border-top:1px dashed rgba(148,163,184,0.4);"><span>Total savings</span><strong>' + (savingsC > 0 ? '−' + esc(formatCentavos(savingsC)) : '₱0.00') + '</strong></div>';
+        html += '<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:#0f172a;padding-top:3px;border-top:1px solid rgba(148,163,184,0.35);"><span>Updated booking total</span><strong>' + esc(formatCentavos(updatedTotalC)) + '</strong></div>';
+        html += '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#047857;"><span>Total paid</span><strong>' + esc(formatCentavos(paidC)) + '</strong></div>';
+        if (overC > 0) {
+            html += '<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;color:#7e22ce;"><span>Overpayment</span><strong>' + esc(formatCentavos(overC)) + '</strong></div>';
+        } else {
+            html += '<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;color:' + (remC > 0 ? '#c2410c' : '#047857') + ';"><span>Remaining balance</span><strong>' + esc(formatCentavos(remC)) + '</strong></div>';
+        }
+        if (preview.policy_note) {
+            html += '<div style="margin-top:4px;font-size:11px;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:4px 7px;">' + esc(preview.policy_note) + '</div>';
+        }
+        return html;
+    }
+
     /**
-     * Binds live validation + exact integer centavo syncing on a statutory
-     * discount claim approval form (booking detail modal or payment detail view).
+     * Binds immediate validation, exact centavo syncing, and live authoritative
+     * backend preview updates on a discount claim approval form.
      */
     function bindDiscountClaimApprovalForm(formEl) {
         if (!formEl || formEl.dataset.tbrClaimBound === '1') return null;
@@ -571,17 +611,21 @@
         const amountInput = formEl.querySelector('.js-claim-amount-pesos');
         const hiddenCents = formEl.querySelector('input[name="qualifying_amount_centavos"]');
         const noteInput = formEl.querySelector('input[name="note"], textarea[name="note"]');
-        const dupCheckbox = formEl.querySelector('.js-claim-dup-confirm');
         const formErrEl = formEl.querySelector('.js-claim-form-error');
+        const previewBox = formEl.querySelector('.js-claim-preview-box');
         const submitBtn = formEl.querySelector('button[type="submit"]');
+        const previewUrl = formEl.dataset.previewUrl || '';
+        const discountLabel = formEl.dataset.discountLabel || 'Discount';
+        let previewTimer = null;
+        let previewSeq = 0;
 
         const readParams = function () {
+            const guests = parseInt(formEl.dataset.guestsCount || '1', 10) || 1;
             return {
-                guestsCount: parseInt(formEl.dataset.guestsCount || '1', 10) || 1,
+                guestsCount: guests,
+                isMixed: formEl.dataset.isMixed !== undefined ? formEl.dataset.isMixed === '1' : guests > 1,
                 maxQualifyingCentavos: parseInt(formEl.dataset.maxQualifyingCentavos || '0', 10) || 0,
                 guestAssigned: formEl.dataset.guestAssigned !== '0',
-                hasApprovedInBucket: formEl.dataset.hasApprovedInBucket === '1',
-                duplicateConfirmed: dupCheckbox ? Boolean(dupCheckbox.checked) : true,
                 qualifyingPesosRaw: amountInput ? amountInput.value : '',
                 noteRaw: noteInput ? noteInput.value : '',
             };
@@ -598,8 +642,44 @@
             }
         };
 
+        const requestAuthoritativePreview = function (centavos) {
+            if (!previewBox || !previewUrl || typeof window.fetch !== 'function') return;
+            const seq = ++previewSeq;
+            const url = centavos !== null && centavos !== undefined
+                ? (previewUrl + '?qualifying_amount_centavos=' + encodeURIComponent(String(centavos)))
+                : previewUrl;
+            window.fetch(url, {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin',
+            })
+                .then(function (resp) {
+                    return resp.json().then(function (data) { return { ok: resp.ok, data: data }; });
+                })
+                .then(function (result) {
+                    if (seq !== previewSeq) return;
+                    if (result.ok && result.data && result.data.preview) {
+                        previewBox.innerHTML = renderDiscountClaimPreviewHtml(result.data.preview, discountLabel);
+                    } else if (result.data && result.data.message && formErrEl) {
+                        formErrEl.textContent = result.data.message;
+                        formErrEl.hidden = false;
+                    }
+                })
+                .catch(function () {
+                    // Keep last rendered server preview on transient network errors.
+                });
+        };
+
+        const schedulePreview = function (centavos) {
+            if (!previewBox || !previewUrl) return;
+            if (previewTimer) window.clearTimeout(previewTimer);
+            previewTimer = window.setTimeout(function () {
+                requestAuthoritativePreview(centavos);
+            }, 180);
+        };
+
         const validate = function (showAll) {
-            const res = validateDiscountClaimApproval(readParams());
+            const params = readParams();
+            const res = validateDiscountClaimApproval(params);
             if (amountInput) {
                 setFieldError(amountInput, (showAll || amountInput.value.trim() !== '') ? (res.fieldErrors.amount || '') : '');
             }
@@ -607,7 +687,7 @@
                 setFieldError(noteInput, (showAll || noteInput.value.trim() !== '') ? (res.fieldErrors.note || '') : '');
             }
             if (formErrEl) {
-                if (res.fieldErrors.form && (showAll || !readParams().guestAssigned || readParams().maxQualifyingCentavos <= 0)) {
+                if (res.fieldErrors.form && (showAll || !params.guestAssigned || params.maxQualifyingCentavos <= 0)) {
                     formErrEl.textContent = res.fieldErrors.form;
                     formErrEl.hidden = false;
                 } else {
@@ -615,20 +695,24 @@
                     formErrEl.hidden = true;
                 }
             }
-            syncHidden(res.valid ? res.qualifyingCentavos : null);
+            syncHidden(!res.fieldErrors.amount ? res.qualifyingCentavos : null);
             return res;
         };
 
         if (amountInput) {
-            amountInput.addEventListener('input', function () { validate(false); });
-            amountInput.addEventListener('blur', function () { validate(false); });
+            amountInput.addEventListener('input', function () {
+                const res = validate(false);
+                if (!res.fieldErrors.amount && res.qualifyingCentavos !== null) {
+                    schedulePreview(res.qualifyingCentavos);
+                } else if (amountInput.value.trim() === '') {
+                    schedulePreview(null);
+                }
+            });
+            amountInput.addEventListener('blur', function () { validate(true); });
         }
         if (noteInput) {
             noteInput.addEventListener('input', function () { validate(false); });
             noteInput.addEventListener('blur', function () { validate(false); });
-        }
-        if (dupCheckbox) {
-            dupCheckbox.addEventListener('change', function () { validate(false); });
         }
 
         formEl.addEventListener('submit', function (event) {
@@ -638,7 +722,6 @@
                 event.stopImmediatePropagation();
                 if (res.fieldErrors.amount && amountInput) amountInput.focus();
                 else if (res.fieldErrors.note && noteInput) noteInput.focus();
-                else if (dupCheckbox && !dupCheckbox.checked) dupCheckbox.focus();
                 return;
             }
             if (formEl.dataset.tbrSubmitting === '1') {
@@ -657,7 +740,97 @@
         }, true);
 
         validate(false);
-        return { validate: validate };
+        return { validate: validate, refreshPreview: requestAuthoritativePreview };
+    }
+
+    /**
+     * Reveals the decline reason form only when Decline Discount is selected,
+     * validates immediately, and clears errors once corrected.
+     */
+    function bindDiscountClaimDeclineWidget(cardEl) {
+        if (!cardEl || cardEl.dataset.tbrDeclineBound === '1') return null;
+        cardEl.dataset.tbrDeclineBound = '1';
+
+        const declineForm = cardEl.querySelector('form[data-tbr-claim-decline="1"]');
+        const openBtns = cardEl.querySelectorAll('.js-claim-decline-open');
+        const cancelBtn = declineForm ? declineForm.querySelector('.js-claim-decline-cancel') : null;
+        const reasonInput = declineForm ? declineForm.querySelector('.js-claim-decline-reason') : null;
+        const errEl = declineForm ? declineForm.querySelector('.js-claim-decline-error') : null;
+        const submitBtn = declineForm ? declineForm.querySelector('button[type="submit"]') : null;
+
+        if (!declineForm) return null;
+
+        const validateReason = function (showEmpty) {
+            const val = reasonInput ? reasonInput.value.trim() : '';
+            let msg = '';
+            if (val === '') {
+                if (showEmpty) msg = 'Please enter a reason for declining this discount.';
+            } else if (val.length < 3) {
+                msg = 'Decline reason must be at least 3 characters.';
+            } else if (val.length > 300) {
+                msg = 'Decline reason must be 300 characters or fewer.';
+            }
+            if (reasonInput) setFieldError(reasonInput, msg);
+            if (errEl) {
+                errEl.textContent = msg;
+                errEl.hidden = !msg;
+            }
+            return msg === '' && val.length >= 3;
+        };
+
+        const openDrawer = function () {
+            declineForm.hidden = false;
+            declineForm.style.display = 'flex';
+            if (reasonInput) {
+                reasonInput.focus();
+            }
+        };
+
+        const closeDrawer = function () {
+            declineForm.hidden = true;
+            declineForm.style.display = 'none';
+            if (reasonInput) {
+                reasonInput.value = '';
+                setFieldError(reasonInput, '');
+            }
+            if (errEl) {
+                errEl.textContent = '';
+                errEl.hidden = true;
+            }
+        };
+
+        openBtns.forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                if (declineForm.hidden) openDrawer();
+                else closeDrawer();
+            });
+        });
+
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', closeDrawer);
+        }
+
+        if (reasonInput) {
+            reasonInput.addEventListener('input', function () { validateReason(false); });
+            reasonInput.addEventListener('blur', function () { validateReason(false); });
+        }
+
+        declineForm.addEventListener('submit', function (event) {
+            if (!validateReason(true)) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (reasonInput) reasonInput.focus();
+                return;
+            }
+            if (declineForm.dataset.tbrSubmitting === '1') {
+                event.preventDefault();
+                return;
+            }
+            declineForm.dataset.tbrSubmitting = '1';
+            if (submitBtn) submitBtn.disabled = true;
+        }, true);
+
+        return { open: openDrawer, close: closeDrawer, validate: validateReason };
     }
 
     window.AdminRev = {
@@ -673,7 +846,9 @@
         bindGcashReferenceValidation: bindGcashReferenceValidation,
         bindPercentValidation: bindPercentValidation,
         validateDiscountClaimApproval: validateDiscountClaimApproval,
+        renderDiscountClaimPreviewHtml: renderDiscountClaimPreviewHtml,
         bindDiscountClaimApprovalForm: bindDiscountClaimApprovalForm,
+        bindDiscountClaimDeclineWidget: bindDiscountClaimDeclineWidget,
         enhanceSearchableSelect: enhanceSearchableSelect,
         bindMenuSearch: bindMenuSearch,
     };

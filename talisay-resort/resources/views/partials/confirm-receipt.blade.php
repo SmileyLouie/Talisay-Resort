@@ -70,6 +70,8 @@
     $promoDiscount = $fin && array_key_exists('promotion_discount_centavos', $fin) ? ($fromC($fin['promotion_discount_centavos']) ?? 0.0) : $legacyDiscount;
     $statutoryDiscount = $fin && array_key_exists('statutory_discount_centavos', $fin) ? ($fromC($fin['statutory_discount_centavos']) ?? 0.0) : 0.0;
     $taxExemption = $fin && array_key_exists('tax_exemption_centavos', $fin) ? ($fromC($fin['tax_exemption_centavos']) ?? 0.0) : 0.0;
+    $vatWaived = $fin && array_key_exists('vat_waived_centavos', $fin) ? ($fromC($fin['vat_waived_centavos']) ?? 0.0) : 0.0;
+    $vatExemptSales = $fin && array_key_exists('vat_exempt_sales_centavos', $fin) ? ($fromC($fin['vat_exempt_sales_centavos']) ?? 0.0) : 0.0;
     $modFee = $fin && array_key_exists('modification_fee_centavos', $fin) ? ($fromC($fin['modification_fee_centavos']) ?? 0.0) : 0.0;
     $reschedFee = $fin && array_key_exists('reschedule_fee_centavos', $fin) ? ($fromC($fin['reschedule_fee_centavos']) ?? 0.0) : 0.0;
     $verifiedPayments = $fin && array_key_exists('verified_payments_centavos', $fin) ? ($fromC($fin['verified_payments_centavos']) ?? 0.0) : $legacyCollected;
@@ -252,16 +254,27 @@
                         <strong>−₱{{ number_format($promoDiscount, 2) }}</strong>
                     </div>
                 @endif
+                @if($taxExemption > 0.009)
+                    <div style="display:flex;justify-content:space-between;color:#047857;">
+                        <span>VAT Exemption</span>
+                        <strong>−₱{{ number_format($taxExemption, 2) }}</strong>
+                    </div>
+                @elseif($vatWaived > 0.009)
+                    <div style="display:flex;justify-content:space-between;color:#047857;">
+                        <span>VAT Exemption (VAT-exclusive)</span>
+                        <strong>₱{{ number_format($vatWaived, 2) }} waived</strong>
+                    </div>
+                @endif
                 @if($statutoryDiscount > 0.009)
                     <div style="display:flex;justify-content:space-between;color:#047857;">
                         <span>Approved Statutory Discount</span>
                         <strong>−₱{{ number_format($statutoryDiscount, 2) }}</strong>
                     </div>
                 @endif
-                @if($taxExemption > 0.009)
-                    <div style="display:flex;justify-content:space-between;color:#047857;">
-                        <span>Applicable VAT Exemption</span>
-                        <strong>−₱{{ number_format($taxExemption, 2) }}</strong>
+                @if($vatExemptSales > 0.009)
+                    <div style="display:flex;justify-content:space-between;">
+                        <span>VAT-Exempt Sales</span>
+                        <strong style="font-weight:600;color:#0f172a;">₱{{ number_format($vatExemptSales, 2) }}</strong>
                     </div>
                 @endif
                 @if($modFee > 0.009)

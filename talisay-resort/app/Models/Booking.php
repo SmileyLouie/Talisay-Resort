@@ -278,7 +278,7 @@ class Booking extends Model
             return null;
         }
 
-        return \Illuminate\Support\Facades\Storage::disk('public')->url($this->discount_proof_path);
+        return '/storage/'.ltrim((string) $this->discount_proof_path, '/');
     }
 
     public function allocations()

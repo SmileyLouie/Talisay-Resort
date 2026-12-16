@@ -8,18 +8,21 @@
     $gmLast = count($gmNameParts) > 1 ? $gmNameParts[count($gmNameParts) - 1] : '';
     $gmMiddle = count($gmNameParts) > 2 ? implode(' ', array_slice($gmNameParts, 1, -1)) : '';
     $gmFreeAge = min(2, max(0, \App\Support\BookingRules::childFreeMaxAge()));
-    $gmDiscountsPayload = collect($activeDiscounts ?? [])->map(fn ($d) => [
-        'id'            => (int) $d->id,
-        'name'          => (string) $d->name,
-        'type'          => (string) $d->type,
-        'value'         => (float) $d->value,
-        'formatted'     => $d->formattedValue(),
-        'requires_id'   => (bool) $d->requires_id,
-        'id_label'      => $d->requiredIdSummary() ?: 'Valid ID',
-        'applies_to'    => (string) ($d->applies_to ?? 'all'),
-        'is_senior'     => str_contains(strtolower((string) $d->name), 'senior'),
-        'is_pwd'        => str_contains(strtolower((string) $d->name), 'pwd') || str_contains(strtolower((string) $d->name), 'disabilit'),
-    ])->values()->all();
+    $gmDiscountsPayload = collect($activeDiscounts ?? [])
+        ->filter(fn ($d) => $d->isGuestClassificationDiscount())
+        ->map(fn ($d) => [
+            'id'            => (int) $d->id,
+            'name'          => (string) $d->name,
+            'type'          => (string) $d->type,
+            'value'         => (float) $d->value,
+            'formatted'     => $d->formattedValue(),
+            'requires_id'   => (bool) $d->requires_id,
+            'id_label'      => $d->requiredIdSummary() ?: 'Valid ID',
+            'applies_to'    => (string) ($d->applies_to ?? 'all'),
+            'scope'         => (string) $d->effectiveScope(),
+            'is_senior'     => $d->isSeniorCitizen(),
+            'is_pwd'        => $d->isPwd(),
+        ])->values()->all();
 @endphp
 
 <div id="guestManifestCard" data-no-required-stars
@@ -28,10 +31,10 @@
         <div style="min-width:0;">
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px;font-weight:700;color:#0f172a;">
                 <i class="bi bi-people-fill" style="color:#0284c7;"></i>
-                <span>Guest Information &amp; Statutory Discounts</span>
+                <span>Guest Information &amp; Guest Classification</span>
             </div>
             <div id="gmSummaryLine" style="font-size:11.5px;color:#64748b;margin-top:3px;">
-                Guest fields automatically match your declared guest count. Regular guests do not need discount IDs.
+                Guest fields match your declared guest count. Regular guests do not need discount IDs.
             </div>
         </div>
         <button type="button" id="gmToggleBtn"
@@ -83,7 +86,7 @@
 
         <p style="margin:10px 0 0;font-size:11px;color:#64748b;line-height:1.45;">
             <i class="bi bi-info-circle"></i>
-            Regular guests do not need discount documents. Senior Citizen (60+) and PWD discount claims require a valid ID number and clear ID photo and remain <strong>Pending Discount</strong> until verified by the resort. Statutory discounts apply once per qualifying charge and are not multiplied per eligible occupant.
+            Eligible guest discounts require a valid ID and apply once per qualifying charge.
         </p>
     </div>
 </div>
@@ -113,7 +116,7 @@
 
     const seniorDiscount = DISCOUNTS.find((d) => d.is_senior) || null;
     const pwdDiscount = DISCOUNTS.find((d) => d.is_pwd) || null;
-    const otherIdDiscounts = DISCOUNTS.filter((d) => d.requires_id && d !== seniorDiscount && d !== pwdDiscount);
+    const otherGuestDiscounts = DISCOUNTS.filter((d) => d !== seniorDiscount && d !== pwdDiscount);
 
     function currentPartyTotal() {
         const a = Math.max(1, parseInt(document.getElementById('payAdults')?.value || '1', 10) || 1);
@@ -141,7 +144,7 @@
         } else {
             html += '<option value="pwd">Person with Disability (PWD)</option>';
         }
-        otherIdDiscounts.forEach((d) => {
+        otherGuestDiscounts.forEach((d) => {
             html += '<option value="other_' + d.id + '" data-discount-id="' + d.id + '">' + esc(d.name) + ' (' + esc(d.formatted) + ')</option>';
         });
         return html;
@@ -301,7 +304,7 @@
             lastInp.required = needsId;
             if (needsId) {
                 const lbl = disc ? disc.id_label : (cls === 'senior_citizen' ? 'Senior Citizen ID' : (cls === 'pwd' ? 'PWD ID' : 'Valid ID'));
-                idTitle.innerHTML = '<i class="bi bi-person-vcard-fill"></i> ' + esc(lbl) + ' Required (Pending Verification)';
+                idTitle.innerHTML = '<i class="bi bi-person-vcard-fill"></i> ' + esc(lbl) + ' Required';
                 idFileLbl.textContent = 'Upload ' + lbl + ' Photo';
             }
             updateManifestSummary();
@@ -427,8 +430,8 @@
             + (statutoryClaims ? '<span style="padding:3px 9px;border-radius:999px;background:#fef3c7;color:#92400e;">' + statutoryClaims + ' Pending Discount Claim' + (statutoryClaims === 1 ? '' : 's') + '</span>' : '');
 
         summaryLine.textContent = filled > 0
-            ? (filled + ' of ' + partyTotal + ' guest(s) entered' + (statutoryClaims ? ' · ' + statutoryClaims + ' pending discount claim(s) under review' : '') + '.')
-            : 'Guest fields automatically match your declared guest count. Regular guests do not need discount IDs.';
+            ? (filled + ' of ' + partyTotal + ' guest(s) entered' + (statutoryClaims ? ' · ' + statutoryClaims + ' discount claim(s)' : '') + '.')
+            : 'Guest fields match your declared guest count. Regular guests do not need discount IDs.';
 
         if (extraAgeAlert) {
             const ctx = window.__bookingExtraGuestContext || null;
@@ -460,14 +463,23 @@
         if (estBar) {
             if (statutoryClaims > 0) {
                 const hasMultiSameUnit = Array.from(unitClaimCounts.values()).some((c) => c > 1);
-                estBar.innerHTML = '<strong><i class="bi bi-hourglass-split"></i> Pending Discount (' + statutoryClaims + ' claim' + (statutoryClaims === 1 ? '' : 's') + '):</strong> '
-                    + 'Your discount request is under review. Pending discounts are not deducted from your booking total until verified by the resort.'
-                    + (hasMultiSameUnit ? ' <strong>Note:</strong> Multiple eligible guests in the same accommodation do not multiply the 20% discount rate; the discount is evaluated once per qualifying accommodation charge.' : '');
+                estBar.innerHTML = '<strong><i class="bi bi-hourglass-split"></i> Discount Review:</strong> '
+                    + 'Your discount will be reviewed after submission.'
+                    + (hasMultiSameUnit ? ' Multiple eligible guests in the same accommodation do not multiply the discount rate; it applies once per qualifying charge.' : '');
                 estBar.hidden = false;
             } else {
                 estBar.hidden = true;
             }
         }
+
+        const activeGuestDiscounts = guests
+            .filter((g) => g.classification !== 'regular')
+            .map((g) => {
+                const found = DISCOUNTS.find((d) => String(d.id) === String(g.discount_id));
+                return found ? { id: found.id, name: found.name, applies_to: found.applies_to || 'all' } : { id: 0, name: g.classification, applies_to: 'all' };
+            });
+        window.__getActiveGuestDiscounts = () => activeGuestDiscounts;
+        window.dispatchEvent(new CustomEvent('booking:guest-discounts-changed', { detail: { discounts: activeGuestDiscounts } }));
 
         // Clear errors immediately as soon as fixed; only show inline row errors if user already triggered validation or entered conflicting values.
         const check = validateManifest(false);

@@ -51,6 +51,8 @@ class BookingFinancials
             'additional_charges_centavos' => 0,
             'tax_added_centavos' => 0,
             'tax_exemption_centavos' => 0,
+            'vat_waived_centavos' => 0,
+            'vat_exempt_sales_centavos' => 0,
             'promotion_discount_centavos' => 0,
             'statutory_discount_centavos' => 0,
             'modification_fee_centavos' => 0,
@@ -69,6 +71,17 @@ class BookingFinancials
                 $settlement = $item->status === Booking::STATUS_CANCELLED
                     ? self::centavos($item->payment?->metadata['kept_amount'] ?? 0)
                     : 0;
+                $itemExclusive = (($item->price_breakdown['tax']['pricing_method'] ?? $item->tax_pricing_method) === 'exclusive');
+                $summary['tax_exemption_centavos'] += $itemExclusive ? 0 : (int) ($item->policy_snapshot['tax_exemption_centavos'] ?? 0);
+                $summary['vat_waived_centavos'] += $itemExclusive ? (int) ($item->policy_snapshot['vat_waived_centavos'] ?? 0) : 0;
+                $summary['vat_exempt_sales_centavos'] += (int) ($item->policy_snapshot['vat_exempt_sales_centavos'] ?? 0);
+                $itemDisc = self::centavos($item->discount_amount);
+                $itemStat = isset($item->policy_snapshot['statutory_discount_centavos'])
+                    ? min($itemDisc, (int) $item->policy_snapshot['statutory_discount_centavos'])
+                    : min($itemDisc, $item->discountClaims->where('status', BookingDiscountClaim::STATUS_APPROVED)
+                        ->sum(fn (BookingDiscountClaim $claim) => self::centavos($claim->computed_amount)));
+                $summary['statutory_discount_centavos'] += $itemStat;
+                $summary['promotion_discount_centavos'] += max(0, $itemDisc - $itemStat);
                 $summary['cancellation_settlement_centavos'] += $settlement;
                 $summary['lines'][] = $this->line($item, 'cancellation_settlement', 'Cancellation settlement', 1, $settlement, $settlement);
                 $total += $settlement;
@@ -169,10 +182,18 @@ class BookingFinancials
         $exclusiveTax = ($snapshot['tax']['pricing_method'] ?? $booking->tax_pricing_method) === 'exclusive';
         $discount = self::centavos($booking->discount_amount);
         $tax = $exclusiveTax ? self::centavos($booking->tax_amount) : 0;
-        $statutory = min($discount, $booking->discountClaims->where('status', BookingDiscountClaim::STATUS_APPROVED)
-            ->sum(fn (BookingDiscountClaim $claim) => self::centavos($claim->computed_amount)));
-        $summary['promotion_discount_centavos'] += $discount - $statutory;
+        $taxExemption = $exclusiveTax ? 0 : (int) ($booking->policy_snapshot['tax_exemption_centavos'] ?? 0);
+        $vatWaived = $exclusiveTax ? (int) ($booking->policy_snapshot['vat_waived_centavos'] ?? 0) : 0;
+        $vatExemptSales = (int) ($booking->policy_snapshot['vat_exempt_sales_centavos'] ?? 0);
+        $statutory = isset($booking->policy_snapshot['statutory_discount_centavos'])
+            ? min($discount, (int) $booking->policy_snapshot['statutory_discount_centavos'])
+            : min($discount, $booking->discountClaims->where('status', BookingDiscountClaim::STATUS_APPROVED)
+                ->sum(fn (BookingDiscountClaim $claim) => self::centavos($claim->computed_amount)));
+        $summary['promotion_discount_centavos'] += max(0, $discount - $statutory);
         $summary['statutory_discount_centavos'] += $statutory;
+        $summary['tax_exemption_centavos'] += $taxExemption;
+        $summary['vat_waived_centavos'] += $vatWaived;
+        $summary['vat_exempt_sales_centavos'] += $vatExemptSales;
         $summary['tax_added_centavos'] += $tax;
 
         $fees = 0;
@@ -185,7 +206,7 @@ class BookingFinancials
             }
         }
 
-        $gross = $billed + $discount - $tax - $fees;
+        $gross = $billed + $discount + $taxExemption - $tax - $fees;
         $snapshotLines = collect($snapshot['lines'] ?? [])->where('item_category', '!=', 'tax');
         if ($snapshotLines->isNotEmpty() && $snapshotLines->sum(fn (array $line) => self::centavos($line['line_subtotal'])) === $gross) {
             foreach ($snapshotLines as $line) {
@@ -206,9 +227,15 @@ class BookingFinancials
             }
         }
 
-        foreach (['promotion_discount' => -($discount - $statutory), 'statutory_discount' => -$statutory, 'tax' => $tax] as $kind => $amount) {
+        foreach ([
+            'tax_exemption' => -$taxExemption,
+            'promotion_discount' => -max(0, $discount - $statutory),
+            'statutory_discount' => -$statutory,
+            'tax' => $tax,
+        ] as $kind => $amount) {
             if ($amount !== 0) {
-                $summary['lines'][] = $this->line($booking, $kind, ucfirst(str_replace('_', ' ', $kind)), 1, $amount, $amount);
+                $label = $kind === 'tax_exemption' ? 'VAT exemption' : ucfirst(str_replace('_', ' ', $kind));
+                $summary['lines'][] = $this->line($booking, $kind, $label, 1, $amount, $amount);
             }
         }
     }

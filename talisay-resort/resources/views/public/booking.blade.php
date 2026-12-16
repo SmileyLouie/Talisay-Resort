@@ -406,20 +406,32 @@
 
                         @include('partials.guest-manifest-fields')
 
-                        @if(isset($activeDiscounts) && $activeDiscounts->isNotEmpty())
+                        @php
+                            $reservationPromotions = collect($activeDiscounts ?? [])
+                                ->filter(fn ($d) => $d->isReservationPromotion())
+                                ->values();
+                        @endphp
+                        @if($reservationPromotions->isNotEmpty())
                             <div id="bookDiscountBox"
                                 style="margin:14px 0;padding:14px 16px;border-radius:14px;border:1px solid #dbe4ee;background:#f8fafc;">
                                 <label for="bookDiscountSelect"
                                     style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">
-                                    <span><i class="bi bi-tag-fill" style="color:#0284c7;margin-right:5px;"></i>Apply Discount
+                                    <span><i class="bi bi-tag-fill" style="color:#0284c7;margin-right:5px;"></i>Reservation Promotions
                                         (Optional)</span>
                                     <span id="bookDiscountStatusBadge"
                                         style="display:none;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;"></span>
                                 </label>
                                 <select name="discount_id" id="bookDiscountSelect" class="lp-date-select" style="width:100%;">
-                                    <option value="">No discount</option>
-                                    @foreach($activeDiscounts as $disc)
+                                    <option value="">No promotion</option>
+                                    @foreach($reservationPromotions as $disc)
+                                        @php
+                                            $promoBaseOptionText = $disc->name . ' — ' . $disc->formattedValue()
+                                                . ($disc->code ? ' (Promo code required)' : '')
+                                                . ($disc->requires_id ? ' · ' . ($disc->requiredIdSummary() ?: 'Valid ID') . ' required' : '');
+                                        @endphp
                                         <option value="{{ $disc->id }}" data-type="{{ $disc->type }}"
+                                            data-name="{{ $disc->name }}"
+                                            data-base-text="{{ $promoBaseOptionText }}"
                                             data-value="{{ (float) $disc->value }}" data-min="{{ (float) $disc->min_amount }}"
                                             data-applies-to="{{ $disc->applies_to }}" data-scope="{{ $disc->effectiveScope() }}"
                                             data-max-units="{{ $disc->maxUnitsPerId() }}"
@@ -429,15 +441,17 @@
                                             data-required-id-label="{{ $disc->requiredIdSummary() ?? '' }}"
                                             data-code="{{ $disc->code ?? '' }}" data-desc="{{ $disc->description ?? '' }}"
                                             data-label="{{ $disc->name }} ({{ $disc->formattedValue() }})" @selected((string) old('discount_id') === (string) $disc->id)>
-                                            {{ $disc->name }} —
-                                            {{ $disc->formattedValue() }}{{ $disc->code ? ' (Promo code required)' : '' }}{{ $disc->requires_id ? ' · ' . ($disc->requiredIdSummary() ?: 'Valid ID') . ' required' : '' }}
+                                            {{ $promoBaseOptionText }}
                                         </option>
                                     @endforeach
                                 </select>
                                 <p id="bookDiscountDesc"
                                     style="display:none;margin:8px 0 0;font-size:12px;color:#475569;line-height:1.45;"></p>
+                                <div id="bookDiscountEligibilityNote" hidden
+                                    style="margin-top:8px;padding:8px 11px;border-radius:9px;border:1px solid #e2e8f0;background:#fff;font-size:11.5px;color:#475569;line-height:1.45;">
+                                </div>
 
-                                {{-- Promo code verification panel (only when selected discount has a promo code) --}}
+                                {{-- Promo code verification panel (only when selected promotion has a promo code) --}}
                                 <div id="bookDiscountCodeWrap" hidden
                                     style="margin-top:10px;padding:12px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;">
                                     <label for="bookDiscountCodeInput"
@@ -449,32 +463,16 @@
                                         style="width:100%;padding:8px 11px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;text-transform:uppercase;font-weight:600;">
                                     <small id="bookDiscountCodeHint"
                                         style="display:block;margin-top:5px;font-size:11.5px;color:#64748b;">Enter the promo
-                                        code to activate this discount.</small>
+                                        code to activate this promotion.</small>
                                 </div>
 
-                                {{-- ID Verification & Proof Upload panel (for Senior Citizen, PWD, Student, Birthday,
-                                Corporate, etc.) --}}
+                                {{-- ID verification panel (only if a reservation-wide promotion requires ID verification) --}}
                                 <div id="bookDiscountProofWrap" hidden
                                     style="margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid #bae6fd;background:#fff;">
                                     <div
                                         style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;font-weight:700;color:#0369a1;margin-bottom:10px;">
                                         <span><i class="bi bi-person-vcard-fill"></i> <span id="bookDiscountIdHeading">Valid
-                                                ID</span> Verification Required</span>
-                                        <span id="bookDiscountScopeBadge"
-                                            style="font-size:11px;font-weight:600;background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:999px;"></span>
-                                    </div>
-                                    <div id="bookDiscountEligibleWrap"
-                                        style="margin-bottom:10px;padding:9px 11px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">
-                                        <label for="bookDiscountEligibleGuests"
-                                            style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:4px;">
-                                            Number of Eligible Guests with Valid ID
-                                        </label>
-                                        <select name="eligible_discount_guests" id="bookDiscountEligibleGuests"
-                                            style="width:100%;max-width:220px;padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;background:#fff;">
-                                            <option value="1">1 eligible guest (1 ID)</option>
-                                        </select>
-                                        <small id="bookDiscountScopeHelp"
-                                            style="display:block;margin-top:4px;font-size:11px;color:#475569;"></small>
+                                                ID</span> Required</span>
                                     </div>
                                     <div
                                         style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:10px;">
@@ -519,33 +517,15 @@
                                                     style="font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                                                 </div>
                                                 <div style="font-size:11px;color:#059669;font-weight:600;"><i
-                                                        class="bi bi-check-circle-fill"></i> ID photo ready for verification
+                                                        class="bi bi-check-circle-fill"></i> ID photo attached
                                                 </div>
                                             </div>
                                             <button type="button" id="bookDiscountProofClear"
                                                 style="border:0;background:#fee2e2;color:#b91c1c;border-radius:6px;padding:4px 8px;font-size:11.5px;font-weight:700;cursor:pointer;">Remove</button>
                                         </div>
                                     </div>
-                                    <div id="bookDiscountExtraIdsWrap"
-                                        style="margin-top:10px;display:flex;flex-direction:column;gap:8px;"></div>
-                                    <div id="bookMixedClaimsSection"
-                                        style="margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1;">
-                                        <div
-                                            style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-                                            <span style="font-size:11.5px;font-weight:700;color:#334155;">
-                                                Have another guest with a different discount? <span
-                                                    style="font-weight:500;color:#64748b;">(e.g., Senior + Student)</span>
-                                            </span>
-                                            <button type="button" id="bookAddMixedClaimBtn"
-                                                style="border:1px solid #0284c7;background:#f0f9ff;color:#0369a1;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:700;cursor:pointer;">
-                                                + Add Another Guest Discount
-                                            </button>
-                                        </div>
-                                        <div id="bookMixedClaimsList" style="display:flex;flex-direction:column;gap:8px;"></div>
-                                    </div>
                                     <small style="display:block;margin-top:7px;font-size:11px;color:#64748b;">
-                                        Complete all ID details above to apply the discount. Please also bring your original
-                                        valid ID upon check-in.
+                                        Your discount will be reviewed after submission. Bring your original valid ID at check-in.
                                     </small>
                                     <small style="display:block;margin-top:4px;font-size:10.5px;color:#0369a1;line-height:1.4;">
                                         <i class="bi bi-shield-lock-fill"></i>
@@ -1727,157 +1707,129 @@
                 const grossSubtotal = Math.round((base + extra) * 100) / 100;
                 let discountAmt = 0;
                 const discSel = $('bookDiscountSelect');
-                const discOpt = discSel?.selectedOptions?.[0];
-                const discCheck = syncDiscountVerificationUI(discOpt);
                 const totalGuestsCount = Math.max(1, Number($('payAdults')?.value || 1) + Number($('payChildren')?.value || 0));
+                const activeGuestDiscounts = typeof window.__getActiveGuestDiscounts === 'function' ? window.__getActiveGuestDiscounts() : [];
+                const mult = (typeof state !== 'undefined' && state.stay === 'hour')
+                    ? Math.max(1, Number(hoursChosen() || 1))
+                    : Math.max(1, (state.inn && state.out ? nightsBetween(state.inn, state.out) : 1));
+                const roomSub = selectedUnits
+                    .filter((u) => u && (u.kind === 'room' || u.type === 'room'))
+                    .reduce((s, u) => s + Math.round(Number(state.stay === 'hour' ? (u.hour || u.hour_price || 0) : (u.night || u.price || 0)) * mult * 100) / 100, 0);
+                const cottageSub = selectedUnits
+                    .filter((u) => u && (u.kind === 'cottage' || u.type === 'cottage'))
+                    .reduce((s, u) => s + Math.round(Number(state.stay === 'hour' ? (u.hour || u.hour_price || 0) : (u.night || u.price || 0)) * mult * 100) / 100, 0);
+                const hasRoom = selectedUnits.some((u) => u && (u.kind === 'room' || u.type === 'room'));
+                const hasCottage = selectedUnits.some((u) => u && (u.kind === 'cottage' || u.type === 'cottage'));
 
-                // Smart unit-type filtering: disable 'room' discounts when no room is picked, and 'cottage' discounts when no cottage is picked
-                if (discSel && selectedUnits.length > 0) {
-                    const hasRoom = selectedUnits.some((u) => u && (u.kind === 'room' || u.type === 'room'));
-                    const hasCottage = selectedUnits.some((u) => u && (u.kind === 'cottage' || u.type === 'cottage'));
+                // Early promotion eligibility & non-overlap validation
+                const unavailableReasons = [];
+                let clearedSelectedReason = '';
+                if (discSel) {
+                    const prevVal = discSel.value;
                     Array.from(discSel.options).forEach((opt) => {
                         if (!opt.value) return;
-                        const app = opt.dataset.appliesTo || 'all';
-                        const incompat = (app === 'room' && !hasRoom) || (app === 'cottage' && !hasCottage);
-                        opt.disabled = incompat;
-                        opt.hidden = incompat;
+                        const promoName = opt.dataset.name || opt.dataset.label || 'Promotion';
+                        const baseText = opt.dataset.baseText || opt.textContent.trim();
+                        const app = (opt.dataset.appliesTo || 'all').toLowerCase();
+                        const minAmt = parseFloat(opt.dataset.min || '0') || 0;
+                        const qualSub = app === 'room' ? roomSub : (app === 'cottage' ? cottageSub : (app === 'activity' ? extra : grossSubtotal));
+
+                        let reason = '';
+                        if (selectedUnits.length > 0 && app === 'room' && !hasRoom) {
+                            reason = 'Applies to room bookings only.';
+                        } else if (selectedUnits.length > 0 && app === 'cottage' && !hasCottage) {
+                            reason = 'Applies to cottage bookings only.';
+                        } else if (app === 'activity' && extra <= 0) {
+                            reason = 'Add a paid activity to use this promotion.';
+                        } else if (minAmt > 0 && grossSubtotal > 0 && qualSub < minAmt) {
+                            reason = 'Requires a minimum booking amount of ' + peso(minAmt) + '.';
+                        } else if (activeGuestDiscounts.length > 0) {
+                            const conflict = activeGuestDiscounts.find((gd) => {
+                                const ga = (gd.applies_to || 'all').toLowerCase();
+                                return app === 'all' || ga === 'all' || app === ga;
+                            });
+                            if (conflict) {
+                                reason = 'Cannot be combined with guest classification discounts on the same qualifying charge.';
+                            }
+                        }
+
+                        opt.disabled = Boolean(reason);
+                        opt.hidden = false;
+                        opt.textContent = reason ? (baseText + ' — Unavailable') : baseText;
+                        if (reason) {
+                            unavailableReasons.push(promoName + ': ' + reason);
+                            if (prevVal && String(opt.value) === String(prevVal)) {
+                                discSel.value = '';
+                                clearedSelectedReason = promoName + ': ' + reason;
+                            }
+                        }
                     });
-                    if (discOpt && discOpt.disabled) {
-                        discSel.value = '';
-                    }
-                }
-                const activeDiscOpt = discSel?.selectedOptions?.[0];
-                const discScope = activeDiscOpt?.dataset.scope || (activeDiscOpt?.dataset.requiresId === '1' ? 'per_id_single_unit' : 'entire_booking');
-                const cottageProportional = activeDiscOpt?.dataset.cottageProportional === '1';
-                const isCottageOnlySelection = selectedUnits.length > 0 && selectedUnits.every((u) => u && (u.kind === 'cottage' || u.type === 'cottage'));
-                const effectiveDiscScope = (isCottageOnlySelection && cottageProportional) ? 'per_eligible_guest_share' : discScope;
-                const maxUnitsPerId = Math.max(1, parseInt(discOpt?.dataset.maxUnits || '1', 10) || 1);
-                const maxCap = parseFloat(discOpt?.dataset.maxCap || '0') || 0;
-                const eligSel = $('bookDiscountEligibleGuests');
-                const scopeBadge = $('bookDiscountScopeBadge');
-                const scopeHelp = $('bookDiscountScopeHelp');
-                const extraWrap = $('bookDiscountExtraIdsWrap');
-                let eligibleIdCount = 1;
-                if (discOpt && discOpt.value && discOpt.dataset.requiresId === '1' && eligSel) {
-                    const maxEligible = discScope === 'per_id_single_unit' && selectedUnits.length > 0
-                        ? Math.max(1, Math.min(totalGuestsCount, selectedUnits.length))
-                        : Math.max(1, totalGuestsCount);
-                    const prevVal = Math.max(1, Math.min(maxEligible, parseInt(eligSel.value || '1', 10) || 1));
-                    if (eligSel.options.length !== maxEligible) {
-                        eligSel.innerHTML = '';
-                        for (let k = 1; k <= maxEligible; k++) {
-                            const o = document.createElement('option');
-                            o.value = String(k);
-                            o.textContent = k === 1 ? '1 eligible guest (1 ID)' : (k + ' eligible guests (' + k + ' IDs)');
-                            eligSel.appendChild(o);
-                        }
-                    }
-                    eligSel.value = String(prevVal);
-                    eligibleIdCount = prevVal;
-                    if (scopeBadge) {
-                        scopeBadge.textContent = discScope === 'per_id_single_unit'
-                            ? '1 room per verified ID'
-                            : (discScope === 'per_eligible_guest_share' ? 'Proportional per eligible guest' : 'Entire booking');
-                    }
-                    if (scopeHelp) {
-                        if (discScope === 'per_id_single_unit') {
-                            const unitsCovered = selectedUnits.length > 0 ? Math.min(selectedUnits.length, eligibleIdCount * maxUnitsPerId) : 1;
-                            scopeHelp.textContent = selectedUnits.length > 1
-                                ? ('Covers ' + unitsCovered + ' of ' + selectedUnits.length + ' selected rooms/cottages (1 unit per verified ID).')
-                                : 'Applies to 1 room/cottage per verified Senior/PWD ID.';
-                        } else if (discScope === 'per_eligible_guest_share') {
-                            scopeHelp.textContent = 'Applies to ' + eligibleIdCount + ' of ' + totalGuestsCount + ' guest(s) proportionally.';
-                        } else {
-                            scopeHelp.textContent = 'Applies to the entire eligible booking after ID approval.';
-                        }
-                    }
-                    if (extraWrap) {
-                        const needExtra = Math.max(0, eligibleIdCount - 1);
-                        while (extraWrap.children.length > needExtra) {
-                            extraWrap.lastElementChild.remove();
-                        }
-                        for (let idx = extraWrap.children.length; idx < needExtra; idx++) {
-                            const card = document.createElement('div');
-                            card.style.cssText = 'padding:10px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;';
-                            card.innerHTML =
-                                '<div style="font-size:11.5px;font-weight:700;color:#0369a1;margin-bottom:6px;">Additional Valid ID #' + (idx + 2) + '</div>' +
-                                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px;">' +
-                                '<input type="text" name="discount_extra_holders[]" placeholder="ID Holder #' + (idx + 2) + ' Full Name" maxlength="120" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
-                                '<input type="text" name="discount_extra_id_numbers[]" placeholder="ID Number #' + (idx + 2) + '" maxlength="80" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
-                                '</div>' +
-                                '<input type="file" name="discount_extra_proof_images[]" accept="image/jpeg,image/png,image/webp" required style="width:100%;padding:6px 8px;border-radius:8px;border:1px dashed #94a3b8;background:#fff;font-size:12px;">';
-                            extraWrap.appendChild(card);
-                        }
-                    }
-                } else if (extraWrap) {
-                    extraWrap.innerHTML = '';
                 }
 
+                const eligNoteEl = $('bookDiscountEligibilityNote');
+                if (eligNoteEl) {
+                    if (unavailableReasons.length > 0) {
+                        eligNoteEl.innerHTML = '<i class="bi bi-info-circle" style="color:#0284c7;margin-right:4px;"></i>'
+                            + (clearedSelectedReason ? ('<strong>Promotion cleared — </strong>' + text(clearedSelectedReason)) : text(unavailableReasons.join(' ')));
+                        eligNoteEl.hidden = false;
+                    } else {
+                        eligNoteEl.hidden = true;
+                        eligNoteEl.textContent = '';
+                    }
+                }
+
+                const discOpt = discSel?.selectedOptions?.[0];
+                const discCheck = syncDiscountVerificationUI(discOpt);
+                const maxCap = parseFloat(discOpt?.dataset.maxCap || '0') || 0;
+
                 let discScopeNote = '';
-                if (discOpt && discOpt.value && discCheck.ready) {
+                if (discOpt && discOpt.value && !discOpt.disabled && discCheck.ready) {
                     const minAmt = parseFloat(discOpt.dataset.min || '0') || 0;
                     const val = parseFloat(discOpt.dataset.value || '0') || 0;
-                    const appliesTo = discOpt.dataset.appliesTo || 'all';
+                    const appliesTo = (discOpt.dataset.appliesTo || 'all').toLowerCase();
                     let eligibleSub = grossSubtotal;
-                    const mult = (typeof state !== 'undefined' && state.stay === 'hour')
-                        ? Math.max(1, Number(hoursChosen() || 1))
-                        : Math.max(1, (state.inn && state.out ? nightsBetween(state.inn, state.out) : 1));
 
                     if (appliesTo === 'activity') {
                         eligibleSub = Math.round(extra * 100) / 100;
-                    } else if (selectedUnits.length > 0) {
-                        const matchingUnits = selectedUnits.filter((u) => u && (appliesTo === 'all' || u.kind === appliesTo || u.type === appliesTo));
-                        const unitTotals = matchingUnits.map((u) => Math.round(Number(state.stay === 'hour' ? (u.hour || u.hour_price || 0) : (u.night || u.price || 0)) * mult * 100) / 100);
-                        if (effectiveDiscScope === 'per_id_single_unit') {
-                            const maxDiscUnits = Math.min(unitTotals.length, eligibleIdCount * maxUnitsPerId);
-                            const coveredSum = unitTotals.slice(0, maxDiscUnits).reduce((s, v) => s + v, 0);
-                            eligibleSub = Math.round(coveredSum * 100) / 100;
-                            if (unitTotals.length > 1) {
-                                discScopeNote = ' (' + maxDiscUnits + ' of ' + unitTotals.length + ' units)';
-                            }
-                        } else if (appliesTo === 'room' || appliesTo === 'cottage') {
-                            eligibleSub = Math.round(unitTotals.reduce((s, v) => s + v, 0) * 100) / 100;
-                            if (appliesTo === 'cottage') {
-                                discScopeNote = ' (Cottages only)';
-                            }
-                        }
+                        discScopeNote = ' · Activities';
+                    } else if (appliesTo === 'room') {
+                        eligibleSub = Math.round(roomSub * 100) / 100;
+                        discScopeNote = ' · Rooms';
+                    } else if (appliesTo === 'cottage') {
+                        eligibleSub = Math.round(cottageSub * 100) / 100;
+                        discScopeNote = ' · Cottages';
                     }
 
-                    if (effectiveDiscScope === 'per_eligible_guest_share' && eligibleSub > 0) {
-                        const ratio = Math.min(1, eligibleIdCount / Math.max(1, totalGuestsCount));
-                        eligibleSub = Math.round(eligibleSub * ratio * 100) / 100;
-                        if (totalGuestsCount > 1) {
-                            discScopeNote = ' (' + eligibleIdCount + ' of ' + totalGuestsCount + ' guests)';
-                        }
-                    }
-
-                    if (eligibleSub > 0 && grossSubtotal >= minAmt) {
+                    if (eligibleSub > 0 && eligibleSub >= minAmt) {
                         discountAmt = discOpt.dataset.type === 'fixed'
                             ? Math.min(eligibleSub, val)
                             : Math.round(eligibleSub * (Math.min(100, val) / 100) * 100) / 100;
                         if (maxCap > 0) {
-                            const capTotal = discScope === 'per_id_single_unit' ? (maxCap * eligibleIdCount) : maxCap;
-                            discountAmt = Math.min(discountAmt, capTotal);
+                            discountAmt = Math.min(discountAmt, maxCap);
                         }
                     }
                 }
-                const isPendingIdDiscount = Boolean(discOpt && discOpt.value && discOpt.dataset.requiresId === '1');
+                const hasPendingGuestClaims = activeGuestDiscounts.length > 0;
+                const isPendingIdDiscount = Boolean(discOpt && discOpt.value && discOpt.dataset.requiresId === '1') || hasPendingGuestClaims;
                 const discRow = $('reviewDiscountRow');
                 if (discRow) {
                     discRow.hidden = isPendingIdDiscount ? false : (discountAmt <= 0);
                     if ($('reviewDiscountLabel')) {
-                        const baseLbl = discOpt?.dataset.label ? (discOpt.dataset.label) : 'Discount';
-                        $('reviewDiscountLabel').textContent = isPendingIdDiscount
-                            ? ('Pending Discount (' + baseLbl + ') · Under review')
-                            : ('Applied Promotion (' + baseLbl + discScopeNote + ')');
+                        if (hasPendingGuestClaims && (!discOpt || !discOpt.value)) {
+                            $('reviewDiscountLabel').textContent = 'Guest Classification Discount';
+                        } else if (discOpt && discOpt.value && discOpt.dataset.requiresId === '1') {
+                            $('reviewDiscountLabel').textContent = 'Promotion (' + (discOpt.dataset.label || 'Discount') + ')';
+                        } else {
+                            $('reviewDiscountLabel').textContent = 'Reservation Promotion (' + (discOpt?.dataset.label || 'Promotion') + discScopeNote + ')';
+                        }
                     }
                     if ($('reviewDiscount')) {
-                        $('reviewDiscount').textContent = isPendingIdDiscount
-                            ? 'To be determined upon verification'
+                        $('reviewDiscount').textContent = (hasPendingGuestClaims && (!discOpt || !discOpt.value)) || (discOpt && discOpt.value && discOpt.dataset.requiresId === '1')
+                            ? 'Your discount will be reviewed after submission.'
                             : ('−' + peso(discountAmt));
                     }
                 }
-                const appliedDiscountNow = isPendingIdDiscount ? 0 : discountAmt;
+                const appliedDiscountNow = (discOpt && discOpt.value && discOpt.dataset.requiresId === '1') ? 0 : discountAmt;
                 const subtotal = Math.max(0, Math.round((grossSubtotal - appliedDiscountNow) * 100) / 100);
 
                 // Lock payment plan to 50% Downpayment when an ID-required discount is selected
@@ -1997,12 +1949,12 @@
                 if (badge) {
                     badge.style.display = 'inline-block';
                     if (!error) {
-                        badge.textContent = reqId ? 'Pending Discount · Under Review' : 'Promotion Applied';
+                        badge.textContent = reqId ? 'Reviewed after submission' : 'Promotion Applied';
                         badge.style.background = reqId ? '#fffbeb' : '#ecfdf5';
                         badge.style.color = reqId ? '#b45309' : '#047857';
                         badge.style.border = reqId ? '1px solid #fde68a' : '1px solid #a7f3d0';
                     } else {
-                        badge.textContent = reqId ? 'Supporting ID required' : 'Promo code required';
+                        badge.textContent = reqId ? 'Valid ID required' : 'Promo code required';
                         badge.style.background = '#fffbeb';
                         badge.style.color = '#b45309';
                         badge.style.border = '1px solid #fde68a';
@@ -2013,46 +1965,7 @@
                 return { ready: !error, error };
             }
 
-            $('bookDiscountEligibleGuests')?.addEventListener('change', refreshActivityTotal);
-            $('bookAddMixedClaimBtn')?.addEventListener('click', () => {
-                const list = $('bookMixedClaimsList');
-                const discSel = $('bookDiscountSelect');
-                if (!list || !discSel) return;
-                const totalGuests = Math.max(1, Number($('payAdults')?.value || 1) + Number($('payChildren')?.value || 0));
-                const currentElig = Math.max(1, parseInt($('bookDiscountEligibleGuests')?.value || '1', 10) || 1);
-                if (currentElig + list.children.length >= totalGuests) {
-                    const errEl = $('bookDiscountError');
-                    if (errEl) {
-                        errEl.textContent = 'You cannot add more discount claimants than the declared number of guests (' + totalGuests + ').';
-                        errEl.hidden = false;
-                    }
-                    return;
-                }
-                const idOpts = Array.from(discSel.options)
-                    .filter((o) => o.value && o.dataset.requiresId === '1')
-                    .map((o) => '<option value="' + o.value + '" data-type="' + (o.dataset.type || 'percent') + '" data-value="' + (o.dataset.value || '0') + '">' + o.textContent.trim() + '</option>')
-                    .join('');
-                if (!idOpts) return;
-                const row = document.createElement('div');
-                row.className = 'js-mixed-claim-row';
-                row.style.cssText = 'padding:10px;border-radius:10px;border:1px solid #bae6fd;background:#f8fafc;';
-                row.innerHTML =
-                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
-                    '<strong style="font-size:11.5px;color:#0369a1;">Additional Guest Discount Claim</strong>' +
-                    '<button type="button" class="js-remove-mixed-claim" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;">Remove</button>' +
-                    '</div>' +
-                    '<select name="discount_claim_ids[]" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;margin-bottom:7px;background:#fff;">' + idOpts + '</select>' +
-                    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:7px;">' +
-                    '<input type="text" name="discount_claim_holders[]" placeholder="ID Holder Full Name" maxlength="120" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
-                    '<input type="text" name="discount_claim_numbers[]" placeholder="Valid ID Number" maxlength="80" required style="width:100%;padding:7px 9px;border-radius:8px;border:1px solid #cbd5e1;font-size:12.5px;">' +
-                    '</div>' +
-                    '<input type="file" name="discount_claim_proofs[]" accept="image/jpeg,image/png,image/webp" required style="width:100%;padding:6px 8px;border-radius:8px;border:1px dashed #94a3b8;background:#fff;font-size:12px;">';
-                row.querySelector('.js-remove-mixed-claim')?.addEventListener('click', () => {
-                    row.remove();
-                    refreshActivityTotal();
-                });
-                row.querySelector('select')?.addEventListener('change', refreshActivityTotal);
-                list.appendChild(row);
+            window.addEventListener('booking:guest-discounts-changed', () => {
                 refreshActivityTotal();
             });
             $('bookDiscountSelect')?.addEventListener('change', () => {

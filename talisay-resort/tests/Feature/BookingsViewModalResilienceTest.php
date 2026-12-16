@@ -232,7 +232,11 @@ const [claim] = JSON.parse(attrs.group['data-discount-claims']);
 const [, claimant] = JSON.parse(attrs.group['data-guest-manifest']);
 assert.equal(claimant.unit_label, 'ROOM 4');
 assert.match(grouped, /Casey Ortiz/);
-assert.match(grouped, /Single-guest qualifying charge:<\/strong> Up to <strong>₱1,500\.54/);
+assert.match(grouped, /Accommodation price/);
+assert.match(grouped, /Approve Discount/);
+assert.match(grouped, /Decline Discount/);
+assert.doesNotMatch(grouped, /js-claim-amount-pesos/);
+assert.match(grouped, /data-tbr-claim-decline="1"[\s\S]*?hidden/);
 assert.match(grouped, /Pending calculation basis review/);
 assert.match(grouped, new RegExp('/bookings/' + claim.booking_id + '/discount-claims/' + claim.id + '/verify'));
 
@@ -241,10 +245,13 @@ const approved = {
     status: 'approved',
     verification_basis: {amount_centavos: 7525, note: 'Documented <eligible> charge'}
 };
-const shared = { ...claim, guests_count: 2 };
+const shared = { ...claim, guests_count: 2, is_mixed_occupancy: true };
 const declined = { ...claim, status: 'rejected' };
 const withClaims = (claims) => ({ ...attrs.group, 'data-discount-claims': JSON.stringify(claims) });
-assert.match(openDetails(withClaims([shared])), /Shared accommodation \(2 guests\).*₱1,500\.54/);
+const sharedHtml = openDetails(withClaims([shared]));
+assert.match(sharedHtml, /Mixed occupancy \(2 guests\).*₱1,500\.54/);
+assert.match(sharedHtml, /js-claim-amount-pesos/);
+assert.match(sharedHtml, /Calculation Basis Note/);
 assert.match(openDetails(withClaims([approved])), /Verified eligible charge:<\/strong> ₱75\.25.*Documented &lt;eligible&gt; charge/);
 
 for (const status of ['pending', 'paid', 'checked_in', 'checked_out', 'completed', 'no_show', 'cancelled', 'expired']) {

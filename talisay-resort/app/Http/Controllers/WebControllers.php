@@ -1178,6 +1178,63 @@ class WebControllers extends Controller
             ->map(fn($id) => (int) $id)->unique()->values();
         $units = AccommodationUnit::whereIn('id', $unitIds)->get()->sortBy(fn($u) => $unitIds->search($u->id))->values();
 
+        // Validate reservation-wide promotion eligibility early & prevent overlapping discounts
+        $manualPromoDiscountId = $request->filled('discount_id') ? (int) $request->input('discount_id') : null;
+        if ($manualPromoDiscountId && \App\Models\Discount::ready()) {
+            $promoModel = \App\Models\Discount::find($manualPromoDiscountId);
+            if (! $promoModel) {
+                return back()->withErrors(['discount_id' => 'Selected promotion was not found.'])->withInput();
+            }
+            if (! $promoModel->isReservationPromotion()) {
+                return back()->withErrors([
+                    'discount_id' => "{$promoModel->name} belongs under Guest Classification (Guest List) rather than Reservation Promotions.",
+                ])->withInput();
+            }
+
+            $hourlyCalc = $request->input('stay_type') === 'hour';
+            $hoursCalc = $hourlyCalc ? max(1, (int) $request->input('hours_count', 1)) : 0;
+            $nightsCalc = 1;
+            if (! $hourlyCalc && $request->filled('booking_date')) {
+                [, , $nightsCalc] = Booking::normaliseStay((string) $request->input('booking_date'), $request->input('check_out_date'));
+            }
+            $roomSub = 0.0;
+            $cottageSub = 0.0;
+            $unitTypes = [];
+            foreach ($units as $u) {
+                $unitTypes[] = (string) $u->unit_type;
+                $uSub = $hourlyCalc
+                    ? round($u->hourlyRate() * $hoursCalc, 2)
+                    : round((float) $u->price_per_night * max(1, $nightsCalc), 2);
+                if ($u->unit_type === 'cottage') {
+                    $cottageSub += $uSub;
+                } else {
+                    $roomSub += $uSub;
+                }
+            }
+            $actTotal = 0.0;
+            $actIds = array_values(array_filter(array_map('intval', (array) $request->input('activity_ids', []))));
+            if ($actIds !== []) {
+                $actPeople = (array) $request->input('activity_people', []);
+                foreach (\App\Models\ResortActivity::whereIn('id', $actIds)->get() as $act) {
+                    $actTotal += round((float) $act->price * max(1, (int) ($actPeople[$act->id] ?? 1)), 2);
+                }
+            }
+            $guestClaimIds = collect($manualClaims)->pluck('discount_id')->filter()->map(fn ($id) => (int) $id)->unique()->all();
+            $guestDiscounts = $guestClaimIds !== [] ? \App\Models\Discount::whereIn('id', $guestClaimIds)->get()->all() : [];
+
+            $elig = $promoModel->evaluatePromotionEligibility([
+                'unit_types' => $unitTypes,
+                'room_subtotal' => round($roomSub, 2),
+                'cottage_subtotal' => round($cottageSub, 2),
+                'activity_total' => round($actTotal, 2),
+                'gross_subtotal' => round($roomSub + $cottageSub + $actTotal, 2),
+                'guest_discounts' => $guestDiscounts,
+            ]);
+            if (! $elig['eligible']) {
+                return back()->withErrors(['discount_id' => $elig['reason'] ?: "{$promoModel->name} cannot be applied to this booking."])->withInput();
+            }
+        }
+
         // Prefer explicit adults/children; fall back to guests_count for older desk clients/tests.
         $adults = (int) ($request->input('adults') ?: $request->input('guests_count') ?: 1);
         $children = (int) ($request->input('children') ?: 0);
@@ -1327,6 +1384,11 @@ class WebControllers extends Controller
             if ($discId && \App\Models\Discount::ready()) {
                 $discModel = \App\Models\Discount::find($discId);
                 if ($discModel && $discModel->isCurrentlyValid()) {
+                    if (! $discModel->isGuestClassificationDiscount()) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            "guests.{$idx}.discount_id" => "{$discModel->name} is a reservation-wide promotion. Select it under Reservation Promotions instead of Guest Classification.",
+                        ]);
+                    }
                     if ($category === \App\Models\BookingGuest::CATEGORY_INFANT_FREE) {
                         throw \Illuminate\Validation\ValidationException::withMessages([
                             "guests.{$idx}.discount_id" => "Guest #{$displayIdx} is aged 2 or below (already free of charge) and does not need a discount.",
@@ -1464,21 +1526,52 @@ class WebControllers extends Controller
         return back()->with('success', $msg);
     }
 
-    public function verifyDiscountClaim(Request $request, Booking $booking, \App\Models\BookingDiscountClaim $claim)
+    public function previewDiscountClaim(Request $request, Booking $booking, \App\Models\BookingDiscountClaim $claim)
     {
         if ((int) $claim->booking_id !== (int) $booking->id) {
             abort(404);
         }
 
         $data = $request->validate([
-            'decision' => 'required|in:approved,rejected',
-            'note' => 'nullable|string|max:300',
             'qualifying_amount_centavos' => 'nullable|integer|min:1',
         ]);
 
-        if ($data['decision'] === 'rejected' && trim((string) ($data['note'] ?? '')) === '') {
-            $data['note'] = 'ID could not be verified.';
+        try {
+            $preview = app(\App\Services\Pricing\DiscountClaimPricing::class)->previewApproval(
+                $booking,
+                $claim,
+                isset($data['qualifying_amount_centavos']) ? (int) $data['qualifying_amount_centavos'] : null
+            );
+        } catch (InvalidBookingTransitionException | BookingConflictException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => ['qualifying_amount_centavos' => [$e->getMessage()]],
+            ], 422);
         }
+
+        return response()->json(['preview' => $preview]);
+    }
+
+    public function verifyDiscountClaim(Request $request, Booking $booking, \App\Models\BookingDiscountClaim $claim)
+    {
+        if ((int) $claim->booking_id !== (int) $booking->id) {
+            abort(404);
+        }
+
+        $isReject = $request->input('decision') === 'rejected';
+        $data = $request->validate([
+            'decision' => 'required|in:approved,rejected',
+            'note' => $isReject ? 'required|string|min:3|max:300' : 'nullable|string|max:300',
+            'qualifying_amount_centavos' => 'nullable|integer|min:1',
+        ], [
+            'note.required' => 'Please enter a reason for declining this discount.',
+            'note.min' => 'Decline reason must be at least 3 characters.',
+        ]);
+
+        // For single-occupancy fully qualifying bookings, always calculate automatically on the full qualifying charge.
+        $qualifyingCentavos = ((int) ($booking->guests_count ?? 1) > 1 && isset($data['qualifying_amount_centavos']))
+            ? (int) $data['qualifying_amount_centavos']
+            : null;
 
         try {
             $fresh = app(BookingService::class)->verifyDiscountClaim(
@@ -1486,7 +1579,7 @@ class WebControllers extends Controller
                 $data['decision'],
                 $data['note'] ?? null,
                 $request->user(),
-                isset($data['qualifying_amount_centavos']) ? (int) $data['qualifying_amount_centavos'] : null
+                $qualifyingCentavos
             );
         } catch (InvalidBookingTransitionException | BookingConflictException $e) {
             return $request->expectsJson()
@@ -1499,10 +1592,9 @@ class WebControllers extends Controller
         }
 
         $msg = $data['decision'] === 'approved'
-            ? "{$claim->discount_name} ID for {$claim->holder_name} approved on {$fresh->reference_no}. Total approved discounts: ₱"
-            . number_format((float) $fresh->discount_amount, 2) . ' — updated booking total: ₱'
+            ? "{$claim->discount_name} for {$claim->holder_name} approved on {$fresh->reference_no}. Updated booking total: ₱"
             . number_format((float) $fresh->total_amount, 2) . '.'
-            : "{$claim->discount_name} ID for {$claim->holder_name} rejected on {$fresh->reference_no}. Updated booking total: ₱"
+            : "{$claim->discount_name} for {$claim->holder_name} declined on {$fresh->reference_no}. Updated booking total: ₱"
             . number_format((float) $fresh->total_amount, 2) . '.';
 
         return back()->with('success', $msg);

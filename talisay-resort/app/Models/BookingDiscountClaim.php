@@ -74,7 +74,7 @@ class BookingDiscountClaim extends Model
             return null;
         }
 
-        return Storage::disk('public')->url($this->proof_path);
+        return '/storage/'.ltrim((string) $this->proof_path, '/');
     }
 
     public function formattedValue(): string

@@ -380,6 +380,173 @@ class Discount extends Model
         return $this->requires_id ? self::SCOPE_PER_ID_SINGLE_UNIT : self::SCOPE_ENTIRE_BOOKING;
     }
 
+    public function isSeniorCitizen(): bool
+    {
+        $n = strtolower(trim((string) $this->name));
+
+        return str_contains($n, 'senior') || str_contains($n, 'osca') || str_contains($n, 'elder');
+    }
+
+    public function isPwd(): bool
+    {
+        $n = strtolower(trim((string) $this->name));
+
+        return str_contains($n, 'pwd') || str_contains($n, 'disab');
+    }
+
+    /**
+     * Senior Citizen and PWD discounts are statutory guest classifications
+     * and must always be handled under Guest Classification, never under Reservation Promotions.
+     */
+    public function isStatutoryGuestDiscount(): bool
+    {
+        return $this->isSeniorCitizen() || $this->isPwd();
+    }
+
+    /**
+     * Personal guest categories (Student, Birthday, National Athlete/Coach) that
+     * classify under Guest Classification when configured to require individual ID verification.
+     */
+    public function isPersonalGuestDiscountName(): bool
+    {
+        $n = strtolower(trim((string) $this->name));
+
+        return str_contains($n, 'student')
+            || str_contains($n, 'school')
+            || str_contains($n, 'scholar')
+            || str_contains($n, 'birth')
+            || str_contains($n, 'athlete')
+            || str_contains($n, 'coach')
+            || str_contains($n, 'pnstm');
+    }
+
+    /**
+     * Whether this discount belongs in Guest Classification (per-guest eligibility / scope)
+     * rather than Reservation Promotions (reservation-wide entire_booking scope).
+     * Student, Birthday, and other discounts follow their configured scope & eligibility.
+     */
+    public function isGuestClassificationDiscount(): bool
+    {
+        if ($this->isStatutoryGuestDiscount()) {
+            return true;
+        }
+
+        if ($this->effectiveScope() !== self::SCOPE_ENTIRE_BOOKING) {
+            return true;
+        }
+
+        return (bool) $this->requires_id && $this->isPersonalGuestDiscountName();
+    }
+
+    /**
+     * Whether this discount belongs in the Reservation Promotions (Optional) dropdown.
+     * Strictly disjoint from Guest Classification so no discount is ever duplicated.
+     */
+    public function isReservationPromotion(): bool
+    {
+        return ! $this->isGuestClassificationDiscount();
+    }
+
+    /**
+     * Determine whether two discounts compete for / overlap on the same qualifying charge bucket,
+     * mirroring DiscountClaimPricing::bucket() / benefits().
+     *
+     * @param  string[]  $unitTypes
+     */
+    public function overlapsQualifyingCharge(self $other, array $unitTypes = []): bool
+    {
+        $a = strtolower(trim((string) ($this->applies_to ?: 'all')));
+        $b = strtolower(trim((string) ($other->applies_to ?: 'all')));
+
+        if ($a === 'all' || $b === 'all') {
+            return true;
+        }
+
+        if ($a === $b) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Early eligibility evaluation for reservation promotions across tourist and admin booking flows.
+     *
+     * @param  array{
+     *     unit_types?: string[],
+     *     gross_subtotal?: float,
+     *     room_subtotal?: float,
+     *     cottage_subtotal?: float,
+     *     activity_total?: float,
+     *     guest_discounts?: iterable<self>,
+     *     at?: ?Carbon
+     * }  $context
+     * @return array{eligible: bool, reason: ?string}
+     */
+    public function evaluatePromotionEligibility(array $context = []): array
+    {
+        $at = $context['at'] ?? now();
+        $today = $at->copy()->startOfDay();
+
+        if (! $this->is_active) {
+            return ['eligible' => false, 'reason' => "{$this->name} is currently inactive."];
+        }
+        if ($this->valid_from && $today->lt($this->valid_from->copy()->startOfDay())) {
+            return ['eligible' => false, 'reason' => "{$this->name} starts on {$this->valid_from->format('m/d/Y')}."];
+        }
+        if ($this->valid_until && $today->gt($this->valid_until->copy()->startOfDay())) {
+            return ['eligible' => false, 'reason' => "{$this->name} expired on {$this->valid_until->format('m/d/Y')}."];
+        }
+        if ($this->hasReachedLimit()) {
+            return ['eligible' => false, 'reason' => "{$this->name} has reached its booking limit."];
+        }
+
+        $unitTypes = array_values(array_unique(array_filter(array_map(
+            fn ($t) => strtolower(trim((string) $t)),
+            (array) ($context['unit_types'] ?? [])
+        ))));
+        $appliesTo = strtolower(trim((string) ($this->applies_to ?: 'all')));
+        $roomSub = round((float) ($context['room_subtotal'] ?? 0), 2);
+        $cottageSub = round((float) ($context['cottage_subtotal'] ?? 0), 2);
+        $actTotal = round((float) ($context['activity_total'] ?? 0), 2);
+        $grossSub = round((float) ($context['gross_subtotal'] ?? ($roomSub + $cottageSub + $actTotal)), 2);
+
+        if ($appliesTo === 'room' && $unitTypes !== [] && ! in_array('room', $unitTypes, true)) {
+            return ['eligible' => false, 'reason' => "{$this->name} applies to room bookings only."];
+        }
+        if ($appliesTo === 'cottage' && $unitTypes !== [] && ! in_array('cottage', $unitTypes, true)) {
+            return ['eligible' => false, 'reason' => "{$this->name} applies to cottage bookings only."];
+        }
+        if ($appliesTo === 'activity' && array_key_exists('activity_total', $context) && $actTotal <= 0) {
+            return ['eligible' => false, 'reason' => "Add a paid activity to use {$this->name}."];
+        }
+
+        $qualifyingSub = match ($appliesTo) {
+            'room' => $roomSub,
+            'cottage' => $cottageSub,
+            'activity' => $actTotal,
+            default => $grossSub,
+        };
+        $minAmt = round((float) ($this->min_amount ?? 0), 2);
+        if ($minAmt > 0 && array_key_exists('gross_subtotal', $context) && $qualifyingSub < $minAmt) {
+            return [
+                'eligible' => false,
+                'reason' => "{$this->name} requires a minimum booking amount of ₱" . number_format($minAmt, 2) . '.',
+            ];
+        }
+
+        foreach ((array) ($context['guest_discounts'] ?? []) as $guestDiscount) {
+            if ($guestDiscount instanceof self && $this->overlapsQualifyingCharge($guestDiscount, $unitTypes)) {
+                return [
+                    'eligible' => false,
+                    'reason' => "{$this->name} cannot be combined with guest classification discounts ({$guestDiscount->name}) on the same qualifying charge.",
+                ];
+            }
+        }
+
+        return ['eligible' => true, 'reason' => null];
+    }
+
     public function scopeLabel(): string
     {
         return match ($this->effectiveScope()) {

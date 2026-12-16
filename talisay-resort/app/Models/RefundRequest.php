@@ -128,7 +128,7 @@ class RefundRequest extends Model
             return null;
         }
 
-        return Storage::disk('public')->url($this->payout_proof_path);
+        return '/storage/'.ltrim((string) $this->payout_proof_path, '/');
     }
 
     public function methodLabel(): string
