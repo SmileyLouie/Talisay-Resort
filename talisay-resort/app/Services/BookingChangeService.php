@@ -133,6 +133,7 @@ class BookingChangeService
                         'booking_total_centavos' => $plan['proposed']['financials']['booking_total_centavos'],
                         'required_deposit_centavos' => $plan['proposed']['financials']['required_deposit_centavos'],
                         'verified_payments_centavos' => $plan['proposed']['financials']['verified_payments_centavos'],
+                        'pending_payments_centavos' => $plan['proposed']['financials']['pending_payments_centavos'] ?? 0,
                         'additional_deposit_centavos' => $required,
                         'remaining_balance_centavos' => $plan['proposed']['financials']['remaining_balance_centavos'],
                     ],
@@ -430,7 +431,11 @@ class BookingChangeService
         }
 
         $proposed = array_replace($proposed, $this->financials->balances(
-            $total + $fee + $modificationFee, $current['verified_payments_centavos'], $current['completed_refunds_centavos'], $deposit
+            $total + $fee + $modificationFee,
+            $current['verified_payments_centavos'],
+            $current['completed_refunds_centavos'],
+            $deposit,
+            (int) ($current['pending_payments_centavos'] ?? 0)
         ));
         $proposed['refund_due_centavos'] = min($current['refund_due_centavos'], $proposed['overpayment_centavos']);
 

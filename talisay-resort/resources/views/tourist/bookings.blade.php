@@ -276,11 +276,14 @@
                                 $netPayments = $fin && array_key_exists('net_payments_centavos', $fin)
                                     ? ($fromC($fin['net_payments_centavos']) ?? 0.0)
                                     : round($verifiedPaid - $completedRefunds, 2);
+                                $pendingSubmittedPaid = $fin && array_key_exists('pending_payments_centavos', $fin)
+                                    ? ($fromC($fin['pending_payments_centavos']) ?? 0.0)
+                                    : 0.0;
                                 $requiredDeposit = $fin && array_key_exists('required_deposit_centavos', $fin)
                                     ? $fromC($fin['required_deposit_centavos'])
                                     : null;
                                 $isDownpaymentPlan = $requiredDeposit !== null && $requiredDeposit > 0.009 && $requiredDeposit < ($bookingTotal - 0.009);
-                                $downpaymentDueNow = $isDownpaymentPlan ? round(max(0, $requiredDeposit - $netPayments), 2) : 0.0;
+                                $downpaymentDueNow = $isDownpaymentPlan ? round(max(0, $requiredDeposit - $netPayments - $pendingSubmittedPaid), 2) : 0.0;
                                 $remainingBalance = $fin && array_key_exists('remaining_balance_centavos', $fin)
                                     ? ($fromC($fin['remaining_balance_centavos']) ?? 0.0)
                                     : round(max(0, $bookingTotal - $netPayments), 2);
@@ -306,9 +309,11 @@
                                     'expired' => 'expired',
                                     default => 'pending',
                                 };
-                                $displayRemainingBalance = ($isDownpaymentPlan && $downpaymentDueNow > 0.009 && $resStatusKey !== 'cancelled')
-                                    ? round(max(0, $bookingTotal - $requiredDeposit), 2)
-                                    : $remainingBalance;
+                                $displayRemainingBalance = ($isDownpaymentPlan && ($downpaymentDueNow > 0.009 || $pendingSubmittedPaid > 0.009) && $resStatusKey !== 'cancelled')
+                                    ? round(max(0, $bookingTotal - max($requiredDeposit, $netPayments + $pendingSubmittedPaid)), 2)
+                                    : ($pendingSubmittedPaid > 0.009 && $resStatusKey !== 'cancelled'
+                                        ? round(max(0, $remainingBalance - $pendingSubmittedPaid), 2)
+                                        : $remainingBalance);
                                 $resStatusLabel = match ($resStatusKey) {
                                     'confirmed' => 'Confirmed',
                                     'checked_in' => 'Checked In',
@@ -853,11 +858,24 @@
                                             <span>Total Paid</span>
                                             <span class="font-bold text-emerald-700">₱{{ number_format($verifiedPaid, 2) }}</span>
                                         </div>
-                                        @if($isDownpaymentPlan && $resStatusKey !== 'cancelled')
-                                            <div class="flex items-center justify-between gap-3 text-xs {{ $downpaymentDueNow > 0.009 ? 'text-amber-700 font-bold' : 'text-slate-600' }}">
-                                                <span>{{ $downpaymentDueNow > 0.009 ? 'Down Payment Due Now' : 'Down Payment' }}</span>
-                                                <span class="font-extrabold">₱{{ number_format($downpaymentDueNow > 0.009 ? $downpaymentDueNow : $requiredDeposit, 2) }}</span>
+                                        @if($pendingSubmittedPaid > 0.009 && $resStatusKey !== 'cancelled')
+                                            <div class="flex items-center justify-between gap-3 text-xs text-sky-700 font-bold">
+                                                <span>Down Payment (Pending Verification)</span>
+                                                <span>₱{{ number_format($pendingSubmittedPaid, 2) }}</span>
                                             </div>
+                                        @endif
+                                        @if($isDownpaymentPlan && $resStatusKey !== 'cancelled')
+                                            @if($downpaymentDueNow > 0.009)
+                                                <div class="flex items-center justify-between gap-3 text-xs text-amber-700 font-bold">
+                                                    <span>{{ ($verifiedPaid > 0.009 || $pendingSubmittedPaid > 0.009) ? 'Remaining Down Payment Required' : 'Down Payment Due Now' }}</span>
+                                                    <span class="font-extrabold">₱{{ number_format($downpaymentDueNow, 2) }}</span>
+                                                </div>
+                                            @elseif($pendingSubmittedPaid <= 0.009)
+                                                <div class="flex items-center justify-between gap-3 text-xs text-slate-600">
+                                                    <span>Down Payment</span>
+                                                    <span class="font-extrabold">₱{{ number_format($requiredDeposit, 2) }}</span>
+                                                </div>
+                                            @endif
                                         @endif
                                         @if($completedRefunds > 0.009)
                                             <div class="flex items-center justify-between gap-3 text-xs text-slate-600">
@@ -3901,22 +3919,25 @@
                     const reqDepC = Number(pf.required_deposit_centavos || 0);
                     const addDepC = Number(pf.additional_deposit_centavos || 0);
                     const verPaidC = Number(pf.verified_payments_centavos || 0);
+                    const pendingPaidC = Number(pf.pending_payments_centavos || 0);
+                    const priorCoveredC = verPaidC + pendingPaidC;
                     const isFullTopUp = reqDepC >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
                     const isDownPlan = reqDepC > 0 && !isFullTopUp;
-                    const balanceAfterDepositC = addDepC > 0
-                        ? Math.max(0, Number(pf.remaining_balance_centavos || 0) - addDepC)
-                        : Number(pf.remaining_balance_centavos || 0);
+                    const balanceAfterDepositC = Math.max(0, Number(pf.remaining_balance_centavos || 0) - pendingPaidC - addDepC);
                     rows.push(['Updated Booking Total', fmtC(pf.booking_total_centavos), 'text-slate-900 font-extrabold border-t border-slate-200 pt-1.5']);
                     rows.push(['Existing Verified Payments', fmtC(verPaidC), 'text-emerald-700 font-bold']);
+                    if (pendingPaidC > 0) {
+                        rows.push(['Prior Down Payment (Pending Verification)', fmtC(pendingPaidC), 'text-sky-700 font-bold']);
+                    }
                     if (pf.completed_refunds_centavos > 0) rows.push(['Completed Refunds', '−' + fmtC(pf.completed_refunds_centavos)]);
                     if (isDownPlan) {
-                        if (verPaidC > 0 && addDepC > 0) {
-                            rows.push(['Down Payment Required', fmtC(reqDepC), 'text-slate-700 font-bold']);
-                            rows.push(['Additional Down Payment Due Now', fmtC(addDepC), 'text-amber-700 font-extrabold']);
+                        if (priorCoveredC > 0 && addDepC > 0) {
+                            rows.push(['Required Down Payment', fmtC(reqDepC), 'text-slate-700 font-bold']);
+                            rows.push(['Remaining Down Payment Required', fmtC(addDepC), 'text-amber-700 font-extrabold']);
                         } else if (addDepC > 0) {
                             rows.push(['Down Payment Due Now', fmtC(addDepC), 'text-amber-700 font-extrabold']);
                         } else {
-                            rows.push(['Down Payment', fmtC(reqDepC), 'text-emerald-700 font-bold']);
+                            rows.push(['Required Down Payment', fmtC(reqDepC), 'text-emerald-700 font-bold']);
                         }
                     } else if (addDepC > 0) {
                         rows.push(['Amount Due Now', fmtC(addDepC), 'text-amber-700 font-extrabold']);
@@ -4187,18 +4208,19 @@
             const reqDepC = Number(pf.required_deposit_centavos || 0);
             const addDepC = Number(pf.additional_deposit_centavos || 0);
             const verPaidC = Number(pf.verified_payments_centavos || 0);
+            const pendingPaidC = Number(pf.pending_payments_centavos || 0);
+            const priorCoveredC = verPaidC + pendingPaidC;
             const isFullTopUp = reqDepC >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
             const isDownPlan = reqDepC > 0 && !isFullTopUp;
-            const balanceAfterDepositC = addDepC > 0
-                ? Math.max(0, Number(pf.remaining_balance_centavos || 0) - addDepC)
-                : Number(pf.remaining_balance_centavos || 0);
+            const balanceAfterDepositC = Math.max(0, Number(pf.remaining_balance_centavos || 0) - pendingPaidC - addDepC);
             const dueNowShortLabel = isFullTopUp
                 ? 'Amount Due Now'
-                : (verPaidC > 0 ? 'Additional Down Payment' : 'Down Payment Due Now');
+                : (priorCoveredC > 0 ? 'Remaining Down Payment Required' : 'Down Payment Due Now');
 
             const parts = [];
             if (pf.verified_payments_centavos != null) parts.push('Verified Paid ' + fmtC(verPaidC));
-            if (isDownPlan) parts.push('Down Payment ' + fmtC(reqDepC));
+            if (pendingPaidC > 0) parts.push('Pending Down Payment ' + fmtC(pendingPaidC));
+            if (isDownPlan) parts.push('Required Down Payment ' + fmtC(reqDepC));
             if (pf.remaining_balance_centavos != null) parts.push('Remaining Balance ' + fmtC(balanceAfterDepositC));
             if (pf.overpayment_centavos > 0) parts.push('Overpayment ' + fmtC(pf.overpayment_centavos));
             const hintEl = document.getElementById('modifyBreakdownHint');
@@ -4215,6 +4237,7 @@
             if (pf.tax_added_centavos > 0) lines.push('Applicable Tax (VAT): +' + fmtC(pf.tax_added_centavos));
             if (pf.modification_fee_centavos > 0) lines.push('Modification Fee: +' + fmtC(pf.modification_fee_centavos));
             if (pf.reschedule_fee_centavos > 0) lines.push('Rescheduling Fee: +' + fmtC(pf.reschedule_fee_centavos));
+            if (pendingPaidC > 0) lines.push('Prior Down Payment (Pending Verification): ' + fmtC(pendingPaidC));
             if (addDepC > 0) lines.push(dueNowShortLabel + ': ' + fmtC(addDepC));
             if (addDepC > 0 && pf.overpayment_centavos <= 0) lines.push('Remaining Balance: ' + fmtC(balanceAfterDepositC));
             if (pf.overpayment_centavos > 0) lines.push('Overpayment (Customer Credit): ' + fmtC(pf.overpayment_centavos));

@@ -639,4 +639,67 @@ class QaUrgentRevisionFixesTest extends TestCase
             ->assertSee('Booking Calendar')
             ->assertSee('ROOM 41');
     }
+
+    /**
+     * Pending-verification downpayment on the same booking reference is included in Modify Booking preview
+     * and deducts from the required downpayment so only the remaining downpayment required is charged.
+     */
+    public function test_pending_verification_downpayment_is_credited_toward_required_downpayment_on_modify_and_reschedule(): void
+    {
+        $guest = $this->makeTourist();
+        $room16 = $this->makeUnit(['unit_number' => 'ROOM 16', 'price_per_night' => 3000.00]);
+        $room15 = $this->makeUnit(['unit_number' => 'ROOM 15', 'price_per_night' => 2000.00]);
+
+        $group = app(BookingService::class)->createGroup(
+            [$room16, $room15],
+            [
+                'check_in' => now()->addDays(10)->toDateString(),
+                'check_out' => now()->addDays(13)->toDateString(), // 3 nights = ₱15,000 total, 50% downpayment = ₱7,500
+                'guests_count' => 2,
+                'adults' => 2,
+                'children' => 0,
+                'user_id' => $guest->id,
+                'payment_method' => 'gcash',
+                'payment_plan' => 'down',
+                'booking_source' => 'online',
+            ]
+        );
+
+        // Guest uploads GCash receipt for the ₱7,500 initial downpayment (still pending verification)
+        foreach ($group as $item) {
+            $item->payment->update([
+                'status' => 'pending',
+                'transaction_id' => '0123456789900',
+                'proof_path' => 'payments/test-receipt.jpg',
+                'metadata' => array_replace($item->payment->metadata ?? [], [
+                    'guest_reference' => '0123456789900',
+                ]),
+            ]);
+        }
+
+        $lead = $group[0]->fresh();
+        $curFin = $lead->financialSummary()['financials'];
+        $this->assertSame(1500000, $curFin['booking_total_centavos']);
+        $this->assertSame(750000, $curFin['required_deposit_centavos']);
+        $this->assertSame(750000, $curFin['pending_payments_centavos']);
+        $this->assertSame(0, $curFin['additional_deposit_centavos']);
+
+        // Customer modifies/reschedules to 9 nights (₱45,000 total -> 50% required downpayment = ₱22,500)
+        // Prior pending downpayment (₱7,500) must be included -> Remaining Down Payment Required = ₱15,000
+        $preview = $this->actingAs($guest)
+            ->postJson(route('tourist.bookings.modify.preview', $lead), [
+                'new_accommodation_unit_id' => $room16->id,
+                'reschedule_enabled' => true,
+                'reschedule_check_in' => now()->addDays(10)->toDateString(),
+                'reschedule_check_out' => now()->addDays(19)->toDateString(),
+                'new_guests_count' => 2,
+            ])
+            ->assertOk();
+
+        $preview->assertJsonPath('proposed.financials.booking_total_centavos', 4500000)
+            ->assertJsonPath('proposed.financials.verified_payments_centavos', 0)
+            ->assertJsonPath('proposed.financials.pending_payments_centavos', 750000)
+            ->assertJsonPath('proposed.financials.required_deposit_centavos', 2250000)
+            ->assertJsonPath('proposed.financials.additional_deposit_centavos', 1500000);
+    }
 }

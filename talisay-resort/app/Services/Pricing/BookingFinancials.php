@@ -19,20 +19,23 @@ class BookingFinancials
         return $decimal->multipliedBy(100)->toScale(0, RoundingMode::HalfUp)->toInt();
     }
 
-    public function balances(int $total, int $verified, int $refunded, int $deposit): array
+    public function balances(int $total, int $verified, int $refunded, int $deposit, int $pendingSubmitted = 0): array
     {
         $net = $verified - $refunded;
         $balance = max(0, $total - $net);
+        $pending = max(0, $pendingSubmitted);
+        $coveredForDeposit = max(0, $net) + $pending;
 
         return [
             'booking_total_centavos' => $total,
             'required_deposit_centavos' => $deposit,
             'verified_payments_centavos' => $verified,
+            'pending_payments_centavos' => $pending,
             'completed_refunds_centavos' => $refunded,
             'net_payments_centavos' => $net,
             'remaining_balance_centavos' => $balance,
             'overpayment_centavos' => max(0, $net - $total),
-            'additional_deposit_centavos' => min($balance, max(0, $deposit - max(0, $net))),
+            'additional_deposit_centavos' => min($balance, max(0, $deposit - $coveredForDeposit)),
         ];
     }
 
@@ -45,6 +48,18 @@ class BookingFinancials
         $requests = RefundRequest::whereIn('booking_id', $items->pluck('id'))->get();
         $verified = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountCollected()));
         $refunded = $payments->sum(fn (Payment $payment) => self::centavos($payment->amountRefunded()));
+        $pendingSubmitted = $payments->sum(function (Payment $payment) {
+            $meta = is_array($payment->metadata) ? $payment->metadata : [];
+            if (
+                $payment->status === 'pending'
+                && empty($meta['booking_change_quote_id'])
+                && ($payment->proof_path || $payment->guestReference())
+            ) {
+                return self::centavos($payment->amount);
+            }
+
+            return 0;
+        });
         $summary = [
             'currency' => 'PHP',
             'accommodation_subtotal_centavos' => 0,
@@ -114,7 +129,7 @@ class BookingFinancials
             $summary['lines'] = [$this->line($booking, 'cancellation_settlement', 'Cancellation settlement', 1, $total, $total)];
         }
 
-        $summary += $this->balances($total, $verified, $refunded, $deposit);
+        $summary += $this->balances($total, $verified, $refunded, $deposit, $pendingSubmitted);
         $summary['refund_due_centavos'] = $requests->isNotEmpty() || $booking->status === Booking::STATUS_CANCELLED
             ? $summary['overpayment_centavos']
             : 0;
