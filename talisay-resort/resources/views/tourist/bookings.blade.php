@@ -276,6 +276,11 @@
                                 $netPayments = $fin && array_key_exists('net_payments_centavos', $fin)
                                     ? ($fromC($fin['net_payments_centavos']) ?? 0.0)
                                     : round($verifiedPaid - $completedRefunds, 2);
+                                $requiredDeposit = $fin && array_key_exists('required_deposit_centavos', $fin)
+                                    ? $fromC($fin['required_deposit_centavos'])
+                                    : null;
+                                $isDownpaymentPlan = $requiredDeposit !== null && $requiredDeposit > 0.009 && $requiredDeposit < ($bookingTotal - 0.009);
+                                $downpaymentDueNow = $isDownpaymentPlan ? round(max(0, $requiredDeposit - $netPayments), 2) : 0.0;
                                 $remainingBalance = $fin && array_key_exists('remaining_balance_centavos', $fin)
                                     ? ($fromC($fin['remaining_balance_centavos']) ?? 0.0)
                                     : round(max(0, $bookingTotal - $netPayments), 2);
@@ -301,6 +306,9 @@
                                     'expired' => 'expired',
                                     default => 'pending',
                                 };
+                                $displayRemainingBalance = ($isDownpaymentPlan && $downpaymentDueNow > 0.009 && $resStatusKey !== 'cancelled')
+                                    ? round(max(0, $bookingTotal - $requiredDeposit), 2)
+                                    : $remainingBalance;
                                 $resStatusLabel = match ($resStatusKey) {
                                     'confirmed' => 'Confirmed',
                                     'checked_in' => 'Checked In',
@@ -845,6 +853,12 @@
                                             <span>Total Paid</span>
                                             <span class="font-bold text-emerald-700">₱{{ number_format($verifiedPaid, 2) }}</span>
                                         </div>
+                                        @if($isDownpaymentPlan && $resStatusKey !== 'cancelled')
+                                            <div class="flex items-center justify-between gap-3 text-xs {{ $downpaymentDueNow > 0.009 ? 'text-amber-700 font-bold' : 'text-slate-600' }}">
+                                                <span>{{ $downpaymentDueNow > 0.009 ? 'Down Payment Due Now' : 'Down Payment' }}</span>
+                                                <span class="font-extrabold">₱{{ number_format($downpaymentDueNow > 0.009 ? $downpaymentDueNow : $requiredDeposit, 2) }}</span>
+                                            </div>
+                                        @endif
                                         @if($completedRefunds > 0.009)
                                             <div class="flex items-center justify-between gap-3 text-xs text-slate-600">
                                                 <span>Completed Refunds</span>
@@ -853,7 +867,7 @@
                                         @endif
                                         <div class="flex items-center justify-between gap-3 pt-1.5 border-t border-slate-200">
                                             <span class="text-xs font-extrabold text-slate-800">Remaining Balance</span>
-                                            <span class="text-lg font-black {{ $remainingBalance > 0.009 ? 'text-amber-700' : 'text-emerald-700' }}">₱{{ number_format($remainingBalance, 2) }}</span>
+                                            <span class="text-lg font-black {{ $displayRemainingBalance > 0.009 ? 'text-amber-700' : 'text-emerald-700' }}">₱{{ number_format($displayRemainingBalance, 2) }}</span>
                                         </div>
                                         @if($overpayment > 0.009)
                                             <div class="flex items-center justify-between gap-3 text-xs font-bold text-indigo-700 pt-1">
@@ -3884,13 +3898,30 @@
                     if (pf.tax_added_centavos > 0) rows.push(['Applicable Tax (VAT)', '+' + fmtC(pf.tax_added_centavos)]);
                     if (pf.modification_fee_centavos > 0) rows.push(['Modification Fee', fmtC(pf.modification_fee_centavos)]);
                     if (pf.reschedule_fee_centavos > 0) rows.push(['Rescheduling Fee', fmtC(pf.reschedule_fee_centavos)]);
-                    const isFullTopUp = Number(pf.required_deposit_centavos || 0) >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
-                    const dueNowLabel = isFullTopUp ? 'Amount Due Now' : 'Additional Down Payment Required';
+                    const reqDepC = Number(pf.required_deposit_centavos || 0);
+                    const addDepC = Number(pf.additional_deposit_centavos || 0);
+                    const verPaidC = Number(pf.verified_payments_centavos || 0);
+                    const isFullTopUp = reqDepC >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
+                    const isDownPlan = reqDepC > 0 && !isFullTopUp;
+                    const balanceAfterDepositC = addDepC > 0
+                        ? Math.max(0, Number(pf.remaining_balance_centavos || 0) - addDepC)
+                        : Number(pf.remaining_balance_centavos || 0);
                     rows.push(['Updated Booking Total', fmtC(pf.booking_total_centavos), 'text-slate-900 font-extrabold border-t border-slate-200 pt-1.5']);
-                    rows.push(['Existing Verified Payments', fmtC(pf.verified_payments_centavos), 'text-emerald-700 font-bold']);
+                    rows.push(['Existing Verified Payments', fmtC(verPaidC), 'text-emerald-700 font-bold']);
                     if (pf.completed_refunds_centavos > 0) rows.push(['Completed Refunds', '−' + fmtC(pf.completed_refunds_centavos)]);
-                    if (pf.additional_deposit_centavos > 0) rows.push([dueNowLabel, fmtC(pf.additional_deposit_centavos), 'text-amber-700 font-extrabold']);
-                    rows.push(['Updated Remaining Balance', fmtC(pf.remaining_balance_centavos), pf.remaining_balance_centavos > 0 ? 'text-amber-700 font-black text-sm' : 'text-emerald-700 font-black text-sm']);
+                    if (isDownPlan) {
+                        if (verPaidC > 0 && addDepC > 0) {
+                            rows.push(['Down Payment Required', fmtC(reqDepC), 'text-slate-700 font-bold']);
+                            rows.push(['Additional Down Payment Due Now', fmtC(addDepC), 'text-amber-700 font-extrabold']);
+                        } else if (addDepC > 0) {
+                            rows.push(['Down Payment Due Now', fmtC(addDepC), 'text-amber-700 font-extrabold']);
+                        } else {
+                            rows.push(['Down Payment', fmtC(reqDepC), 'text-emerald-700 font-bold']);
+                        }
+                    } else if (addDepC > 0) {
+                        rows.push(['Amount Due Now', fmtC(addDepC), 'text-amber-700 font-extrabold']);
+                    }
+                    rows.push(['Remaining Balance', fmtC(balanceAfterDepositC), balanceAfterDepositC > 0 ? 'text-amber-700 font-black text-sm border-t border-slate-200 pt-1.5' : 'text-emerald-700 font-black text-sm border-t border-slate-200 pt-1.5']);
                     if (pf.overpayment_centavos > 0) rows.push(['Overpayment (Customer Credit)', fmtC(pf.overpayment_centavos), 'text-indigo-700 font-extrabold']);
                     if (Array.isArray(pf.pending_discounts) && pf.pending_discounts.length > 0) {
                         const pendingSummary = window.TalisayTourist && typeof window.TalisayTourist.formatPendingDiscountSummary === 'function'
@@ -4153,9 +4184,22 @@
             if (!pf) return;
             const fmtC = (c) => window.TalisayTourist ? window.TalisayTourist.formatCentavos(c) : peso((Number(c || 0)) / 100);
             document.getElementById('modifyNewTotalDisplay').textContent = fmtC(pf.booking_total_centavos);
+            const reqDepC = Number(pf.required_deposit_centavos || 0);
+            const addDepC = Number(pf.additional_deposit_centavos || 0);
+            const verPaidC = Number(pf.verified_payments_centavos || 0);
+            const isFullTopUp = reqDepC >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
+            const isDownPlan = reqDepC > 0 && !isFullTopUp;
+            const balanceAfterDepositC = addDepC > 0
+                ? Math.max(0, Number(pf.remaining_balance_centavos || 0) - addDepC)
+                : Number(pf.remaining_balance_centavos || 0);
+            const dueNowShortLabel = isFullTopUp
+                ? 'Amount Due Now'
+                : (verPaidC > 0 ? 'Additional Down Payment' : 'Down Payment Due Now');
+
             const parts = [];
-            if (pf.verified_payments_centavos != null) parts.push('Verified Paid ' + fmtC(pf.verified_payments_centavos));
-            if (pf.remaining_balance_centavos != null) parts.push('Remaining Balance ' + fmtC(pf.remaining_balance_centavos));
+            if (pf.verified_payments_centavos != null) parts.push('Verified Paid ' + fmtC(verPaidC));
+            if (isDownPlan) parts.push('Down Payment ' + fmtC(reqDepC));
+            if (pf.remaining_balance_centavos != null) parts.push('Remaining Balance ' + fmtC(balanceAfterDepositC));
             if (pf.overpayment_centavos > 0) parts.push('Overpayment ' + fmtC(pf.overpayment_centavos));
             const hintEl = document.getElementById('modifyBreakdownHint');
             if (hintEl) {
@@ -4163,8 +4207,6 @@
                 hintEl.className = 'text-[11px] text-slate-500 block mt-1 leading-snug';
             }
 
-            const isFullTopUp = Number(pf.required_deposit_centavos || 0) >= Number(pf.booking_total_centavos || 0) && Number(pf.booking_total_centavos || 0) > 0;
-            const dueNowShortLabel = isFullTopUp ? 'Amount Due Now' : 'Additional Down Payment';
             const lines = [];
             if (pf.promotion_discount_centavos > 0) lines.push('Applied Promotion: −' + fmtC(pf.promotion_discount_centavos));
             if (pf.tax_exemption_centavos > 0) lines.push('VAT Exemption: −' + fmtC(pf.tax_exemption_centavos));
@@ -4173,7 +4215,8 @@
             if (pf.tax_added_centavos > 0) lines.push('Applicable Tax (VAT): +' + fmtC(pf.tax_added_centavos));
             if (pf.modification_fee_centavos > 0) lines.push('Modification Fee: +' + fmtC(pf.modification_fee_centavos));
             if (pf.reschedule_fee_centavos > 0) lines.push('Rescheduling Fee: +' + fmtC(pf.reschedule_fee_centavos));
-            if (pf.additional_deposit_centavos > 0) lines.push((isFullTopUp ? 'Amount Due Now: ' : 'Additional Down Payment Required: ') + fmtC(pf.additional_deposit_centavos));
+            if (addDepC > 0) lines.push(dueNowShortLabel + ': ' + fmtC(addDepC));
+            if (addDepC > 0 && pf.overpayment_centavos <= 0) lines.push('Remaining Balance: ' + fmtC(balanceAfterDepositC));
             if (pf.overpayment_centavos > 0) lines.push('Overpayment (Customer Credit): ' + fmtC(pf.overpayment_centavos));
             if (Array.isArray(pf.pending_discounts) && pf.pending_discounts.length > 0) {
                 const pendingSummary = window.TalisayTourist && typeof window.TalisayTourist.formatPendingDiscountSummary === 'function'
@@ -4191,9 +4234,9 @@
                 if (resBox && modifyRescheduleOk) {
                     const resDetails = [`Updated Booking Total ${fmtC(pf.booking_total_centavos)}`];
                     if (pf.reschedule_fee_centavos > 0) resDetails.push(`Rescheduling Fee ${fmtC(pf.reschedule_fee_centavos)}`);
-                    if (pf.additional_deposit_centavos > 0) resDetails.push(`${dueNowShortLabel} ${fmtC(pf.additional_deposit_centavos)}`);
+                    if (addDepC > 0) resDetails.push(`${dueNowShortLabel} ${fmtC(addDepC)}`);
                     if (pf.overpayment_centavos > 0) resDetails.push(`Overpayment ${fmtC(pf.overpayment_centavos)}`);
-                    else resDetails.push(`Remaining Balance ${fmtC(pf.remaining_balance_centavos)}`);
+                    else resDetails.push(`Remaining Balance ${fmtC(balanceAfterDepositC)}`);
                     resBox.classList.remove('hidden');
                     resBox.className = 'mt-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 space-y-1';
                     resBox.innerHTML = `<p class="mb-0 font-bold">Dates available · Authoritative quote ready</p><p class="mb-0">${resDetails.join(' · ')}</p>`;
